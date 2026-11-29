@@ -229,6 +229,36 @@ class CustomerAccount(TimeStampedModel):
         verbose_name = "حساب اعتباری مشتری"
 
 
+class SalesDocumentQuerySet(models.QuerySet):
+    def counted(self):
+        """
+        The documents that are sales — what an analysis of sales may sum.
+
+        Leaves out what CRM's own reports leave out (`crm.reports` →
+        `SalesInvoice.counted()` and `exclude(is_intercompany=True)`):
+
+        * **فروش سوری** — still waiting for a ruling, or ruled fake.
+        * **فی ما بین** — invoices to a sister company: real paper, not the
+          sales team's work, and large enough (hundreds of billions) to
+          swamp every figure they are counted into.
+
+        `cutover.sync` brings every آرپا invoice over, these included, so a
+        ruling of «واقعی» later needs nothing copied. Read at query time, so a
+        ruling takes effect at once, either way.
+        """
+        from django.db.models import Exists, OuterRef, Q, Value
+        from django.db.models.functions import Concat
+
+        from apps.crm.models import NOT_COUNTED, SalesInvoice
+
+        not_counted = (
+            SalesInvoice.objects.filter(Q(review__in=NOT_COUNTED) | Q(is_intercompany=True))
+            .annotate(ref=Concat(Value("arpa:"), "code", output_field=models.CharField()))
+            .filter(ref=OuterRef("external_ref"))
+        )
+        return self.exclude(Exists(not_counted)).exclude(customer__is_intercompany=True)
+
+
 class SalesDocument(TimeStampedModel):
     """
     پیش‌فاکتور، فاکتور فروش یا مرجوعی — one table, three kinds.
@@ -262,6 +292,8 @@ class SalesDocument(TimeStampedModel):
         MIXED = "mixed", "ترکیبی"
 
     PREFIX = {Kind.PROFORMA: "PF", Kind.INVOICE: "INV", Kind.RETURN: "RET"}
+
+    objects = SalesDocumentQuerySet.as_manager()
 
     kind = models.CharField(max_length=10, choices=Kind.choices)
     number = models.CharField(max_length=24, blank=True, db_index=True)

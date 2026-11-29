@@ -81,6 +81,7 @@ def _bought(jy: int, jm: int, channels) -> tuple[dict, dict]:
 
     start, end = _month_bounds(jy, jm)
     lines = SalesDocumentLine.objects.filter(
+        document__in=SalesDocument.objects.counted(),
         document__kind=SalesDocument.Kind.INVOICE, document__status=SalesDocument.Status.ISSUED,
         document__doc_date__gte=start, document__doc_date__lte=end)
     if channels is not None:

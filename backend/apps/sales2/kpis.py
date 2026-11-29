@@ -33,7 +33,7 @@ def _pct(a, b):
 
 def month(jy: int, jm: int) -> dict:
     start, end = _bounds(jy, jm)
-    issued = SalesDocument.objects.filter(status=Status.ISSUED)
+    issued = SalesDocument.objects.counted().filter(status=Status.ISSUED)
     inv = issued.filter(kind=Kind.INVOICE, doc_date__gte=start, doc_date__lte=end)
     net = inv.aggregate(s=Sum("net_rial"))["s"] or ZERO
 

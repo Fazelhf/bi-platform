@@ -249,7 +249,7 @@ def invoices(kind: str, ctx, limit: int = 10) -> dict:
                 "table": {"columns": ["مشتری", "خرید", "سهم"], "rows": rows}}
 
     if kind == "new":
-        earlier = set(SalesDocument.objects.filter(
+        earlier = set(SalesDocument.objects.counted().filter(
             kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED,
             customer_id__in=list(now.customers), doc_date__lt=now.start,
         ).values_list("customer_id", flat=True))

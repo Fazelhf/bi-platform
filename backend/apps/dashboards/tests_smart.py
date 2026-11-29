@@ -141,6 +141,69 @@ class InvoiceReadingTests(APITestCase):
         self.assertEqual(r["table"]["rows"][0][0], "مشتری بزرگ")
 
 
+class FakeSaleTests(InvoiceReadingTests):
+    """فروش سوری copied into فروش ۲ is not a sale until it is ruled real."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.crm.models import Review, SalesInvoice
+        from apps.sales2.models import SalesDocument
+
+        day = jalali.to_gregorian(1403, 5, 10)
+        self.crm_invoice = SalesInvoice.objects.create(
+            code="arpa-fake-1", number="777", issued_at=day, amount_rial=D(50000),
+            total_rial=D(50000), review=Review.SUSPECT)
+        # What `cutover.sync` makes of it: an ordinary-looking issued invoice.
+        SalesDocument.objects.create(
+            kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED,
+            external_ref="arpa:arpa-fake-1", customer=self.small, channel="team",
+            doc_date=day, net_rial=D(50000), total_rial=D(50000))
+
+    def _month_net(self):
+        from apps.dashboards.insights_invoices import Month
+
+        return Month(1403, 5, None).net
+
+    def test_suspect_and_fake_are_left_out(self):
+        from apps.crm.models import Review
+
+        # Month 5 without the copy: 9000 + 1000.
+        self.assertEqual(self._month_net(), D(10000))
+        self.crm_invoice.review = Review.FAKE
+        self.crm_invoice.save()
+        self.assertEqual(self._month_net(), D(10000))
+
+    def test_ruled_real_counts_at_once(self):
+        from apps.crm.models import Review
+
+        self.crm_invoice.review = Review.REAL
+        self.crm_invoice.save()
+        self.assertEqual(self._month_net(), D(60000))
+
+    def test_biggest_customer_ignores_the_fake_sale(self):
+        # 50000 of fake sale would have made «مشتری کوچک» the biggest.
+        r = answer(self.ceo, "بزرگترین مشتریامون کیان", self.m5.id)
+        self.assertEqual(r["table"]["rows"][0][0], "مشتری بزرگ")
+
+    def test_sister_company_is_not_a_sale(self):
+        """«فی ما بین»: whether the invoice or the customer says so."""
+        from apps.crm.models import Customer, Review
+        from apps.sales2.models import SalesDocument
+
+        self.crm_invoice.review = Review.REAL       # the فروش سوری one now counts
+        self.crm_invoice.is_intercompany = True     # …but it went to a sister company
+        self.crm_invoice.save()
+        self.assertEqual(self._month_net(), D(10000))
+
+        sister = Customer.objects.create(code="sis", name_fa="شرکت خواهر - فی ما بین",
+                                         first_contact_at=timezone.now(), is_intercompany=True)
+        SalesDocument.objects.create(
+            kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED,
+            customer=sister, channel="team", doc_date=jalali.to_gregorian(1403, 5, 12),
+            net_rial=D(70000), total_rial=D(70000))
+        self.assertEqual(self._month_net(), D(10000))
+
+
 class ConversationTests(APITestCase):
     def setUp(self):
         self.ceo = User.objects.create_user(username="ceo", password="x", role=Role.EXECUTIVE)

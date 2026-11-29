@@ -62,7 +62,7 @@ class Month:
         if days is not None:
             end = min(end, start + timedelta(days=days - 1))
         self.start, self.end = start, end
-        docs = SalesDocument.objects.filter(
+        docs = SalesDocument.objects.counted().filter(
             status=SalesDocument.Status.ISSUED, doc_date__gte=start, doc_date__lte=end)
         if channels is not None:
             docs = docs.filter(channel__in=channels)
@@ -123,7 +123,7 @@ def _overdue(channels: list[str] | None, as_of: date,
     from apps.sales2 import services
     from apps.sales2.models import ReceiptAllocation, SalesDocument
 
-    inv = SalesDocument.objects.filter(
+    inv = SalesDocument.objects.counted().filter(
         status=SalesDocument.Status.ISSUED, kind=SalesDocument.Kind.INVOICE,
         due_date__isnull=False, due_date__lt=as_of)
     if channels is not None:
@@ -157,7 +157,7 @@ def has_invoices(jy: int, jm: int) -> bool:
     from apps.sales2.models import SalesDocument
 
     start, end = _month_bounds(jy, jm)
-    return SalesDocument.objects.filter(
+    return SalesDocument.objects.counted().filter(
         kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED,
         doc_date__gte=start, doc_date__lte=end).exists()
 
@@ -246,7 +246,7 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
 
     # New customers: no invoice at all before this month.
     from apps.sales2.models import SalesDocument
-    earlier = set(SalesDocument.objects.filter(
+    earlier = set(SalesDocument.objects.counted().filter(
         kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED,
         customer_id__in=list(now.customers), doc_date__lt=now.start,
     ).values_list("customer_id", flat=True))
