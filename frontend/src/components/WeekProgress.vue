@@ -37,7 +37,7 @@ function fmtDate(iso: string | null): string {
 </script>
 
 <template>
-  <div v-if="show && progress" class="flex items-center gap-3 flex-wrap text-xs">
+  <div v-if="show && progress" class="flex items-center gap-3 flex-wrap text-xs" data-tour="weeks">
     <div class="flex items-center gap-1.5">
       <button
         v-for="w in progress.weeks"

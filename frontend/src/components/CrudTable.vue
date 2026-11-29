@@ -114,7 +114,7 @@ function display(row: Record<string, any>, col: CrudColumn): string {
 </script>
 
 <template>
-  <div class="bg-surface rounded-card shadow-soft">
+  <div class="bg-surface rounded-card shadow-soft" data-tour="table">
     <div class="flex items-center justify-between gap-3 p-4 border-b border-slate-100">
       <h2 class="font-semibold text-ink">{{ title }}</h2>
       <div class="flex items-center gap-2">

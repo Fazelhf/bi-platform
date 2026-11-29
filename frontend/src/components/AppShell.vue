@@ -13,6 +13,8 @@ import UserAvatar from "@/components/UserAvatar.vue";
 import NotificationBell from "@/components/NotificationBell.vue";
 import RefreshButton from "@/components/RefreshButton.vue";
 import ThemePicker from "@/components/ThemePicker.vue";
+import TourButton from "@/components/tour/TourButton.vue";
+import WhatsNew from "@/components/tour/WhatsNew.vue";
 import DrillDrawer from "@/components/crm/DrillDrawer.vue";
 import IosTabBar from "@/components/ios/IosTabBar.vue";
 import { useIosNavbar } from "@/composables/useIosNavbar";
@@ -482,6 +484,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
 
     <!-- ============ Sidebar (right in RTL) ============ -->
     <aside
+      data-tour="sidebar"
       class="app-sidebar bg-surface shadow-soft flex flex-col shrink-0 transition-transform duration-200
              fixed inset-y-0 right-0 z-50 w-64 rounded-none h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:h-[calc(100vh-2rem)]"
@@ -717,7 +720,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
             aria-label="منو"
             @click="mobileOpen = true"
           ><NavIcon name="grid" :size="22" /></button>
-          <h1 class="font-bold text-ink truncate">{{ pageTitle }}</h1>
+          <h1 data-tour="page-title" class="font-bold text-ink truncate">{{ pageTitle }}</h1>
           <span class="text-slate-300 hidden sm:inline">|</span>
           <span class="text-xs text-slate-400 hidden sm:inline">{{ today }}</span>
         </div>
@@ -727,16 +730,17 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
 
         <!-- Actions (left) -->
         <div class="flex items-center gap-2 md:gap-3 shrink-0">
-          <div class="hidden lg:flex items-center gap-2 bg-slate-100 rounded-full px-3 py-1.5 text-sm text-slate-500">
+          <div data-tour="search" class="hidden lg:flex items-center gap-2 bg-slate-100 rounded-full px-3 py-1.5 text-sm text-slate-500">
             <NavIcon name="search" :size="16" />
             <input v-model="search" placeholder="جستجو" class="bg-transparent outline-none w-32 text-ink" />
           </div>
           <!-- One control for the whole look: skin + light/dark live together
                inside the palette, so there is no second sun/moon button. -->
+          <TourButton :page-title="pageTitle" />
           <ThemePicker />
           <RefreshButton />
           <NotificationBell />
-          <div ref="userMenuRoot" class="relative">
+          <div ref="userMenuRoot" data-tour="profile" class="relative">
             <button class="flex items-center gap-2" @click="userMenu = !userMenu">
               <UserAvatar
                 :name="auth.me?.display_name_fa"
@@ -776,6 +780,9 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
         @go="go"
         @more="mobileOpen = true"
       />
+
+      <!-- The robot's «what's new» after an update, once per person -->
+      <WhatsNew />
 
       <!-- CRM drill-down panel — mounted once, opened from any CRM page -->
       <DrillDrawer v-if="showCrm" />

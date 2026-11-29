@@ -211,7 +211,7 @@ function restart() {
         </p>
       </div>
       <div class="flex items-center gap-2 no-print">
-        <div class="flex rounded-xl bg-slate-100 p-0.5 text-sm" role="tablist">
+        <div data-tour="ins-tabs" class="flex rounded-xl bg-slate-100 p-0.5 text-sm" role="tablist">
           <button role="tab" :aria-selected="tab === 'analysis'" class="px-3 py-1 rounded-lg"
                   :class="tab === 'analysis' ? 'bg-surface shadow-sm text-ink' : 'text-slate-500'"
                   @click="tab = 'analysis'">تحلیل</button>
@@ -223,6 +223,7 @@ function restart() {
                 @click="printReport">چاپ / PDF</button>
       <select
         v-model.number="period"
+        data-tour="month"
         class="border border-slate-200 rounded-xl px-3 py-1.5 bg-surface text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition"
         aria-label="ماه"
       >
@@ -243,7 +244,7 @@ function restart() {
 
     <template v-if="tab === 'analysis'">
     <!-- پرسش -->
-    <div class="bg-surface rounded-card shadow-soft p-4 space-y-3">
+    <div data-tour="ins-ask" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
       <form class="flex gap-2" @submit.prevent="ask()">
         <input
           v-model="question"
@@ -268,7 +269,7 @@ function restart() {
       </p>
       <!-- Always right under the box: the last answer's follow-ups, or the
            starting questions before anything has been asked. -->
-      <div v-if="chips.length" class="flex flex-wrap gap-1.5">
+      <div v-if="chips.length" data-tour="ins-chips" class="flex flex-wrap gap-1.5">
         <button
           v-for="ex in chips" :key="ex"
           class="text-xs rounded-full border border-slate-200 px-2.5 py-1 text-slate-500 hover:bg-slate-50"
@@ -355,7 +356,7 @@ function restart() {
 
     <template v-else>
       <!-- مهم‌ترین نکته‌ها -->
-      <div v-if="summary.length" class="bg-surface rounded-card shadow-soft p-4">
+      <div v-if="summary.length" data-tour="ins-summary" class="bg-surface rounded-card shadow-soft p-4">
         <p class="text-sm text-slate-500 mb-3">مهم‌ترین نکته‌های {{ periodLabel }}</p>
         <ul class="space-y-2">
           <li v-for="(f, i) in summary" :key="i" class="flex gap-2 text-sm leading-7">
@@ -376,7 +377,7 @@ function restart() {
       </p>
 
       <!-- هر بخش -->
-      <div v-for="s in sections" :key="s.key" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
+      <div v-for="s in sections" :key="s.key" data-tour="ins-section" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
         <div class="flex flex-wrap items-baseline justify-between gap-2">
           <h2 class="font-bold text-ink">{{ s.label }}</h2>
           <div class="flex flex-wrap gap-4">
@@ -412,7 +413,7 @@ function restart() {
       </div>
 
       <!-- مدیر سامانه: سؤال‌هایی که «بپرس» نفهمید -->
-      <div v-if="isAdmin" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
+      <div v-if="isAdmin" data-tour="ins-log" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
         <button class="flex w-full items-center justify-between text-sm text-slate-500" @click="loadLog">
           <span>سؤال‌هایی که «بپرس» متوجه نشد (۳۰ روز اخیر)</span>
           <span>{{ logOpen ? "▲" : "▼" }}</span>

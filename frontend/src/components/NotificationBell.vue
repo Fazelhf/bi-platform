@@ -144,7 +144,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
 </script>
 
 <template>
-  <div ref="root" class="relative">
+  <div ref="root" class="relative" data-tour="bell">
     <button
       class="relative p-2 rounded-full hover:bg-slate-100 text-slate-600 transition-colors"
       title="اعلان‌ها"

@@ -158,7 +158,7 @@ useChart(el, option);
 </script>
 
 <template>
-  <div class="bg-surface rounded-card shadow-soft p-4 relative group">
+  <div class="bg-surface rounded-card shadow-soft p-4 relative group" data-tour="chart" :data-chart-kind="kind" :data-chart-percent="percent ? 1 : null">
     <h3 class="text-sm font-semibold text-ink mb-1 text-center">{{ title }}</h3>
 
     <!-- Opens this one chart across several months. Kept quiet until hover so

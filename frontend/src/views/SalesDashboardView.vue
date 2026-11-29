@@ -433,7 +433,7 @@ watch([periodA, () => props.channel], () => {
           فروش کل این کانال: <span class="ltr-nums">{{ rial(totalRevenue) }}</span>
         </p>
       </div>
-      <div class="flex items-center gap-2 flex-wrap">
+      <div class="flex items-center gap-2 flex-wrap" data-tour="month">
         <ExportActions :section="channel" :period="periodA" />
         <select v-model.number="periodA" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
           <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
@@ -453,7 +453,7 @@ watch([periodA, () => props.channel], () => {
     </div>
 
     <!-- Several months at once: choose here, then open any chart close-up -->
-    <details class="bg-surface rounded-card shadow-soft no-print">
+    <details data-tour="multi-month" class="bg-surface rounded-card shadow-soft no-print">
       <summary class="px-4 py-2.5 text-sm text-slate-500 cursor-pointer select-none flex items-center gap-2">
         <span>مقایسه چند ماه</span>
         <span v-if="compareMonths.length" class="text-[11px] bg-panel text-white rounded-full px-2 py-0.5">
@@ -502,7 +502,7 @@ watch([periodA, () => props.channel], () => {
     </div>
 
     <!-- Days of the picked week, for a channel that records daily -->
-    <div v-if="weekDays.length" class="flex items-center gap-1.5 flex-wrap no-print">
+    <div v-if="weekDays.length" data-tour="days" class="flex items-center gap-1.5 flex-wrap no-print">
       <span class="text-xs text-slate-500 px-1">روز:</span>
       <button
         class="px-3 h-8 rounded-xl text-xs transition-colors"
@@ -522,6 +522,7 @@ watch([periodA, () => props.channel], () => {
          Said out loud, so the two pages never just disagree. -->
     <div
       v-if="data?.pending?.rows"
+      data-tour="pending"
       class="bg-amber-50 border border-amber-200 text-amber-800 rounded-card px-4 py-3 text-sm leading-6 flex flex-wrap items-center gap-x-3 no-print"
     >
       <span>
@@ -555,7 +556,7 @@ watch([periodA, () => props.channel], () => {
     </div>
 
     <!-- Tabs -->
-    <div class="flex gap-1">
+    <div class="flex gap-1 w-fit" data-tour="tabs">
       <button
         class="px-4 py-1.5 rounded-xl text-sm"
         :class="tab === 'people' ? 'bg-panel text-white' : 'bg-surface border border-slate-200 hover:bg-slate-50'"

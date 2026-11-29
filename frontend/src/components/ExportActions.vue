@@ -56,7 +56,7 @@ async function downloadExcel() {
 </script>
 
 <template>
-  <div class="flex items-center gap-1.5 no-print">
+  <div class="flex items-center gap-1.5 no-print" data-tour="export">
     <button
       v-if="canExport()"
       class="flex items-center gap-1 text-xs bg-surface border border-slate-200 rounded-xl px-2.5 py-1.5 hover:bg-slate-50 disabled:opacity-50 transition-colors"

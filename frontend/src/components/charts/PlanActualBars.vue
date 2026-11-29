@@ -33,7 +33,7 @@ const toneBar = (v: Verdict) => (v === "good" ? "bg-emerald-500" : v === "bad" ?
 </script>
 
 <template>
-  <div class="bg-surface rounded-card shadow-soft p-4">
+  <div class="bg-surface rounded-card shadow-soft p-4" data-tour="chart" data-chart-kind="plan">
     <div class="flex flex-wrap items-start justify-between gap-2 mb-3">
       <div>
         <h3 class="text-sm font-semibold text-ink">{{ title }}</h3>

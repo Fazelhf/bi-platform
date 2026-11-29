@@ -247,12 +247,13 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
       <div class="flex items-center gap-3 flex-wrap">
         <span class="text-sm" :class="saving.startsWith('خطا') ? 'text-red-500' : 'text-accent-600'">{{ saving }}</span>
         <ExportActions :excel="false" />
-        <select v-model.number="selectedMonth" class="bg-surface text-ink border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
+        <select v-model.number="selectedMonth" data-tour="month" class="bg-surface text-ink border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
           <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
         <select
           v-if="grain !== 'month'"
           v-model.number="selectedPeriod"
+          data-tour="prod-unit"
           class="bg-surface text-ink border border-slate-200 rounded-xl px-3 py-1.5 text-sm"
           :title="grain === 'week' ? 'تولید هفتگی ثبت می‌شود' : 'تولید روزانه ثبت می‌شود'"
         >
@@ -267,7 +268,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
       <!-- Shift switch: it decides which shift every table below shows.
            Each tab carries its shift's actual output, so an empty shift is
            visible before switching to it. -->
-      <div :class="CARD" class="!p-3 flex items-center justify-between flex-wrap gap-3">
+      <div :class="CARD" data-tour="prod-shift" class="!p-3 flex items-center justify-between flex-wrap gap-3">
         <div class="flex items-center gap-2.5 px-1">
           <span
             class="w-9 h-9 rounded-xl flex items-center justify-center"
@@ -321,7 +322,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
       <!-- ============ One shift: the four tables ============ -->
       <template v-if="cur && curTotals">
         <!-- Table 1: cutting lines -->
-        <section :class="CARD">
+        <section :class="CARD" data-tour="prod-cutting">
           <div class="flex items-center gap-2 mb-4">
             <span :class="BADGE">۱</span>
             <h3 class="font-bold text-ink">خطوط برش</h3>
@@ -421,7 +422,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
         </section>
 
         <!-- Table 2: resources & costs -->
-        <section :class="CARD">
+        <section :class="CARD" data-tour="prod-costs">
           <div class="flex items-center gap-2 mb-4">
             <span :class="BADGE">۲</span>
             <h3 class="font-bold text-ink">منابع و هزینه‌ها</h3>
@@ -456,7 +457,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <!-- Table 3: print by colour -->
-          <section :class="CARD">
+          <section :class="CARD" data-tour="prod-print">
             <div class="flex items-center gap-2 mb-4">
               <span :class="BADGE">۳</span>
               <h3 class="font-bold text-ink">چاپ (متراژ به تفکیک رنگ)</h3>
@@ -491,7 +492,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
           </section>
 
           <!-- Table 4: roll counts -->
-          <section :class="CARD">
+          <section :class="CARD" data-tour="prod-rolls">
             <div class="flex items-center gap-2 mb-4">
               <span :class="BADGE">۴</span>
               <h3 class="font-bold text-ink">تعداد رول‌ها</h3>
@@ -622,7 +623,7 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
       </template>
 
       <!-- Sticky action bar: saves both shifts at once -->
-      <div class="sticky bottom-4 z-30 bg-panel text-white rounded-card shadow-pop p-3 flex items-center justify-between gap-2">
+      <div data-tour="entry-save" class="sticky bottom-4 z-30 bg-panel text-white rounded-card shadow-pop p-3 flex items-center justify-between gap-2">
         <span class="hidden sm:inline text-sm px-2 text-white/80">{{ submitHint() }} (هر دو شیفت با هم ذخیره می‌شوند)</span>
         <div class="flex gap-2 mr-auto">
           <button class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-sm" @click="save(false)">ذخیره پیش‌نویس</button>

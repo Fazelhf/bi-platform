@@ -81,7 +81,7 @@ function dispatchEditTabs() {
 </script>
 
 <template>
-  <div ref="root" class="relative no-print">
+  <div ref="root" class="relative no-print" data-tour="theme">
     <button
       class="p-2 rounded-full hover:bg-slate-100 text-slate-500 hover:text-ink transition-colors"
       title="ظاهر سایت"

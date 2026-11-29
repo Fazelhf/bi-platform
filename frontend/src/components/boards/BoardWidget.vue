@@ -85,6 +85,8 @@ const isEmpty = computed(() => {
 
   <div
     v-else
+    :data-tour="widget.kind === 'kpi' || widget.kind === 'progress' ? 'kpi' : widget.kind === 'table' ? 'board-table' : isStatic ? undefined : 'chart'"
+    :data-chart-kind="`board-${widget.kind}`"
     class="bg-surface rounded-card shadow-soft h-full flex flex-col overflow-hidden relative group"
     :class="editing ? 'ring-1 ring-slate-200' : ''"
   >

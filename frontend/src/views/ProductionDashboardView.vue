@@ -181,12 +181,12 @@ function fmtCell(v: string | null, unit: string) {
     <div class="flex items-center justify-between">
       <h2 class="text-lg font-bold text-ink">داشبورد مدیریتی تولید</h2>
       <div class="flex items-center gap-2">
-        <div class="flex rounded-xl bg-slate-100 p-0.5 text-sm">
+        <div data-tour="prod-view" class="flex rounded-xl bg-slate-100 p-0.5 text-sm">
           <button class="px-3 py-1 rounded-lg" :class="view === 'month' ? 'bg-surface shadow-sm text-ink' : 'text-slate-500'" @click="view = 'month'">ماهانه</button>
           <button class="px-3 py-1 rounded-lg" :class="view === 'daily' ? 'bg-surface shadow-sm text-ink' : 'text-slate-500'" @click="view = 'daily'">روزانه</button>
         </div>
         <ExportActions section="production" :period="selectedPeriod" />
-        <select v-model.number="selectedPeriod" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition">
+        <select v-model.number="selectedPeriod" data-tour="month" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition">
           <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
       </div>
@@ -198,7 +198,7 @@ function fmtCell(v: string | null, unit: string) {
 
     <template v-else>
       <!-- Headline figures -->
-      <div class="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
+      <div data-tour="prod-cards" class="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
         <div class="bg-surface rounded-card shadow-soft p-4">
           <div class="text-xs text-slate-400 mb-1">تولید (شاخص)</div>
           <div class="text-2xl font-bold ltr-nums text-ink">{{ num(total('index_output')) }}</div>
@@ -250,7 +250,7 @@ function fmtCell(v: string | null, unit: string) {
 
       <!-- Day against night: every section of the input form, then line by line -->
       <div class="grid grid-cols-1 xl:grid-cols-5 gap-4">
-        <div class="xl:col-span-3 bg-surface rounded-card shadow-soft p-5 overflow-x-auto">
+        <div data-tour="prod-shift-table" class="xl:col-span-3 bg-surface rounded-card shadow-soft p-5 overflow-x-auto">
           <div class="flex items-center justify-between mb-3">
             <h3 class="font-bold text-ink">شیفت روز در برابر شیفت شب</h3>
             <div class="flex items-center gap-3 text-xs text-slate-400">
@@ -297,7 +297,7 @@ function fmtCell(v: string | null, unit: string) {
       </div>
 
       <!-- «سایر» costs, as each shift explained them -->
-      <div v-if="data.other_cost_notes?.length" class="bg-surface rounded-card shadow-soft p-4">
+      <div v-if="data.other_cost_notes?.length" data-tour="prod-other-costs" class="bg-surface rounded-card shadow-soft p-4">
         <h4 class="text-sm font-bold text-ink mb-2">شرح هزینه‌های سایر</h4>
         <ul class="space-y-1.5">
           <li v-for="(note, i) in data.other_cost_notes" :key="i" class="flex items-start justify-between gap-3 text-xs">
@@ -312,7 +312,7 @@ function fmtCell(v: string | null, unit: string) {
       </div>
 
       <!-- The form's notes: what ran on the press, and what each line reported -->
-      <div v-if="cuttingNotes.length || printNotes.length" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div v-if="cuttingNotes.length || printNotes.length" data-tour="prod-notes" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div v-if="printNotes.length" class="bg-surface rounded-card shadow-soft p-4">
           <h4 class="text-sm font-bold text-ink mb-2">چاپ — طرح‌ها و توضیحات</h4>
           <ul class="space-y-2">
@@ -383,7 +383,7 @@ function fmtCell(v: string | null, unit: string) {
       </div>
 
       <!-- The KPI comparison table -->
-      <div class="bg-surface rounded-card shadow-soft p-5 overflow-x-auto">
+      <div data-tour="prod-kpi-table" class="bg-surface rounded-card shadow-soft p-5 overflow-x-auto">
         <h3 class="font-bold text-ink mb-3">جدول شاخص‌های تولید</h3>
         <table class="w-full text-sm min-w-[640px]">
           <thead>

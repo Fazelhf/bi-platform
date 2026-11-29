@@ -60,7 +60,7 @@ useChart(el, option);
 </script>
 
 <template>
-  <div class="bg-surface rounded-card shadow-soft p-4">
+  <div class="bg-surface rounded-card shadow-soft p-4" data-tour="chart" data-chart-kind="bar">
     <h3 class="text-sm font-semibold text-ink mb-2 text-center">{{ title }}</h3>
     <div ref="el" class="w-full" style="height: 280px"></div>
   </div>

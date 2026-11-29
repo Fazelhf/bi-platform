@@ -423,7 +423,7 @@ const budgetBars = computed(() => {
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <span v-if="data && !loading" class="hidden sm:inline-flex items-center gap-1.5 text-xs rounded-full px-3 py-1.5 font-medium" :class="toneChip[overallTone]">
+        <span v-if="data && !loading" data-tour="ov-status" class="hidden sm:inline-flex items-center gap-1.5 text-xs rounded-full px-3 py-1.5 font-medium" :class="toneChip[overallTone]">
           <span class="w-1.5 h-1.5 rounded-full" :class="toneBar[overallTone]"></span>
           {{ overallText[overallTone] }}
         </span>
@@ -436,7 +436,7 @@ const budgetBars = computed(() => {
           {{ dataGap.text }}
         </component>
         <ExportActions :excel="false" />
-        <select v-model.number="selectedPeriod" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition">
+        <select v-model.number="selectedPeriod" data-tour="month" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition">
           <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
       </div>
@@ -460,7 +460,7 @@ const budgetBars = computed(() => {
 
     <template v-else-if="data">
       <!-- ===== Hero: the month, judged ===== -->
-      <section class="relative overflow-hidden bg-panel text-white rounded-card shadow-soft p-6">
+      <section data-tour="ov-hero" class="relative overflow-hidden bg-panel text-white rounded-card shadow-soft p-6">
           <div class="relative flex items-center justify-between gap-6 flex-wrap">
             <div class="min-w-0">
               <RouterLink :to="{ name: 'sales-dashboard' }" class="text-sm text-white/60 hover:text-white/90 transition">فروش کل شرکت</RouterLink>
@@ -511,7 +511,7 @@ const budgetBars = computed(() => {
           </div>
 
           <!-- Channel mix: the split seen, then named -->
-          <div class="relative mt-7">
+          <div data-tour="ov-mix" class="relative mt-7">
             <div class="flex h-3 rounded-full overflow-hidden bg-white/10 gap-0.5">
               <div v-for="c in channels" :key="c.key" class="h-full first:rounded-r-full last:rounded-l-full transition-all duration-700"
                    :style="{ width: c.share + '%', backgroundColor: c.color }" :title="c.title"></div>
@@ -532,7 +532,7 @@ const budgetBars = computed(() => {
       <!-- ===== وضعیت حال حاضر شرکت ===== -->
       <section class="space-y-3">
         <h3 class="font-bold text-ink text-sm">سود، نقدینگی، بودجه و تولید</h3>
-        <div class="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <div data-tour="ov-cards" class="grid grid-cols-2 xl:grid-cols-4 gap-4">
         <RouterLink
           v-for="s in status" :key="s.title" :to="{ name: s.route }" :class="card"
           class="relative overflow-hidden p-4 transition hover:bg-slate-50"
@@ -569,7 +569,7 @@ const budgetBars = computed(() => {
           </div>
         </div>
 
-        <div :class="card" class="p-5 flex flex-col">
+        <div :class="card" data-tour="ov-alerts" class="p-5 flex flex-col">
           <div class="flex items-center justify-between mb-3">
             <h3 class="font-bold text-ink text-sm">نیازمند توجه</h3>
             <span v-if="alerts.length" class="text-[11px] rounded-full px-2 py-0.5 ltr-nums" :class="toneChip[overallTone]">{{ num(alerts.length) }} مورد</span>
@@ -593,7 +593,7 @@ const budgetBars = computed(() => {
       <!-- ===== Channels & production ===== -->
       <section class="space-y-3">
         <h3 class="font-bold text-ink text-sm">واحدها</h3>
-        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div data-tour="ov-units" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           <RouterLink v-for="c in channels" :key="c.key" :to="{ name: c.route }"
                       :class="card" class="group p-5 flex flex-col transition hover:bg-slate-50">
             <div class="flex items-center justify-between">
@@ -654,7 +654,7 @@ const budgetBars = computed(() => {
       </section>
 
       <!-- ===== نمای مالی ===== -->
-      <section v-if="finance" class="space-y-3">
+      <section v-if="finance" data-tour="ov-finance" class="space-y-3">
         <div class="flex items-center justify-between flex-wrap gap-2">
           <h3 class="font-bold text-ink text-sm">نمای مالی <span class="font-normal text-slate-400">· {{ finance.month.label }}</span></h3>
           <div class="flex gap-2 text-xs">

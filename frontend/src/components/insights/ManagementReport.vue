@@ -74,7 +74,7 @@ const counts = computed(() => ({
     </header>
 
     <!-- خلاصه -->
-    <section v-if="summary.length" class="space-y-2 break-inside-avoid">
+    <section v-if="summary.length" data-tour="rep-summary" class="space-y-2 break-inside-avoid">
       <h2 class="font-bold text-ink">خلاصه برای مدیر</h2>
       <ol class="space-y-1.5 list-decimal pr-5 text-sm leading-7 marker:text-slate-400">
         <li v-for="(f, i) in summary" :key="i">
@@ -87,7 +87,7 @@ const counts = computed(() => ({
     </section>
 
     <!-- اقدام‌ها -->
-    <section v-if="actions.length" class="space-y-2 break-inside-avoid">
+    <section v-if="actions.length" data-tour="rep-actions" class="space-y-2 break-inside-avoid">
       <h2 class="font-bold text-ink">اقدام‌های پیشنهادی</h2>
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
@@ -119,7 +119,7 @@ const counts = computed(() => ({
     </section>
 
     <!-- هر بخش -->
-    <section v-for="s in shown" :key="s.key" class="space-y-3 border-t border-slate-100 pt-4 break-inside-avoid">
+    <section v-for="s in shown" :key="s.key" data-tour="rep-section" class="space-y-3 border-t border-slate-100 pt-4 break-inside-avoid">
       <div>
         <h2 class="font-bold text-ink">{{ s.label }}</h2>
         <p v-if="s.note" class="text-[11px] text-slate-400 mt-0.5">{{ s.note }}</p>

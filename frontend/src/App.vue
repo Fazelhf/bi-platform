@@ -4,10 +4,13 @@ import UiHost from "@/components/UiHost.vue";
 // true of the whole app, including the login page and the CRM and admin
 // layouts, which have shells of their own.
 import PwaBanner from "@/components/PwaBanner.vue";
+// The guide robot's overlay; the «راهنما» button in each shell starts it.
+import TourHost from "@/components/tour/TourHost.vue";
 </script>
 
 <template>
   <router-view />
   <UiHost />
   <PwaBanner />
+  <TourHost />
 </template>

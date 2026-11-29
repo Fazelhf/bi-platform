@@ -51,7 +51,7 @@ const s = computed(() => data.value?.summary);
         این ماه روزانه ثبت نشده (دانه‌ی ثبت تولید برای این ماه روزانه نیست)؛ نمای روزانه برای ماه‌های روزانه پر می‌شود.
       </div>
 
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div data-tour="daily-cards" class="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div class="bg-surface rounded-card shadow-soft p-4">
           <div class="text-xs text-slate-400">تولید ماه</div>
           <div class="text-xl font-bold ltr-nums text-ink">{{ num(s?.output ?? 0) }}</div>
@@ -77,13 +77,13 @@ const s = computed(() => data.value?.summary);
         </div>
       </div>
 
-      <div class="bg-surface rounded-card shadow-soft p-4">
+      <div data-tour="daily-chart" class="bg-surface rounded-card shadow-soft p-4">
         <h3 class="text-sm font-semibold text-ink mb-2">تولید روزانه · روز و شب <span class="text-[11px] text-slate-400 font-normal">(«·» یعنی تعطیل)</span></h3>
         <CrmChart :categories="cats" :series="series" format="count" :height="280"
                   @pick="(i) => pick(data!.days[i]?.period ?? null)" />
       </div>
 
-      <div class="bg-surface rounded-card shadow-soft overflow-x-auto">
+      <div data-tour="daily-table" class="bg-surface rounded-card shadow-soft overflow-x-auto">
         <table class="w-full text-sm min-w-[720px]">
           <thead>
             <tr class="text-xs text-slate-400 bg-slate-50">

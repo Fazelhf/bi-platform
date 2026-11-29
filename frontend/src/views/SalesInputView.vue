@@ -469,7 +469,7 @@ watch(selectedDay, load);
       </div>
       <div class="flex items-center gap-3">
         <span class="text-sm" :class="saving.startsWith('خطا') ? 'text-red-500' : 'text-accent-600'">{{ saving }}</span>
-        <template v-if="!readonly">
+        <span v-if="!readonly" data-tour="excel-import" class="flex items-center gap-3">
           <ExcelImport
             :import-key="`sales-daily-${channel}`"
             label="ورود فروشندگان از اکسل"
@@ -483,9 +483,9 @@ watch(selectedDay, load);
             :params="{ action: 'draft' }"
             @done="afterImport"
           />
-        </template>
+        </span>
         <ExportActions :excel="false" />
-        <select v-model.number="selectedMonth" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
+        <select v-model.number="selectedMonth" data-tour="month" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
           <option v-for="p in periods" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
       </div>
@@ -493,7 +493,7 @@ watch(selectedDay, load);
 
     <!-- Week picker + calendar: only when this month is recorded weekly -->
     <div v-if="isWeekly" class="bg-surface rounded-card shadow-soft p-3 space-y-3">
-     <div class="flex items-center gap-2 flex-wrap">
+     <div class="flex items-center gap-2 flex-wrap" data-tour="entry-weeks">
       <span class="text-xs text-slate-500 px-1">هفته:</span>
       <button
         class="px-3 py-1.5 rounded-xl text-sm transition-colors border"
@@ -662,11 +662,11 @@ watch(selectedDay, load);
       >{{ entryBlock }}</div>
 
       <!-- Main table: metrics as rows, salespeople as columns -->
-      <section class="bg-surface rounded-card shadow-soft p-5">
+      <section data-tour="entry-table" class="bg-surface rounded-card shadow-soft p-5">
         <div class="flex items-center justify-between mb-2">
           <h3 class="font-bold text-ink">جدول عملکرد فروشندگان</h3>
           <span v-if="readonly" class="text-xs text-slate-400">جمع کل ماه — فقط خواندنی</span>
-          <button v-else-if="!ownOnly && !entryBlock" class="text-sm bg-accent-500 hover:bg-accent-600 text-white rounded-xl px-3 py-1.5 transition-colors" @click="openAddPicker">
+          <button v-else-if="!ownOnly && !entryBlock" data-tour="add-salesperson" class="text-sm bg-accent-500 hover:bg-accent-600 text-white rounded-xl px-3 py-1.5 transition-colors" @click="openAddPicker">
             + افزودن فروشنده
           </button>
         </div>
@@ -729,7 +729,7 @@ watch(selectedDay, load);
       </section>
 
       <!-- Province block — the channel's, so the manager's; a rep has none -->
-      <section v-if="!ownOnly" class="bg-surface rounded-card shadow-soft p-5">
+      <section v-if="!ownOnly" data-tour="entry-province" class="bg-surface rounded-card shadow-soft p-5">
         <div class="flex items-start justify-between gap-3 flex-wrap mb-3">
           <div>
             <h3 class="font-bold text-ink">فروش به تفکیک استان</h3>
@@ -833,6 +833,7 @@ watch(selectedDay, load);
            department-level question. -->
       <section
         v-if="data.customer_groups.length"
+        data-tour="entry-segments"
         class="bg-surface rounded-card shadow-soft p-5"
       >
         <div class="flex flex-wrap items-baseline justify-between gap-2 mb-1">
@@ -957,7 +958,7 @@ watch(selectedDay, load);
       <!-- Sticky action bar -->
       <!-- z-30: the table's frozen first/last columns are z-10/z-20, so without
            this the sheet scrolled over the save buttons. -->
-      <div v-if="!frozen" class="sticky bottom-4 z-30 bg-panel text-white rounded-card shadow-pop p-3 flex flex-wrap items-center justify-between">
+      <div v-if="!frozen" data-tour="entry-save" class="sticky bottom-4 z-30 bg-panel text-white rounded-card shadow-pop p-3 flex flex-wrap items-center justify-between">
         <span class="text-sm text-white/70 px-2">{{ submitHint() }}</span>
         <div class="flex gap-2">
           <button class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-sm transition-colors" @click="save(false)">ذخیره پیش‌نویس</button>
