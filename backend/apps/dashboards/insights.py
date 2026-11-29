@@ -79,9 +79,16 @@ class Finding:
     values: dict[str, dict] = field(default_factory=dict)
     #: Higher is shown first in the summary.
     weight: float = 0.0
+    #: The next step a manager would take on it, when there is an obvious one.
+    action: str | None = None
+    #: The section it belongs to, set by `_section` — the report groups actions by it.
+    section: str = ""
 
     def as_dict(self) -> dict:
-        return {"tone": self.tone, "text": self.text, "values": self.values}
+        out = {"tone": self.tone, "text": self.text, "values": self.values}
+        if self.action:
+            out["action"] = self.action
+        return out
 
 
 @dataclass
@@ -198,14 +205,15 @@ def _grown_costs(now: dict, before: dict, metric: str, noun: str) -> list[Findin
 
 
 def _trend(ctx: Ctx, dataset: str, metric: str, noun: str, unit: str,
-           *, higher_is_good: bool = True) -> list[Finding]:
+           *, higher_is_good: bool = True, filters: list | None = None) -> list[Finding]:
     """
     Where this month sits in its own last six, how long a run it is on, and —
     over a whole year — whether it is a record or simply outside its usual
     swing. One bad month in a noisy series is not news; one that the past
     twelve never came near is.
     """
-    rows = ctx.q(dataset, [metric], dim="month", time={"mode": "last_n", "n": 13})["rows"]
+    rows = ctx.q(dataset, [metric], dim="month", time={"mode": "last_n", "n": 13},
+                 filters=filters)["rows"]
     year = [r["values"][metric] for r in rows]
     series = year[-6:]
     if len(series) < 3 or not series[-1]:
@@ -391,7 +399,10 @@ def analyse_sales(ctx: Ctx) -> dict | None:
             tone = GOOD if ach >= prog[0] / prog[1] * 100 else WARN
         findings.append(Finding(tone, "تحقق تارگت {p} است (تارگت {a}).",
                                 {"p": V(ach, "percent"), "a": V(target, "rial")},
-                                weight=45 if tone == BAD else 30))
+                                # A missed plan is the month's story, above who moved most.
+                                weight=62 if tone == BAD else 30,
+                                action="برای باقی‌مانده‌ی تارگت، پیش‌فاکتورهای باز و مشتری‌های بزرگ را با هر کارشناس "
+                                       "مرور و برنامه‌ی هفتگی بگذارید." if tone == BAD else None))
         if prog and ach < 100:
             gone, days = prog
             findings.append(Finding(
@@ -497,22 +508,63 @@ def analyse_sales(ctx: Ctx) -> dict | None:
     return _section("sales", "فروش", findings, stats)
 
 
-def _rolls(ctx: Ctx, period: DimPeriod) -> float:
-    """Rolls made on the cutting lines — the print unit counts m², not rolls."""
+def _cutting_ids() -> list[int]:
     from apps.production.models import DimMachine
 
-    cutting = list(DimMachine.objects.filter(kind="cutting").values_list("id", flat=True))
-    if not cutting:
-        return 0
-    return ctx.totals("production", ["output"], period=period,
-                      filters=[{"dim": "machine", "op": "in", "value": cutting}]).get("output", 0)
+    return list(DimMachine.objects.filter(kind="cutting").values_list("id", flat=True))
+
+
+def _cutting(ctx: Ctx, metrics: list[str], period: DimPeriod | None = None) -> dict[str, float]:
+    """Totals over the cutting lines only — the press counts m², not شاخص."""
+    ids = _cutting_ids()
+    if not ids:
+        return {}
+    return ctx.totals("production", metrics, period=period,
+                      filters=[{"dim": "machine", "op": "in", "value": ids}])
+
+
+def _actuals(period: DimPeriod) -> dict[str, float]:
+    """Approved real output on the cutting lines: ژورنال، پوز، رسید (rolls)."""
+    from django.db.models import Sum
+
+    from apps.core.periods import unit_ids
+    from apps.production.models import FactProduction
+    from apps.sales.models import ApprovalStatus
+
+    agg = FactProduction.objects.filter(
+        period_id__in=unit_ids(period, "production"), machine__kind="cutting",
+        status=ApprovalStatus.APPROVED,
+    ).aggregate(journal=Sum("actual_journal"), pos=Sum("actual_pos"), receipt=Sum("actual_receipt"))
+    return {k: float(v or 0) for k, v in agg.items()}
+
+
+PROD_METRICS = ["output", "weighted_equivalent", "waste_kg", "shifts", "rows",
+                "down_breakdown", "down_sizechange", "down_nowork"]
+DOWN_CAUSES = (("down_breakdown", "خرابی"), ("down_sizechange", "تغییر سایز"),
+               ("down_nowork", "ظرفیت خالی"))
+
+
+def _waste_pct(t: dict) -> float | None:
+    return t.get("waste_kg", 0) / t["weighted_equivalent"] * 100 if t.get("weighted_equivalent") else None
+
+
+def _down_hours(t: dict) -> float:
+    return sum(t.get(k, 0) for k, _ in DOWN_CAUSES)
+
+
+def _down_pct(t: dict) -> float | None:
+    """Idle hours over the hours of the shifts the lines were scheduled (8 to a shift)."""
+    from apps.production.models import HOURS_PER_SHIFT
+
+    shifts = max(t.get("shifts", 0), t.get("rows", 0))
+    return _down_hours(t) / (float(HOURS_PER_SHIFT) * shifts) * 100 if shifts else None
 
 
 def analyse_production(ctx: Ctx) -> dict | None:
-    metrics = ["output", "waste_pct", "shifts", "down_breakdown", "down_sizechange", "down_nowork"]
-    now = ctx.totals("production", metrics)
+    now = _cutting(ctx, PROD_METRICS)
     findings: list[Finding] = []
     stats = []
+    table: list[dict] = []
     pending = _pending(ctx, "production", "تولید")
     if not now.get("output"):
         findings.append(Finding(INFO, "برای این ماه هنوز تولید تاییدشده‌ای ثبت نشده است.", weight=50))
@@ -520,81 +572,134 @@ def analyse_production(ctx: Ctx) -> dict | None:
             findings.append(pending)
         return _section("production", "تولید", findings, stats)
 
-    before = ctx.totals("production", metrics, period=ctx.prev) if ctx.prev else {}
-    out, prev_out = now["output"], before.get("output", 0)
+    before = _cutting(ctx, PROD_METRICS, period=ctx.prev) if ctx.prev else {}
     prog = _progress(ctx.period)
+
+    def row(label, a, b, unit, higher_is_good=True):
+        table.append({"label": label, "now": V(a, unit), "before": V(b, unit),
+                      "change": V(None if a is None or b is None else change(a, b), "percent"),
+                      "higher_is_good": higher_is_good})
+
+    out, prev_out = now["output"], before.get("output", 0)
     pct = change(out, prev_out) if not prog else None
-    stats.append({"label": "تولید", "value": V(out), "change": V(pct, "percent")})
+    stats.append({"label": "تولید (شاخص)", "value": V(out), "change": V(pct, "percent")})
+    row("تولید (شاخص)", out, prev_out or None, "number")
+    weq, prev_weq = now.get("weighted_equivalent", 0), before.get("weighted_equivalent", 0)
+    if weq:
+        stats.append({"label": "معادل وزنی", "value": V(weq / 1000, "ton")})
+        row("معادل وزنی (تن)", weq / 1000, prev_weq / 1000 if prev_weq else None, "ton")
     findings.append(Finding(
         INFO if pct is None else GOOD if pct >= 0 else BAD,
-        "تولید {a} واحد بود" + (f"؛ {{p}} {trend_word(pct)} نسبت به ماه قبل." if pct is not None else "."),
-        {"a": V(out), "p": V(abs(pct or 0), "percent")}, weight=35 + min(abs(pct or 0) / 3, 25)))
+        "تولید خطوط برش {a} واحد شاخص" + (" (معادل وزنی {w})" if weq else "")
+        + (f"؛ {{p}} {trend_word(pct)} نسبت به ماه قبل." if pct is not None else "."),
+        {"a": V(out), "w": V(weq / 1000, "ton"), "p": V(abs(pct or 0), "percent")},
+        weight=35 + min(abs(pct or 0) / 3, 25)))
     if prog:
         pace = _pace(prog, out, "تولید", "number", before=prev_out)
         if pace:
             findings.append(pace)
     else:
-        findings += _yoy(ctx, "production", "output", "تولید", "number", out, pct)
+        findings += _yoy(ctx, "production", "output", "تولید", "number", out, pct,
+                         filters=[{"dim": "machine", "op": "in", "value": _cutting_ids()}])
+        findings += _trend(ctx, "production", "output", "تولید", "number",
+                           filters=[{"dim": "machine", "op": "in", "value": _cutting_ids()}])
 
-    waste, prev_waste = now.get("waste_pct", 0), before.get("waste_pct", 0)
-    if waste:
+    # Shifts: how much of the factory's time actually produced.
+    per_shift = out / now["shifts"] if now.get("shifts") else None
+    prev_per_shift = prev_out / before["shifts"] if before.get("shifts") else None
+    if per_shift:
+        row("تولید هر شیفت (شاخص)", per_shift, prev_per_shift, "number")
+        d = change(per_shift, prev_per_shift) if prev_per_shift and not prog else None
+        if d is not None and abs(d) >= 8:
+            findings.append(Finding(
+                GOOD if d > 0 else BAD,
+                f"بهره‌وری هر شیفت {{a}} واحد شاخص بود؛ {{p}} {trend_word(d)} نسبت به ماه قبل.",
+                {"a": V(per_shift), "p": V(abs(d), "percent")}, weight=29))
+
+    # Waste: weighed kg over the weight equivalent of what was made.
+    waste = _waste_pct(now)
+    prev_waste = _waste_pct(before)
+    if waste is not None and now.get("waste_kg"):
         stats.append({"label": "ضایعات", "value": V(waste, "percent")})
-        diff = waste - prev_waste if prev_waste else None
-        if diff is not None and abs(diff) >= 0.5:
-            findings.append(Finding(
-                BAD if diff > 0 else GOOD,
-                f"میانگین ضایعات {{a}} است؛ {{d}} واحد درصد {trend_word(diff)} نسبت به ماه قبل.",
-                {"a": V(waste, "percent"), "d": V(abs(diff), "pp")}, weight=30 + min(abs(diff) * 5, 20)))
+        row("ضایعات (٪ از معادل وزنی)", waste, prev_waste, "percent", higher_is_good=False)
+        row("ضایعات (کیلو)", now["waste_kg"], before.get("waste_kg") or None, "number", higher_is_good=False)
+        diff = waste - prev_waste if prev_waste is not None and not prog else None
+        text = "ضایعات {k} کیلو بود، یعنی {a} معادل وزنی تولید"
+        vals = {"k": V(now["waste_kg"]), "a": V(waste, "percent")}
+        if diff is not None and abs(diff) >= 0.3:
+            text += f"؛ {{d}} واحد درصد {trend_word(diff)} نسبت به ماه قبل."
+            vals["d"] = V(abs(diff), "pp")
+            tone, weight = (BAD if diff > 0 else GOOD), 30 + min(abs(diff) * 5, 20)
         else:
-            findings.append(Finding(INFO, "میانگین ضایعات {a} است.", {"a": V(waste, "percent")}, weight=10))
-
-    causes = {"خرابی": now.get("down_breakdown", 0), "تعویض سایز": now.get("down_sizechange", 0),
-              "بی‌کاری": now.get("down_nowork", 0)}
-    down = sum(causes.values())
-    if down:
-        worst = max(causes, key=causes.get)
-        shifts = now.get("shifts", 0)
+            text += "."
+            tone, weight = INFO, 14
         findings.append(Finding(
-            WARN, f"{{a}} شیفت توقف ثبت شد که بیشترش بابت «{worst}» ({{b}} شیفت) بود"
-                  + (" — {p} شیفت‌های فعال." if shifts else "."),
-            {"a": V(down), "b": V(causes[worst]), "p": V(down / shifts * 100 if shifts else 0, "percent")},
-            weight=22))
+            tone, text, vals, weight=weight,
+            action="علت ضایعات خط‌های بالای میانگین را با سرپرست شیفت بررسی کنید." if tone == BAD else None))
 
-    if not prog:
-        findings += _trend(ctx, "production", "output", "تولید", "number")
+    # Downtime, in hours, and what it was for.
+    hours = _down_hours(now)
+    if hours:
+        dp = _down_pct(now)
+        stats.append({"label": "خواب دستگاه", "value": V(dp, "percent")})
+        row("خواب دستگاه (ساعت)", hours, _down_hours(before) or None, "number", higher_is_good=False)
+        row("خواب دستگاه (٪ ساعت شیفت‌ها)", dp, _down_pct(before), "percent", higher_is_good=False)
+        causes = {label: now.get(k, 0) for k, label in DOWN_CAUSES}
+        worst = max(causes, key=causes.get)
+        actions = {
+            "خرابی": "برنامه‌ی تعمیرات پیشگیرانه‌ی خط‌های پرخرابی را بازبینی کنید.",
+            "تغییر سایز": "سفارش‌های هم‌سایز را پشت سر هم برنامه‌ریزی کنید تا تعویض سایز کم شود.",
+            "ظرفیت خالی": "ظرفیت خالی یعنی سفارش کم: با فروش برای پر کردن خط‌ها هماهنگ کنید.",
+        }
+        findings.append(Finding(
+            BAD if (dp or 0) >= 20 else WARN,
+            f"خطوط {{a}} ساعت خواب داشتند ({{p}} ساعت شیفت‌ها)؛ بیشترش بابت «{worst}» ({{b}} ساعت).",
+            {"a": V(hours), "p": V(dp, "percent"), "b": V(causes[worst])},
+            weight=24 + min((dp or 0) / 2, 16), action=actions[worst]))
 
-    lines = ctx.by("production", ["output", "waste_pct"], "machine")
-    if lines:
-        worst_waste = max(lines.items(), key=lambda kv: kv[1]["waste_pct"])
-        if worst_waste[1]["waste_pct"] > waste * 1.2 and len(lines) > 1:
+    # Line by line: who wasted most and who stood still most.
+    lines = ctx.by("production", ["output", "waste_kg", "weighted_equivalent", "shifts", "rows",
+                                  "down_breakdown", "down_sizechange", "down_nowork"], "machine",
+                   filters=[{"dim": "machine", "op": "in", "value": _cutting_ids()}])
+    if len(lines) > 1:
+        wasted = [(n, _waste_pct(v)) for n, v in lines.items() if v.get("waste_kg") and _waste_pct(v) is not None]
+        if wasted and waste:
+            name, w = max(wasted, key=lambda x: x[1])
+            if w >= waste * 1.25:
+                findings.append(Finding(
+                    BAD, f"بیشترین ضایعات در خط «{name}» بود: {{a}} (میانگین کارخانه {{b}}).",
+                    {"a": V(w, "percent"), "b": V(waste, "percent")}, weight=28,
+                    action=f"تنظیمات و تیغه‌ی خط «{name}» بازدید شود."))
+        idle = [(n, _down_hours(v)) for n, v in lines.items()]
+        name, h = max(idle, key=lambda x: x[1])
+        if h and hours and h >= hours * 0.4:
             findings.append(Finding(
-                BAD, f"بیشترین ضایعات مربوط به خط «{worst_waste[0]}» است ({{a}}).",
-                {"a": V(worst_waste[1]["waste_pct"], "percent")}, weight=24))
+                WARN, f"{{p}} ساعت‌های خواب مربوط به خط «{name}» ({{a}} ساعت) بود.",
+                {"p": V(h / hours * 100, "percent"), "a": V(h)}, weight=23))
         if ctx.prev and not prog:
             findings += _movers(lines, ctx.by("production", ["output"], "machine", period=ctx.prev),
                                 "output", "خط", "number")
 
-    # «هزینه‌ی هر رول». Output is kept in rolls on the cutting lines but in m²
-    # on the print unit, so adding the two up divides money by a mixture of
-    # units. Costs are not kept per line, so the whole month's cost — print
-    # included — goes over the rolls cut, and the label says so.
+    # Cost per unit of شاخص. Costs are not kept per line, so the month's whole
+    # cost, print included, goes over the cutting lines' شاخص, and the text says so.
     cost_now = ctx.totals("production_cost", ["amount"]).get("amount", 0)
-    rolls_now = _rolls(ctx, ctx.period)
-    if cost_now and rolls_now:
-        cost_prev = ctx.totals("production_cost", ["amount"], period=ctx.prev).get("amount", 0)             if ctx.prev else 0
-        rolls_prev = _rolls(ctx, ctx.prev) if ctx.prev else 0
-        per_roll = cost_now / rolls_now
-        stats.append({"label": "هزینه هر رول", "value": V(per_roll, "rial")})
-        text = ("هزینه‌ی تولید {a} بود؛ تقسیم بر {r} رول خط‌های برش، هر رول حدود {u} "
-                "(هزینه‌های چاپ هم در آن است)")
-        vals = {"a": V(cost_now, "rial"), "r": V(rolls_now), "u": V(per_roll, "rial")}
-        uc_pct = change(per_roll, cost_prev / rolls_prev) if cost_prev and rolls_prev else None
-        if uc_pct is not None and not prog:
+    if cost_now and out:
+        cost_prev = ctx.totals("production_cost", ["amount"], period=ctx.prev).get("amount", 0) \
+            if ctx.prev else 0
+        unit = cost_now / out
+        prev_unit = cost_prev / prev_out if cost_prev and prev_out else None
+        stats.append({"label": "هزینه هر واحد شاخص", "value": V(unit, "rial")})
+        row("هزینه‌ی تولید", cost_now, cost_prev or None, "rial", higher_is_good=False)
+        row("هزینه هر واحد شاخص", unit, prev_unit, "rial", higher_is_good=False)
+        uc_pct = change(unit, prev_unit) if prev_unit and not prog else None
+        text = "هزینه‌ی تولید {a} بود؛ هر واحد شاخص حدود {u} (هزینه‌ی چاپ هم در آن است)"
+        vals = {"a": V(cost_now, "rial"), "u": V(unit, "rial")}
+        if uc_pct is not None:
             text += f"؛ {{p}} {trend_word(uc_pct)} نسبت به ماه قبل."
             vals["p"] = V(abs(uc_pct), "percent")
         else:
             text += "."
-        tone = INFO if uc_pct is None or prog or abs(uc_pct) < 3 else BAD if uc_pct > 0 else GOOD
+        tone = INFO if uc_pct is None or abs(uc_pct) < 3 else BAD if uc_pct > 0 else GOOD
         findings.append(Finding(tone, text, vals, weight=26 + min(abs(uc_pct or 0) / 3, 20)))
         if cost_prev and not prog:
             findings += _grown_costs(
@@ -604,7 +709,9 @@ def analyse_production(ctx: Ctx) -> dict | None:
 
     if pending:
         findings.append(pending)
-    return _section("production", "تولید", findings, stats)
+    section = _section("production", "تولید", findings, stats)
+    section["table"] = table
+    return section
 
 
 def analyse_finance(ctx: Ctx) -> dict | None:
@@ -700,6 +807,8 @@ def analyse_cross(ctx: Ctx, keys: set[str]) -> dict | None:
             text = text.replace("{pw}", trend_word(p_pct)).replace("{sw}", trend_word(s_pct))
             findings.append(Finding(WARN, text, {"p": V(abs(p_pct), "percent"),
                                                  "s": V(abs(s_pct), "percent")}, weight=36))
+    if {"invoices", "production"} <= keys:
+        findings += _rolls_made_and_sold(ctx)
     if {"sales", "finance"} <= keys:
         rev = ctx.totals("sales", ["revenue"])
         cash_in = ctx.totals("cash", ["cash_in"]).get("cash_in", 0)
@@ -713,8 +822,41 @@ def analyse_cross(ctx: Ctx, keys: set[str]) -> dict | None:
     return _section("cross", "نگاه ترکیبی", findings, [])
 
 
+def _rolls_made_and_sold(ctx: Ctx) -> list[Finding]:
+    """
+    Rolls made against rolls invoiced, width by width: 57 is پوز, 79 is
+    ژورنال. Made far more than sold piles up in the warehouse; sold more than
+    made is drawing the warehouse down.
+    """
+    from apps.dashboards.insights_invoices import Month
+
+    made = _actuals(ctx.period)
+    sold = Month(ctx.period.jalali_year, ctx.period.jalali_month, None)
+    out = []
+    for width, key, label in (("57", "pos", "پوز (۵۷)"), ("79", "journal", "ژورنال (۷۹)")):
+        m, s = made.get(key, 0), float(sold.rolls(width))
+        if not m or not s:
+            continue
+        gap = (m - s) / s * 100
+        if abs(gap) < 15:
+            continue
+        if gap > 0:
+            text = (f"از {label} {{m}} رول تولید و {{s}} رول فروخته شد؛ تولید {{g}} بیشتر از فروش بود "
+                    "و احتمالاً به موجودی انبار اضافه شده است.")
+            action = f"پیش از برنامه‌ی تولید ماه بعد، موجودی {label} را با فروش هماهنگ کنید."
+        else:
+            text = (f"از {label} {{s}} رول فروخته و فقط {{m}} رول تولید شد؛ فروش {{g}} بیشتر از تولید بود "
+                    "و از موجودی انبار برداشته شده است.")
+            action = f"اگر موجودی {label} کم است، سهم آن را در برنامه‌ی تولید بالا ببرید."
+        out.append(Finding(WARN, text, {"m": V(m), "s": V(s), "g": V(abs(gap), "percent")},
+                           weight=34, action=action))
+    return out
+
+
 def _section(key: str, label: str, findings: list[Finding], stats: list[dict]) -> dict:
     findings.sort(key=lambda f: f.weight, reverse=True)
+    for f in findings:
+        f.section = label
     return {"key": key, "label": label, "stats": stats,
             "findings": [f.as_dict() for f in findings],
             "_ranked": findings}
@@ -783,11 +925,20 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
     if ctx is None:
         return {"period": None, "sections": [], "summary": []}
 
+    from apps.dashboards.insights_commercial import analyse_commercial, can_read as can_read_commercial
+    from apps.dashboards.insights_invoices import analyse_invoices
+
     runners = []
     if sales_channels(user, request) is not False:
-        runners.append(analyse_sales)
+        runners += [analyse_sales, analyse_invoices]
     if can_read_section(user, "production", request):
         runners.append(analyse_production)
+    if can_read_commercial(user):
+        runners.append(analyse_commercial)
+    from apps.dashboards.insights_crm import analyse_crm, can_read as can_read_crm
+
+    if sales_channels(user, request) is not False and can_read_crm(user, request):
+        runners.insert(2, analyse_crm)
     if can_read_section(user, "finance", request):
         runners.append(analyse_finance)
 
@@ -807,6 +958,11 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
         sections.append(cross)
 
     ranked = [f for s in sections for f in s.pop("_ranked")]
+    for s in sections:
+        for k in [k for k in s if k.startswith("_")]:
+            s.pop(k)
+    # The report's «اقدام‌ها»: every finding that says what to do, worst first.
+    actions = sorted((f for f in ranked if f.action), key=lambda f: (f.tone != BAD, -f.weight))
     ranked = [f for f in ranked if f.tone in (BAD, GOOD, WARN)]
     ranked.sort(key=lambda f: (f.tone != BAD, -f.weight))
     today = jalali.from_gregorian(timezone.localdate())[:2]
@@ -819,4 +975,5 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
         "examples": _examples(user, request),
         "sections": sections,
         "summary": [f.as_dict() for f in ranked[:5]],
+        "actions": [{**f.as_dict(), "section": f.section} for f in actions[:12]],
     }

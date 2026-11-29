@@ -36,22 +36,24 @@ _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567
 #: Offered per section, so nobody is invited to ask about figures they
 #: cannot open — a production manager was being shown sales questions.
 EXAMPLES = {
-    "sales": ["چرا فروش نسبت به ماه قبل تغییر کرد؟", "۵ استان با بیشترین فروش",
-              "کدام کارشناس کمترین تحقق تارگت را دارد؟", "روند فروش ۶ ماه اخیر", "حاشیه‌ی سود به تفکیک کارشناس",
-              "فروش این ماه نسبت به پارسال", "سود امسال"],
+    "sales": ["گزارش بده", "چرا فروش نسبت به ماه قبل تغییر کرد؟", "کیا دیگه خرید نکردن؟",
+              "۵ استان با بیشترین فروش", "بدهی معوق مشتری‌ها", "کدام کارشناس کمترین تحقق تارگت را دارد؟",
+              "روند فروش ۶ ماه اخیر", "پرفروش‌ترین محصولات", "فروش این ماه نسبت به پارسال", "سود امسال"],
     "production": ["چرا تولید نسبت به ماه قبل تغییر کرد؟", "ضایعات هر خط تولید",
-                   "روند تولید ۶ ماه اخیر", "بیشترین هزینه‌ها به تفکیک سرفصل"],
+                   "خواب دستگاه به تفکیک خط", "روند تولید ۶ ماه اخیر", "بیشترین هزینه‌ها به تفکیک سرفصل"],
+    "commercial": ["خرید این ماه به تفکیک تامین کننده", "روند خرید ۶ ماه اخیر", "بیشترین خرید به تفکیک کالا"],
     "finance": ["چرا پرداخت‌ها نسبت به ماه قبل تغییر کرد؟", "بیشترین پرداخت‌ها به تفکیک سرفصل",
                 "روند دریافت‌ها ۶ ماه اخیر"],
 }
 #: What each section can be asked about, for the «متوجه نشدم» reply.
-SUBJECTS = {"sales": "فروش، سود، حاشیه‌ی سود، وصولی، مطالبات، تارگت",
-            "production": "تولید، ضایعات، هزینه‌ی تولید",
+SUBJECTS = {"sales": "فروش، سود، حاشیه‌ی سود، وصولی، مطالبات، تارگت، مشتری‌ها و محصولات",
+            "production": "تولید، ضایعات، خواب دستگاه، هزینه‌ی تولید",
+            "commercial": "خرید و تامین‌کننده‌ها",
             "finance": "دریافت و پرداخت"}
 
 
 def sections_for(user, request=None) -> list[str]:
-    return [s for s in ("sales", "production", "finance") if _allowed(user, s, request)]
+    return [s for s in ("sales", "production", "commercial", "finance") if _allowed(user, s, request)]
 
 
 def examples_for(user, request=None) -> list[str]:
@@ -91,11 +93,18 @@ class Topic:
 
 #: First match wins, so the specific words come before «فروش».
 TOPICS = (
-    Topic(("ضایعات",), "production", "waste_pct", "percent", "درصد ضایعات", "production",
+    # Waste is weighed kg over the weight equivalent of what was made.
+    Topic(("ضایعات",), "production", "waste_kg", "percent", "درصد ضایعات", "production",
+          lower_is_better=True, ratio_of="weighted_equivalent"),
+    Topic(("خواب", "توقف"), "production", "downtime", "number", "ساعت خواب دستگاه", "production",
           lower_is_better=True),
+    Topic(("معادل وزنی", "معادل"), "production", "weighted_equivalent", "number",
+          "معادل وزنی (کیلو)", "production"),
+    Topic(("خرید", "تامین کننده", "تامین", "کالا"), "purchase_orders", "value", "rial", "خرید",
+          "commercial", lower_is_better=True),
     Topic(("هزینه",), "production_cost", "amount", "rial", "هزینه‌ی تولید", "production",
           lower_is_better=True),
-    Topic(("تولید",), "production", "output", "number", "تولید", "production"),
+    Topic(("تولید", "شاخص"), "production", "output", "number", "تولید", "production"),
     Topic(("دریافت",), "cash", "cash_in", "rial", "دریافت‌ها", "finance"),
     Topic(("پرداخت",), "cash", "cash_out", "rial", "پرداخت‌ها", "finance", lower_is_better=True),
     Topic(("نقدینگی", "مالی", "گردش"), "cash", "cash_in", "rial", "دریافت‌ها", "finance",
@@ -124,6 +133,8 @@ GROUPS = (
     (("سرفصل", "دسته"), "category"),
     (("بانک",), "bank"),
     (("گروه مشتری", "مشتری"), "group"),
+    (("تامین کننده", "تامین"), "supplier"),
+    (("کالا", "مواد"), "material"),
 )
 
 #: When a question breaks فروش down by a dimension its own table lacks.
@@ -156,6 +167,8 @@ class Parsed:
     versus: bool = False
     #: (typed, [full names]) for a first name or surname several people share.
     ambiguous: list = field(default_factory=list)
+    #: No measure was named and فروش was assumed.
+    defaulted: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +435,11 @@ def parse(question: str, current: DimPeriod, prev: DimPeriod | None,
                 inherited_group = True
                 p.order = context.get("order") or p.order
                 p.limit = int(context.get("limit") or p.limit)
+    if p.topic is not None and p.topic.section == "commercial" and (
+            p.group in ("province", "employee", "team", "channel", "group")
+            or any(e[0] in ("province", "employee", "team", "channel") for e in ents)):
+        # «کدام استان بیشتر خریدن» — customers buying is فروش, not بازرگانی buying.
+        p.topic = TOPICS[-1]
     p.entities = [list(e) for e in ents]
     # Topic from the entity when the question names no measure («تهران در مرداد»).
     if p.topic is None and ents:
@@ -431,6 +449,9 @@ def parse(question: str, current: DimPeriod, prev: DimPeriod | None,
         p.topic = TOPICS[-1]
     if p.topic is None and p.group == "machine":
         p.topic = next(t for t in TOPICS if t.metric == "output")
+    if p.topic is None and (names_a_month(text) or re.search(r"ماه (قبل|بعد)|پارسال|امسال|روند", text)):
+        # «شهریور؟» on its own: the month's sales — said so in the answer.
+        p.topic, p.defaulted = TOPICS[-1], True
     if p.topic is None:
         return p
 
@@ -508,9 +529,16 @@ def parse(question: str, current: DimPeriod, prev: DimPeriod | None,
     elif "امسال" in text or "سال جاری" in text or "از اول سال" in text:
         p.time = {"mode": "ytd"}
         p.time_label = f"از ابتدای {current.jalali_year} تا {current.label}"
+    elif re.search(r"ماه بعد", text) and not p.why:
+        nxt = (current.jalali_year, current.jalali_month + 1) if current.jalali_month < 12 \
+            else (current.jalali_year + 1, 1)
+        later = DimPeriod.objects.filter(kind="month", jalali_year=nxt[0], jalali_month=nxt[1]).first()
+        if later:
+            p.months = [later]
     elif (re.search(r"ماه (قبل|گذشته|پیش)", text) or re.search(r"(قبل|پیش)ش", text))             and prev and "نسبت" not in text and "مقایسه" not in text and not p.why:
         p.months = [prev]
-    if ("نسبت به ماه قبل" in text or "مقایسه" in text or "تغییر" in text) and len(p.months) < 2:
+    if ("نسبت به ماه قبل" in text or "مقایسه" in text or "تغییر" in text) and len(p.months) < 2             and not p.versus:
+        # «مقایسه تهران و اصفهان» sets the two side by side; it is not about months.
         p.compare_prev = True
     return p
 
@@ -522,6 +550,10 @@ def parse(question: str, current: DimPeriod, prev: DimPeriod | None,
 def _allowed(user, section: str, request) -> bool:
     if section == "sales":
         return insights.sales_channels(user, request) is not False
+    if section == "commercial":
+        from apps.dashboards.insights_commercial import can_read
+
+        return can_read(user)
     return can_read_section(user, section, request)
 
 
@@ -564,6 +596,8 @@ def answer(user, question: str, period_id: int | None = None, request=None,
     page sends it back so a follow-up («ماه قبلش؟»، «اصفهان چطور؟») is read
     against it. It only ever supplies what the question itself leaves out.
     """
+    from apps.dashboards import ask_talk, nlu
+
     examples = examples_for(user, request)
     context = context if isinstance(context, dict) else None
 
@@ -571,8 +605,25 @@ def answer(user, question: str, period_id: int | None = None, request=None,
     if retort:
         return {"ok": False, "answer": retort, "values": {}, "suggestions": examples}
 
+    # Spoken Persian, typos and English read into the parser's own words.
+    reading = nlu.read(question, nlu.known_names())
+    fixes = list(dict.fromkeys(reading.fixes))
+    question = reading.text
+
     def _not_understood(reason: str) -> dict:
-        return {"ok": False, "answer": reason, "values": {}, "suggestions": examples}
+        # Never a dead end: the examples closest to what was typed come first.
+        near = nlu.closest_examples(question, examples)
+        return {"ok": False, "answer": reason + (" شاید منظورتان یکی از این‌ها بود:" if near else ""),
+                "values": {}, "suggestions": list(dict.fromkeys(near + examples))[:6]}
+
+    subjects = "؛ ".join(SUBJECTS[s] for s in sections_for(user, request))
+    if reading.intent:
+        if context and not names_a_month(question):
+            try:
+                period_id = int(context.get("period")) or period_id
+            except (TypeError, ValueError):
+                pass
+        return ask_talk.talk(reading.intent, user, period_id, request, examples, subjects)
 
     # A follow-up that names no month stays in the conversation's month.
     if context and not names_a_month(_norm(question)):
@@ -583,9 +634,31 @@ def answer(user, question: str, period_id: int | None = None, request=None,
     ctx = insights.context(user, period_id, request)
     if ctx is None:
         return _not_understood("هنوز هیچ دوره‌ای در سامانه تعریف نشده است.")
+    # Customers, debts, products: answered from the invoices themselves.
+    kind = ask_talk.invoice_kind(question)
+    if kind and _allowed(user, "sales", request):
+        months = _months(question, ctx.period)
+        if months:
+            ctx = insights.Ctx(user=ctx.user, request=ctx.request, period=months[0],
+                               prev=insights._neighbours(months[0])[0],
+                               last_year=insights._neighbours(months[0])[1], channels=ctx.channels)
+        elif re.search(r"ماه (قبل|گذشته|پیش)", question) and ctx.prev:
+            ctx = insights.Ctx(user=ctx.user, request=ctx.request, period=ctx.prev,
+                               prev=insights._neighbours(ctx.prev)[0],
+                               last_year=insights._neighbours(ctx.prev)[1], channels=ctx.channels)
+        n = re.search(r"(\d+)\s*(تا|مشتری|مورد|محصول)", question)
+        out = ask_talk.invoices(kind, ctx, limit=int(n[1]) if n else 10)
+        out.setdefault("suggestions", [q for q in ("کیا دیگه خرید نکردن؟", "بدهی معوق مشتری‌ها",
+                                                   "مشتری‌های جدید", "پرفروش‌ترین محصولات",
+                                                   "ماه قبلش؟") if q])
+        out["context"] = {"period": ctx.period.id}
+        if fixes:
+            out["understood"] = (out.get("understood") or "") + " · " + "، ".join(
+                f"«{a}» را «{b}» خواندم" for a, b in fixes)
+        return out
+
     p = parse(question, ctx.period, ctx.prev, context)
     if p.topic is None:
-        subjects = "؛ ".join(SUBJECTS[s] for s in sections_for(user, request))
         return _not_understood(
             f"متوجه نشدم درباره‌ی کدام عدد می‌پرسید. می‌توانید درباره‌ی {subjects} بپرسید.")
     if not _allowed(user, p.topic.section, request):
@@ -629,9 +702,12 @@ def answer(user, question: str, period_id: int | None = None, request=None,
     if result.get("ok"):
         result["context"] = follow
         result["suggestions"] = _follow_ups(p)
-        if p.guesses:
+        read_as = list(dict.fromkeys([*fixes, *p.guesses]))
+        if read_as:
             result["understood"] = (result.get("understood") or "") + " · " + "، ".join(
-                f"«{typed}» را «{meant}» خواندم" for typed, meant in dict.fromkeys(p.guesses))
+                f"«{typed}» را «{meant}» خواندم" for typed, meant in read_as)
+        if p.defaulted:
+            result["understood"] = (result.get("understood") or "") + " · چون عددی نام نبردید، فروش را آوردم"
     return result
 
 
@@ -641,11 +717,12 @@ NEXT_BREAKDOWN = {
     "production": "به تفکیک خط تولید", "production_cost": "به تفکیک سرفصل",
     "cash": "به تفکیک سرفصل", "collections": "به تفکیک بانک",
     "sales_customer_group": "به تفکیک گروه مشتری",
+    "purchase_orders": "به تفکیک تامین کننده",
 }
 #: A neighbouring measure worth asking about next.
 NEXT_TOPIC = {"revenue": "سود چی؟", "profit": "حاشیه‌ی سود چی؟", "output": "ضایعات چی؟",
-              "waste_pct": "هزینه‌ی تولید چی؟", "cash_in": "پرداخت‌ها چی؟",
-              "cash_out": "دریافت‌ها چی؟"}
+              "waste_kg": "خواب دستگاه چی؟", "downtime": "هزینه‌ی تولید چی؟",
+              "cash_in": "پرداخت‌ها چی؟", "cash_out": "دریافت‌ها چی؟", "value": "روند خرید ۶ ماه اخیر"}
 
 
 def _follow_ups(p: Parsed) -> list[str]:
@@ -790,6 +867,11 @@ def _answer(ctx, p, question, period, metric, ds, unit, noun, scope, understood,
             running = rows[-1] if (len(rows) > 2 and period == ctx.period
                                    and insights._progress(period)) else None
             done = rows[:-1] if running else rows
+            if len(done) < 2:
+                only = done[0] if done else rows[0]
+                return {"ok": True, "understood": understood, "values": {"a": V(only["values"][metric], unit)},
+                        "answer": f"برای روند {noun} فقط {only['label']} عدد دارد: {{a}}. "
+                                  "ماه‌های قبل از آن هنوز ثبت یا تایید نشده‌اند."}
             first, last = done[0]["values"][metric], done[-1]["values"][metric]
             peak = max(done, key=lambda r: r["values"][metric])
             pct = change(last, first)
@@ -867,6 +949,7 @@ WHY_DIMS = {
     "production": ("machine",),
     "production_cost": ("category",),
     "cash": ("category",),
+    "purchase_orders": ("supplier", "material"),
 }
 
 

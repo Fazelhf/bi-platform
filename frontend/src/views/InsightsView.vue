@@ -5,6 +5,7 @@ import { useMoney, loadMoneySettings } from "@/composables/useMoney";
 import { apiError } from "@/components/crm/formError";
 import Skeleton from "@/components/Skeleton.vue";
 import { useAuthStore } from "@/stores/auth";
+import ManagementReport from "@/components/insights/ManagementReport.vue";
 
 /**
  * تحلیل هوشمند — a written reading of the month, and a box to ask questions.
@@ -16,14 +17,25 @@ import { useAuthStore } from "@/stores/auth";
  * own unit (ریال / تومان) exactly like every other page.
  */
 interface Num { v: number | null; unit: string }
-interface Finding { tone: "good" | "bad" | "warn" | "info"; text: string; values: Record<string, Num> }
+interface Finding {
+  tone: "good" | "bad" | "warn" | "info"; text: string; values: Record<string, Num>;
+  /** The next step a manager would take on it, when there is an obvious one. */
+  action?: string; section?: string;
+}
 interface Section {
-  key: string; label: string;
+  key: string; label: string; note?: string;
   stats: { label: string; value: Num; change?: Num }[];
   findings: Finding[];
+  table?: { label: string; now: Num; before: Num; change: Num; higher_is_good: boolean }[];
 }
 interface Answer {
   ok: boolean; understood?: string; answer: string; values: Record<string, Num>;
+  /** «گزارش بده»، «چیکار کنیم»: several points, each with its own numbers. */
+  bullets?: Finding[];
+  /** «گزارش بده»: the report, section by section. */
+  groups?: { title: string; note?: string; bullets: Finding[] }[];
+  /** Offer the printable report tab under the answer. */
+  open_report?: boolean;
   table?: { columns: string[]; rows: (string | Num)[][] };
   suggestions?: string[];
   /** Sent back with the next question, so «ماه قبلش؟» is read against this one. */
@@ -39,6 +51,12 @@ const periodLabel = ref("");
 const comparedTo = ref<string | null>(null);
 const sections = ref<Section[]>([]);
 const summary = ref<Finding[]>([]);
+const actions = ref<Finding[]>([]);
+/** «تحلیل» reads the month section by section; «گزارش مدیریتی» lays it out to print. */
+const tab = ref<"analysis" | "report">("analysis");
+function printReport() {
+  window.print();
+}
 const loading = ref(true);
 const error = ref("");
 
@@ -94,6 +112,7 @@ async function load() {
     periods.value = data.periods ?? [];
     sections.value = data.sections ?? [];
     summary.value = data.summary ?? [];
+    actions.value = data.actions ?? [];
     comparedTo.value = data.compared_to;
     examples.value = data.examples ?? [];
     periodLabel.value = data.period?.label ?? "";
@@ -183,14 +202,25 @@ function restart() {
 </script>
 
 <template>
-  <div class="space-y-4 max-w-5xl">
+  <div class="space-y-4 max-w-5xl print:max-w-none">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div>
+      <div class="print:hidden">
         <h1 class="text-xl font-bold text-ink">تحلیل هوشمند</h1>
         <p class="text-xs text-slate-400 mt-0.5">
           خوانش خودکار عددهای ثبت‌شده{{ comparedTo ? ` — مقایسه با ${comparedTo}` : "" }} · مبالغ به {{ unitLabel }}
         </p>
       </div>
+      <div class="flex items-center gap-2 no-print">
+        <div class="flex rounded-xl bg-slate-100 p-0.5 text-sm" role="tablist">
+          <button role="tab" :aria-selected="tab === 'analysis'" class="px-3 py-1 rounded-lg"
+                  :class="tab === 'analysis' ? 'bg-surface shadow-sm text-ink' : 'text-slate-500'"
+                  @click="tab = 'analysis'">تحلیل</button>
+          <button role="tab" :aria-selected="tab === 'report'" class="px-3 py-1 rounded-lg"
+                  :class="tab === 'report' ? 'bg-surface shadow-sm text-ink' : 'text-slate-500'"
+                  @click="tab = 'report'">گزارش مدیریتی</button>
+        </div>
+        <button v-if="tab === 'report'" class="rounded-xl border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-50"
+                @click="printReport">چاپ / PDF</button>
       <select
         v-model.number="period"
         class="border border-slate-200 rounded-xl px-3 py-1.5 bg-surface text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30 transition"
@@ -198,8 +228,20 @@ function restart() {
       >
         <option v-for="p in periodsNewestFirst" :key="p.id" :value="p.id">{{ p.label }}</option>
       </select>
+      </div>
     </div>
 
+    <template v-if="tab === 'report'">
+      <div v-if="loading" class="space-y-3"><Skeleton class="h-96 rounded-card" /></div>
+      <p v-else-if="error" class="bg-red-50 text-red-600 text-sm rounded-xl px-3 py-2">{{ error }}</p>
+      <ManagementReport
+        v-else
+        :period-label="periodLabel" :compared-to="comparedTo" :unit-label="unitLabel"
+        :sections="sections" :summary="summary" :actions="actions" :fmt="fmt" :pieces="pieces"
+      />
+    </template>
+
+    <template v-if="tab === 'analysis'">
     <!-- پرسش -->
     <div class="bg-surface rounded-card shadow-soft p-4 space-y-3">
       <form class="flex gap-2" @submit.prevent="ask()">
@@ -209,7 +251,7 @@ function restart() {
           maxlength="300"
           :placeholder="conversation
             ? 'ادامه بدهید… مثلاً «ماه قبلش؟»، «اصفهان چطور؟» یا «به تفکیک کارشناس»'
-            : `بپرسید… مثلاً «فروش تهران در ${periodLabel || 'این ماه'}»`"
+            : `هر طور راحتید بپرسید… «فروشمون تو ${periodLabel || 'این ماه'} چقد بود؟»، «کیا دیگه خرید نکردن؟»، «گزارش بده»`"
           class="flex-1 min-w-0 border border-slate-200 rounded-xl px-3 py-2 text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand-500/30"
         />
         <button
@@ -243,6 +285,39 @@ function restart() {
             <template v-else>{{ pc.t }}</template>
           </template>
         </p>
+        <ul v-if="item.a.bullets?.length" class="space-y-1.5">
+          <li v-for="(b, k) in item.a.bullets" :key="k" class="flex gap-2 text-sm leading-7 rounded-xl border px-3 py-1.5" :class="TONE[b.tone].ring">
+            <span class="mt-2.5 h-2 w-2 shrink-0 rounded-full" :class="TONE[b.tone].dot" />
+            <span>
+              <span v-if="b.section" class="text-[11px] text-slate-400 ml-1">{{ b.section }} ·</span>
+              <template v-for="(pc, j) in pieces(b.text, b.values)" :key="j">
+                <b v-if="pc.num" class="font-semibold text-ink">{{ pc.t }}</b><template v-else>{{ pc.t }}</template>
+              </template>
+              <span v-if="b.action" class="block text-xs text-brand-700 leading-6">← {{ b.action }}</span>
+            </span>
+          </li>
+        </ul>
+        <div v-if="item.a.groups?.length" class="space-y-3">
+          <section v-for="(g, gi) in item.a.groups" :key="gi" class="rounded-xl border border-slate-100 p-3">
+            <h3 class="text-sm font-bold text-ink">{{ g.title }}</h3>
+            <p v-if="g.note" class="text-[11px] text-slate-400">{{ g.note }}</p>
+            <ul class="mt-1.5 space-y-1">
+              <li v-for="(b, k) in g.bullets" :key="k" class="flex gap-2 text-sm leading-7">
+                <span class="mt-2.5 h-2 w-2 shrink-0 rounded-full" :class="TONE[b.tone].dot" />
+                <span>
+                  <span v-if="b.section" class="text-[11px] text-slate-400 ml-1">{{ b.section }} ·</span>
+                  <template v-for="(pc, j) in pieces(b.text, b.values)" :key="j">
+                    <b v-if="pc.num" class="font-semibold text-ink">{{ pc.t }}</b><template v-else>{{ pc.t }}</template>
+                  </template>
+                  <span v-if="b.action" class="block text-xs text-brand-700 leading-6">← {{ b.action }}</span>
+                </span>
+              </li>
+            </ul>
+          </section>
+          <button v-if="item.a.open_report" class="text-sm text-brand-600 hover:underline" @click="tab = 'report'">
+            گزارش مدیریتی کامل با جدول‌ها و نسخه‌ی چاپی ←
+          </button>
+        </div>
         <div v-if="bars(item.a).length" class="flex items-end gap-1 h-24 pt-2" aria-hidden="true">
           <div
             v-for="b in bars(item.a)" :key="b.label"
@@ -290,6 +365,7 @@ function restart() {
                 <b v-if="pc.num" class="font-semibold text-ink">{{ pc.t }}</b>
                 <template v-else>{{ pc.t }}</template>
               </template>
+              <span v-if="f.action" class="block text-xs text-brand-700 leading-6">← {{ f.action }}</span>
             </span>
           </li>
         </ul>
@@ -317,6 +393,7 @@ function restart() {
             </div>
           </div>
         </div>
+        <p v-if="s.note" class="text-[11px] text-slate-400 -mt-1">{{ s.note }}</p>
         <ul class="space-y-1.5">
           <li
             v-for="(f, i) in s.findings" :key="i"
@@ -363,6 +440,7 @@ function restart() {
         این تحلیل با قاعده‌های ثابت از روی همان عددهای داشبوردها محاسبه می‌شود و فقط ردیف‌های تاییدشده را می‌خواند.
         هیچ داده‌ای به سرویس بیرونی فرستاده نمی‌شود.
       </p>
+    </template>
     </template>
   </div>
 </template>

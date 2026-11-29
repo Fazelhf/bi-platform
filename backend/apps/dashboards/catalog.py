@@ -340,6 +340,9 @@ DATASETS: tuple[Dataset, ...] = (
                    "downtime_sizechange_hours"),
             Metric("down_nowork", "خواب دستگاه: ظرفیت خالی (ساعت)", "sum",
                    "downtime_nowork_hours"),
+            Metric("downtime", "خواب دستگاه (ساعت)", "sum",
+                   expression=lambda: F("downtime_breakdown_hours") + F("downtime_sizechange_hours")
+                   + F("downtime_nowork_hours")),
             Metric("rows", "تعداد ردیف", "count"),
         ),
     ),
