@@ -11,6 +11,7 @@ import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import FormModal from "@/components/crm/FormModal.vue";
 import CommissionWorkbookFill from "@/components/sales2/CommissionWorkbookFill.vue";
+import ExcelImport from "@/components/ExcelImport.vue";
 import { apiError } from "@/components/crm/formError";
 import { confirm, prompt, toast } from "@/composables/useUi";
 import { faDate } from "@/utils/adminFormat";
@@ -178,6 +179,7 @@ const SOURCE_LABEL: Record<string, string> = { tier: "جدول", override: "دس
         :class="approved ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'"
       >{{ approved ? `تأیید شده${data.approved_by ? ` · ${data.approved_by}` : ""}` : "باز — ارقام زنده" }}</span>
       <div class="flex-1" />
+      <ExcelImport import-key="commission-daily" label="اکسل پورسانت → گزارش روزانه" />
       <button class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-600" @click="editTiers">جدول درصدها</button>
       <button class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-600" @click="exportXlsx">خروجی اکسل</button>
       <button v-if="!approved" class="rounded-xl px-4 py-2 text-sm bg-panel text-white" @click="approve">تأیید ماه</button>

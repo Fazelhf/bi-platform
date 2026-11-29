@@ -455,4 +455,11 @@ class ReceiptImporter(Sales2Importer):
         return len(rows)
 
 
-IMPORTERS = [CostImporter(), PriceListImporter(), FixedPriceImporter(), CreditImporter(), ReceiptImporter()]
+def _commission_daily():
+    from apps.sales2.commission_daily import CommissionDailyImporter
+
+    return CommissionDailyImporter()
+
+
+IMPORTERS = [CostImporter(), PriceListImporter(), FixedPriceImporter(), CreditImporter(), ReceiptImporter(),
+             _commission_daily()]

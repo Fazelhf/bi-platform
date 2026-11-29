@@ -98,6 +98,9 @@ class Importer:
     #: Read every sheet that carries the headers, not only the first — for
     #: company workbooks that split one list over several sheets.
     all_sheets = False
+    #: The preview's columns when its rows are not the file's rows (an import
+    #: that sums lines into one row per day); empty = the file's columns.
+    preview_columns: list[str] = []
 
     # -- to override -------------------------------------------------------
     def allowed(self, user) -> bool:
@@ -397,5 +400,5 @@ class ImportRunView(APIView):
             with transaction.atomic():
                 written = imp.write([r for r in rows if r.status in ("new", "changed")], ctx, request.user)
         return Response({"title": imp.title, "counts": counts, "written": written,
-                         "columns": [c.name for c in imp.columns],
+                         "columns": imp.preview_columns or [c.name for c in imp.columns],
                          "rows": [r.as_dict() for r in rows]})
