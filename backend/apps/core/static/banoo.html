@@ -185,14 +185,14 @@
       <div class="letter">🌷</div>
       <div class="pocket"></div>
       <div class="flap"></div>
-      <div class="seal"><img src="android-chrome-192x192.png" alt=""></div>
+      <div class="seal"><img src="/android-chrome-192x192.png" alt=""></div>
     </div>
     <div class="hint">برای باز کردن لمس کنید</div>
   </div>
 
   <div class="card-wrap" id="cardWrap">
     <article class="card" id="card" aria-live="polite">
-      <div class="brand"><img src="android-chrome-192x192.png" alt="لوگوی شرکت"><span>کاغذ حساس نمابر مهر</span></div>
+      <div class="brand"><img src="/android-chrome-192x192.png" alt="لوگوی شرکت"><span>کاغذ حساس نمابر مهر</span></div>
       <div class="flower-box">
         <div class="orbit"><b></b><b></b><b></b></div>
         <svg class="flower" viewBox="0 0 200 200" aria-hidden="true">
@@ -229,11 +229,6 @@
 
       <div class="divider">✦</div>
       <div class="from" id="from">با احترام و سپاس<small id="fromName">مدیریت و کارکنان کاغذ حساس نمابر مهر</small></div>
-
-      <div class="btns">
-        <button class="pill" id="again">🌷 گل‌باران</button>
-        <button class="pill ghost" id="fireworks">✨ آتش‌بازی</button>
-      </div>
     </article>
   </div>
 
@@ -309,7 +304,6 @@
   const tail = 2.1 + lines.length * 0.55;
   document.querySelector(".divider").style.animationDelay = tail + "s";
   $("from").style.animationDelay = (tail + .3) + "s";
-  document.querySelector(".btns").style.animationDelay = (tail + .7) + "s";
 
   /* ---------- canvases ---------- */
   const sky = $("sky"), sc = sky.getContext("2d"), fx = $("fx"), c = fx.getContext("2d");
@@ -538,8 +532,6 @@
   setTimeout(() => { if (!env.classList.contains("open")) for (let i = 0; i < 2; i++) { const r = env.getBoundingClientRect();
     for (let j = 0; j < 14; j++) spark((r.left + R(0, r.width)) * dpr, (r.top + R(0, r.height)) * dpr, R(-1, 1) * dpr, R(-2, 0) * dpr, pick(GOLDS), R(.5, 1), .02); } }, 900);
 
-  $("again").onclick = e => { e.stopPropagation(); shower(); burst(e.clientX * dpr, e.clientY * dpr, .8); };
-  $("fireworks").onclick = e => { e.stopPropagation(); for (let i = 0; i < 5; i++) setTimeout(rocket, i * 260); };
   document.addEventListener("click", e => {
     if ($("cardWrap").classList.contains("show") && !e.target.closest("button")) burst(e.clientX * dpr, e.clientY * dpr, .45);
   });
