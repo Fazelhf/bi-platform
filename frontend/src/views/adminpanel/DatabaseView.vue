@@ -83,6 +83,22 @@ async function createBackup() {
   }
 }
 
+// A restore runs a minute or two and SQLite is locked meanwhile: a second
+// click lands on «database is locked» and reads as failure. One at a time,
+// and say it is running.
+const restoring = ref<number | null>(null);
+async function runRestore(record: BackupRow, replace: boolean, done: string) {
+  if (restoring.value !== null) return;
+  restoring.value = record.id;
+  toast.info("بازگردانی شروع شد؛ ممکن است ۱ تا ۲ دقیقه طول بکشد. لطفاً صفحه را نبندید و دوباره کلیک نکنید.");
+  try {
+    await databaseApi.restoreBackup(record.id, replace);
+    toast.success(done);
+    await load();
+  } catch (e) { toast.error(apiError(e)); }
+  finally { restoring.value = null; }
+}
+
 async function restore(record: BackupRow) {
   if (!(await confirm({
     title: "بازگردانی پشتیبان",
@@ -92,11 +108,7 @@ async function restore(record: BackupRow) {
     danger: true,
     okText: "بازگردانی",
   }))) return;
-  try {
-    await databaseApi.restoreBackup(record.id);
-    toast.success("بازگردانی انجام شد.");
-    await load();
-  } catch (e) { toast.error(apiError(e)); }
+  await runRestore(record, false, "بازگردانی انجام شد.");
 }
 
 async function replaceAll(record: BackupRow) {
@@ -108,11 +120,7 @@ async function replaceAll(record: BackupRow) {
     danger: true,
     okText: "جایگزینی",
   }))) return;
-  try {
-    await databaseApi.restoreBackup(record.id, true);
-    toast.success("پایگاه داده با پشتیبان جایگزین شد.");
-    await load();
-  } catch (e) { toast.error(apiError(e)); }
+  await runRestore(record, true, "پایگاه داده با پشتیبان جایگزین شد.");
 }
 
 const uploadInput = ref<HTMLInputElement | null>(null);
@@ -317,12 +325,14 @@ async function runJob(job: string, label: string) {
             >دانلود</button>
             <button
               v-if="admin.can('db.restore')"
-              class="text-amber-600 hover:underline"
+              class="text-amber-600 hover:underline disabled:opacity-50 disabled:no-underline"
+              :disabled="restoring !== null"
               @click="restore(row)"
-            >بازگردانی</button>
+            >{{ restoring === row.id ? "در حال بازگردانی…" : "بازگردانی" }}</button>
             <button
               v-if="admin.can('db.restore') && (row.scope === 'full' || row.scope === 'uploaded')"
-              class="text-red-600 hover:underline"
+              class="text-red-600 hover:underline disabled:opacity-50 disabled:no-underline"
+              :disabled="restoring !== null"
               @click="replaceAll(row)"
             >جایگزینی کامل</button>
             <button

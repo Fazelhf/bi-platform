@@ -102,13 +102,15 @@ class InsightsTests(APITestCase):
         self.assertEqual(sales["stats"][0]["value"]["v"], 6200)
 
     # -- the reading ---------------------------------------------------------
-    def test_calls_the_drop_and_names_who_fell(self):
+    def test_calls_the_drop_without_naming_who_fell(self):
         sales = analyse(self.team_mgr, self.m2.id)["sections"][0]
         texts = [_fill(f) for f in sales["findings"]]
         self.assertTrue(any("فروش 1200.0 بود؛ 40.0 کاهش" in t for t in texts), texts)
-        self.assertTrue(any("«سارا کریمی»" in t and "افت" in t for t in texts), texts)
+        # The fall and the shortfall are reported, the person is not named.
+        self.assertTrue(any("یکی از کارشناس" in t and "کم بود" in t for t in texts), texts)
         # 300 of a 1000 plan is under 60٪.
-        self.assertTrue(any("کمتر از ۶۰٪ تارگت" in t and "سارا" in t for t in texts), texts)
+        self.assertTrue(any("۶۰٪ تارگت" in t and "کم بود" in t for t in texts), texts)
+        self.assertFalse(any("سارا" in t and ("کم بود" in t or "افت" in t or "۶۰٪" in t) for t in texts), texts)
         self.assertTrue(any(f["tone"] == "bad" for f in sales["findings"]))
 
     def test_empty_month_says_so(self):

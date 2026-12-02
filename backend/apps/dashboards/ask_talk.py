@@ -216,17 +216,17 @@ def invoices(kind: str, ctx, limit: int = 10) -> dict:
     jy, jm = ctx.period.jalali_year, ctx.period.jalali_month
     label = ctx.period.label
     if kind != "overdue" and not has_invoices(jy, jm):
-        return {"ok": True, "values": {}, "answer": f"برای {label} فاکتوری در فروش ۲ ثبت نشده است."}
+        return {"ok": True, "values": {}, "answer": f"برای {label} فاکتوری در آرپا ثبت نشده است."}
     rows: list[list] = []
 
     if kind == "overdue":
         as_of = min(timezone.localdate(), _month_bounds(jy, jm)[1])
         total, debtors = _overdue(ctx.channels, as_of, limit)
         if not total:
-            return {"ok": True, "values": {}, "answer": "طبق دریافت‌های ثبت‌شده، بدهی سررسیدگذشته‌ای نیست."}
+            return {"ok": True, "values": {}, "answer": "طبق آرپا، بدهی سررسیدگذشته‌ای نیست."}
         rows = [[n, V(v, "rial"), V(d)] for n, v, d in debtors]
         return {"ok": True, "understood": f"بدهی سررسیدگذشته · تا {jalali.format_day(*jalali.from_gregorian(as_of))}",
-                "answer": "طبق دریافت‌های ثبت‌شده در فروش ۲، {a} از فاکتورهای سررسیدشده وصول نشده است. "
+                "answer": "طبق تسویه‌های آرپا، {a} از فاکتورهای سررسیدشده وصول نشده است. "
                           "بیشترین‌ها در جدول؛ «روز» یعنی قدیمی‌ترین بدهی چند روز از سررسیدش گذشته.",
                 "values": {"a": V(total, "rial")},
                 "table": {"columns": ["مشتری", "مانده‌ی سررسیدگذشته", "روز"], "rows": rows}}

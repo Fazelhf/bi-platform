@@ -740,6 +740,57 @@ class SyncTests(Sales2Base):
         self.assertEqual(Decimal(bal["balance_rial"]), 500)
 
 
+    def test_cancelled_in_arpa_and_returns_leave_receivables(self):
+        """
+        «پشتیبانی امید»: a برگه cancelled in آرپا (reissued under a new number)
+        and a return آرپا links to no invoice must not stay owed.
+        """
+        from apps.crm.models import SalesInvoice
+        from apps.sales2 import cutover, services
+
+        mk = SalesInvoice.objects.create
+        mk(code="arpa-inv-sale-10-1", number="10", customer=self.customer, issued_at=date(2026, 1, 5),
+           amount_rial=1000, total_rial=1000, unsettled_rial=1000, due_date=date(2026, 1, 6))
+        mk(code="arpa-inv-sale-11-1", number="11", customer=self.customer, issued_at=date(2026, 1, 9),
+           amount_rial=700, total_rial=700, unsettled_rial=700, due_date=date(2026, 1, 10))
+        mk(code="arpa-inv-return-1-1", number="1", kind=SalesInvoice.Kind.RETURN, customer=self.customer,
+           issued_at=date(2026, 1, 8), amount_rial=-700, total_rial=-700, unsettled_rial=-700)
+        self.assertEqual(cutover.sync().returns_linked, 1)
+        # 10 is cancelled in آرپا and reissued as 12.
+        SalesInvoice.objects.filter(code="arpa-inv-sale-10-1").delete()
+        mk(code="arpa-inv-sale-12-1", number="12", customer=self.customer, issued_at=date(2026, 2, 5),
+           amount_rial=1000, total_rial=1000, unsettled_rial=1000, due_date=date(2026, 2, 6))
+        rep = cutover.sync()
+        self.assertEqual([c[0] for c in rep.cancelled], ["ARPA-1404-10"])
+        bal = self.client.get(f"{URL}/customers/{self.customer.id}/").data["balance"]
+        self.assertEqual(Decimal(bal["balance_rial"]), 1000)
+        open_ = {d.number: a for d, a in services.open_invoices(self.customer)}
+        self.assertEqual(open_, {"ARPA-1404-12": 1000})   # 11 netted by its return
+        # آرپا has it again (a mistaken delete): it comes back.
+        mk(code="arpa-inv-sale-10-1", number="10", customer=self.customer, issued_at=date(2026, 1, 5),
+           amount_rial=1000, total_rial=1000, unsettled_rial=1000)
+        cutover.sync()
+        self.assertEqual(SalesDocument.objects.get(external_ref="arpa:arpa-inv-sale-10-1").status, "issued")
+
+
+    def test_sync_follows_arpa_edits_and_revives_a_cancelled_settlement(self):
+        from apps.crm.models import SalesInvoice
+        from apps.sales2 import cutover
+
+        inv = SalesInvoice.objects.create(code="e1", number="1", customer=self.customer,
+                                          issued_at=date(2026, 1, 5), amount_rial=1000, total_rial=1000,
+                                          settled_rial=600, unsettled_rial=400)
+        cutover.sync()
+        Receipt.objects.filter(external_ref="arpa:e1").update(status=Receipt.Status.CANCELLED)
+        SalesInvoice.objects.filter(pk=inv.pk).update(amount_rial=800, total_rial=800, unsettled_rial=200)
+        rep = cutover.sync()
+        self.assertEqual(rep.refreshed, 1)
+        doc = SalesDocument.objects.get(external_ref="arpa:e1")
+        self.assertEqual(doc.total_rial, 800)
+        bal = self.client.get(f"{URL}/customers/{self.customer.id}/").data["balance"]
+        self.assertEqual(Decimal(bal["balance_rial"]), 200)
+
+
 class GradeAndDecisionTests(Sales2Base):
     """کتاب فروش: گرید مشتری، کارت تصمیم پیش از صدور و شاخص‌ها."""
 

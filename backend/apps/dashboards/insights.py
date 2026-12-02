@@ -164,8 +164,13 @@ def _pending(ctx: Ctx, dataset: str, what: str) -> Finding | None:
 
 
 def _movers(now: dict, before: dict, metric: str, noun: str, unit: str = "rial",
-            *, min_share: float = 0.02) -> list[Finding]:
-    """The biggest rise and fall between two breakdowns, ignoring crumbs."""
+            *, min_share: float = 0.02, name_falls: bool = True) -> list[Finding]:
+    """
+    The biggest rise and fall between two breakdowns, ignoring crumbs.
+
+    `name_falls=False` is for people: a fall is reported without the name —
+    a report the whole team reads is not where one colleague is singled out.
+    """
     total = sum(v.get(metric, 0) for v in now.values()) or 1
     deltas = []
     for name in set(now) | set(before):
@@ -182,7 +187,12 @@ def _movers(now: dict, before: dict, metric: str, noun: str, unit: str = "rial",
     if up[0] > 0:
         out.append(Finding(GOOD, f"بیشترین رشد نسبت به ماه قبل: {noun} «{up[1]}» — از {{b}} به {{a}}.",
                            {"a": V(up[2], unit), "b": V(up[3], unit)}, weight=20))
-    if down[0] < 0:
+    if down[0] < 0 and not name_falls:
+        out.append(Finding(WARN, f"فروش یکی از {noun}‌ها نسبت به ماه قبل کم بود — از {{b}} به {{a}}.",
+                           {"a": V(down[2], unit), "b": V(down[3], unit)},
+                           weight=24 + min(abs(down[0]) / total * 100, 20),
+                           action="مدیر فروش جداگانه با او پیش‌فاکتورهای باز و مشتری‌هایش را مرور کند."))
+    elif down[0] < 0:
         out.append(Finding(BAD, f"بیشترین افت نسبت به ماه قبل: {noun} «{down[1]}» — از {{b}} به {{a}}.",
                            {"a": V(down[2], unit), "b": V(down[3], unit)},
                            weight=30 + min(abs(down[0]) / total * 100, 30)))
@@ -465,13 +475,15 @@ def analyse_sales(ctx: Ctx) -> dict | None:
             key=lambda x: x[1])
         behind = [(n, p) for n, p in behind if p < 60][:5] if not prog else []
         if behind:
+            # Counted, not named: who is behind is a conversation for the
+            # sales manager, not a line in a report the team reads.
             findings.append(Finding(
-                BAD, "کمتر از ۶۰٪ تارگت: " + "، ".join(
-                    f"«{n}» ({{b{i}}})" for i, (n, _) in enumerate(behind)) + ".",
-                {f"b{i}": V(p, "percent") for i, (_, p) in enumerate(behind)}, weight=33))
+                WARN, "فروش {n} کارشناس این ماه کم بود و به ۶۰٪ تارگت نرسید (کمترین: {b}).",
+                {"n": V(len(behind)), "b": V(behind[0][1], "percent")}, weight=30,
+                action="مدیر فروش جداگانه با هر کدام برنامه‌ی باقی ماه و مشتری‌های هدف را مرور کند."))
         if ctx.prev and not prog:
             findings += _movers(people, ctx.by("sales", ["revenue", "target"], "employee",
-                                               period=ctx.prev), "revenue", "کارشناس")
+                                               period=ctx.prev), "revenue", "کارشناس", name_falls=False)
 
     # -- provinces -----------------------------------------------------------
     prov = ctx.by("sales_province", ["sales", "target"], "province")

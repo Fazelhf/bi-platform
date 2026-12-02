@@ -285,7 +285,7 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
             WARN, "{p} فروش ماه ({a}) روی فاکتورهایی است که کارشناس فروش ندارند؛ "
                   "رتبه‌بندی کارشناسان بدون آن‌ها است.",
             {"p": V(float(now.unassigned / now.invoiced * 100), "percent"), "a": V(now.unassigned, "rial")},
-            weight=21, action="کارشناس این فاکتورها در آرپا/فروش ۲ ثبت شود تا عملکرد هر نفر درست دیده شود."))
+            weight=21, action="کارشناس این فاکتورها در آرپا ثبت شود تا عملکرد هر نفر درست دیده شود."))
     if len(now.people) > 1:
         top = sorted(now.people.items(), key=lambda kv: -kv[1])[:3]
         text, vals = _list(top, "rial", "s")
@@ -296,10 +296,11 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
         if deltas and before.net:
             d, name = min(deltas)
             if d < 0:
+                # No name on a fall: said to the manager, not to the team.
                 findings.append(Finding(
-                    BAD, f"بیشترین افت بین کارشناسان: «{name}» — از {{b}} به {{a}}.",
+                    WARN, "فروش یکی از کارشناسان این ماه کم بود — از {b} به {a}.",
                     {"a": V(now.people.get(name, ZERO), "rial"), "b": V(before.people.get(name, ZERO), "rial")},
-                    weight=27, action=f"با «{name}» پیش‌فاکتورهای باز و مشتری‌های از‌دست‌رفته را مرور کنید."))
+                    weight=24, action="مدیر فروش جداگانه با او پیش‌فاکتورهای باز و مشتری‌های از‌دست‌رفته را مرور کند."))
             d, name = max(deltas)
             if d > 0:
                 findings.append(Finding(
@@ -369,7 +370,7 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
         late = max((d for _, _, d in debtors), default=0)
         findings.append(Finding(
             BAD if overdue >= now.net * Decimal("0.3") else WARN,
-            f"طبق دریافت‌های ثبت‌شده در فروش ۲، تا {jalali.format_day(*jalali.from_gregorian(as_of))} "
+            f"طبق تسویه‌های آرپا، تا {jalali.format_day(*jalali.from_gregorian(as_of))} "
             "{a} از فاکتورهای سررسیدشده وصول نشده است. بیشترین بدهی سررسیدگذشته: " + text + ".",
             {"a": V(overdue, "rial"), **vals}, weight=41,
             action=f"پیگیری وصول از این مشتری‌ها؛ قدیمی‌ترین بدهی {late} روز از سررسیدش گذشته است."))
@@ -404,7 +405,7 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
 
     out = _section("invoices", "فروش — تحلیل فاکتورهای آرپا", findings, stats)
     out["table"] = table
-    out["note"] = ("منبع: آرپا — فاکتورهای صادرشده که در فروش ۲ وارد شده‌اند. وصول و سررسید فقط دریافت‌هایی را می‌شمارد "
-                   "که در فروش ۲ ثبت و به فاکتور تخصیص داده شده‌اند.")
+    out["note"] = ("منبع: فروش از آرپا — فاکتورهای صادرشده، مرجوعی‌ها و تسویه‌ی هر فاکتور طبق آرپا؛ "
+                   "برگه‌های ابطال‌شده حساب نمی‌شوند.")
     out["_month"] = now
     return out

@@ -58,6 +58,10 @@ class Report:
     proformas: int = 0
     receipts_updated: int = 0
     unmatched: list = field(default_factory=list)  # (number, party, total)
+    cancelled: list = field(default_factory=list)  # (number, customer, total): gone from آرپا
+    gone_skipped: int = 0
+    returns_linked: int = 0
+    refreshed: int = 0
 
     def lines(self) -> list[str]:
         out = [
@@ -70,6 +74,16 @@ class Report:
         if self.unmatched:
             total = sum((u[2] for u in self.unmatched), ZERO)
             out.append(f"بدون مشتری CRM (منتقل نشد): {len(self.unmatched)} فاکتور · {int(total):,} ریال")
+        if self.cancelled:
+            total = sum((c[2] for c in self.cancelled), ZERO)
+            out.append(f"ابطال‌شده در آرپا (در فروش ۲ هم ابطال شد): {len(self.cancelled)} برگه · "
+                       f"{int(total):,} ریال — " + "، ".join(f"{n} ({c})" for n, c, _ in self.cancelled[:10]))
+        if self.gone_skipped:
+            out.append(f"⚠ {self.gone_skipped} برگه در CRM نیست — بیش از حد عادی؛ ابطال نشد. ورود آرپا را کامل کنید.")
+        if self.refreshed:
+            out.append(f"برگه‌هایی که مبلغشان در آرپا عوض شده بود و به‌روز شد: {self.refreshed}")
+        if self.returns_linked:
+            out.append(f"مرجوعی‌های وصل‌شده به فاکتورشان: {self.returns_linked}")
         return out
 
 
@@ -108,12 +122,89 @@ def _opening(cutover: date, report: Report) -> None:
             report.opening_total += amount
 
 
+#: Why a brought document was cancelled here: its آرپا برگه is gone.
+GONE_REASON = "این برگه در آرپا ابطال/حذف شده است"
+#: More vanished than this share of brought documents is a wiped or partial
+#: CRM, not a wave of cancellations: nothing is cancelled and it is reported.
+GONE_MAX_SHARE = Decimal("0.1")
+
+
+def _retire_vanished(report: Report) -> None:
+    """
+    A brought invoice or return whose آرپا برگه no longer exists in CRM was
+    cancelled (ابطال) in آرپا — often reissued under a new number. Kept as
+    issued it stays in مطالبات and the debt counts twice.
+    """
+    codes = set(SalesInvoice.objects.values_list("code", flat=True))
+    brought = SalesDocument.objects.filter(
+        external_ref__startswith="arpa:", status=Status.ISSUED, kind__in=(Kind.INVOICE, Kind.RETURN))
+    gone = [d for d in brought if d.external_ref[len("arpa:"):] not in codes]
+    if not gone:
+        return
+    if len(gone) > max(5, int(brought.count() * GONE_MAX_SHARE)):
+        report.gone_skipped = len(gone)
+        return
+    now = timezone.now()
+    for doc in gone:
+        doc.status, doc.cancelled_at, doc.cancel_reason = Status.CANCELLED, now, GONE_REASON
+        doc.save(update_fields=["status", "cancelled_at", "cancel_reason", "updated_at"])
+        Delivery.objects.filter(invoice=doc, status=Delivery.Status.ISSUED).update(
+            status=Delivery.Status.CANCELLED, cancel_reason=GONE_REASON)
+        Receipt.objects.filter(external_ref=doc.external_ref, status=Receipt.Status.ISSUED).update(
+            status=Receipt.Status.CANCELLED, cancel_reason=GONE_REASON)
+        # A return that pointed at it now offsets nothing in particular.
+        SalesDocument.objects.filter(source=doc, kind=Kind.RETURN).update(source=None)
+        report.cancelled.append((doc.number, doc.customer.name_fa if doc.customer_id else "", doc.total_rial))
+
+
+def _reinstate(doc: SalesDocument) -> None:
+    """A برگه cancelled here as vanished that آرپا has again."""
+    doc.status, doc.cancelled_at, doc.cancel_reason = Status.ISSUED, None, ""
+    doc.save(update_fields=["status", "cancelled_at", "cancel_reason", "updated_at"])
+    Delivery.objects.filter(invoice=doc, cancel_reason=GONE_REASON).update(
+        status=Delivery.Status.ISSUED, cancel_reason="")
+    Receipt.objects.filter(external_ref=doc.external_ref, cancel_reason=GONE_REASON).update(
+        status=Receipt.Status.ISSUED, cancel_reason="")
+
+
+def _link_returns(report: Report) -> None:
+    """
+    آرپا's «مرجوع از فروش» names no invoice, and آرپا leaves the invoice it
+    reverses unsettled, so a brought return with no `source` lowers the
+    customer's balance but not any invoice: per-invoice views (سررسید گذشته،
+    open invoices) kept showing it as owed. Link each to the customer's open
+    invoice it reverses: the one whose remaining equals it, else the oldest
+    open invoice big enough to hold it.
+    """
+    rets = SalesDocument.objects.filter(
+        external_ref__startswith="arpa:", kind=Kind.RETURN, status=Status.ISSUED,
+        source__isnull=True, customer__isnull=False).order_by("doc_date", "id")
+    def book(ref: str) -> bool:   # رول مارکت codes start «arpa2-inv»
+        return ref.startswith("arpa:arpa2-")
+
+    for ret in rets:
+        open_ = [(inv, amt) for inv, amt in services.open_invoices(ret.customer)
+                 if inv.external_ref.startswith("arpa:") and book(inv.external_ref) == book(ret.external_ref)]
+        pick = next((inv for inv, amt in open_ if amt == ret.total_rial), None)
+        if pick is None:
+            pick = next((inv for inv, amt in sorted(open_, key=lambda x: (x[0].doc_date, x[0].id))
+                         if amt >= ret.total_rial), None)
+        if pick is not None:
+            ret.source = pick
+            ret.save(update_fields=["source", "updated_at"])
+            report.returns_linked += 1
+
+
 def _invoice(inv: SalesInvoice, report: Report, created: list) -> None:
     ref = f"arpa:{inv.code}"
     existing = SalesDocument.objects.filter(external_ref=ref).first()
     if existing is not None:
         report.skipped_existing += 1
-        if existing.kind == Kind.INVOICE:
+        if existing.status == Status.CANCELLED and existing.cancel_reason == GONE_REASON:
+            _reinstate(existing)
+        if existing.status == Status.ISSUED:
+            _refresh(existing, inv, report)
+        if existing.kind == Kind.INVOICE and existing.status == Status.ISSUED:
             _settle(existing, inv, report)
         return
     is_return = inv.kind == SalesInvoice.Kind.RETURN
@@ -204,11 +295,47 @@ def _settle(doc: SalesDocument, inv: SalesInvoice, report: Report) -> None:
         )
         ReceiptAllocation.objects.create(receipt=r, invoice=doc, amount_rial=settled)
         report.receipts += 1
-    elif r.amount_rial != settled:
-        r.amount_rial = settled
-        r.save(update_fields=["amount_rial", "updated_at"])
-        ReceiptAllocation.objects.filter(receipt=r).update(amount_rial=settled)
-        report.receipts_updated += 1
+    else:
+        # It mirrors آرپا, so آرپا's figure wins: the amount, and a receipt
+        # cancelled here (or its allocation lost) while آرپا still shows it
+        # settled comes back — otherwise a paid invoice stays in مطالبات.
+        changed = []
+        if r.amount_rial != settled:
+            r.amount_rial = settled
+            changed.append("amount_rial")
+        if settled > 0 and r.status != Receipt.Status.ISSUED:
+            r.status, r.cancel_reason = Receipt.Status.ISSUED, ""
+            changed += ["status", "cancel_reason"]
+        if changed:
+            r.save(update_fields=changed + ["updated_at"])
+        allocs = ReceiptAllocation.objects.filter(receipt=r)
+        if settled > 0 and not allocs.filter(invoice=doc).exists():
+            allocs.delete()
+            ReceiptAllocation.objects.create(receipt=r, invoice=doc, amount_rial=settled)
+            changed.append("allocation")
+        elif allocs.exclude(amount_rial=settled).exists():
+            allocs.update(amount_rial=settled)
+            changed.append("allocation")
+        if changed:
+            report.receipts_updated += 1
+
+
+def _refresh(doc: SalesDocument, inv: SalesInvoice, report: Report) -> None:
+    """
+    An invoice edited in آرپا after it was brought over: its amounts follow,
+    so مطالبات and the analysis read what accounting has now. (Lines stay as
+    first brought; the header is what every balance reads.)
+    """
+    net, vat, total = abs(inv.amount_rial), abs(inv.vat_rial), abs(inv.total_rial)
+    if (doc.net_rial, doc.vat_rial, doc.total_rial) == (net, vat, total) and doc.due_date == inv.due_date:
+        return
+    doc.net_rial, doc.vat_rial, doc.total_rial = net, vat, total
+    doc.discount_rial = abs(inv.discount_rial)
+    doc.subtotal_rial = net + doc.discount_rial
+    doc.due_date = inv.due_date
+    doc.save(update_fields=["net_rial", "vat_rial", "total_rial", "discount_rial", "subtotal_rial",
+                            "due_date", "updated_at"])
+    report.refreshed += 1
 
 
 def _deals(report: Report) -> None:
@@ -282,6 +409,8 @@ def sync(dry_run: bool = False) -> Report | None:
                     report.unmatched.append((inv.number, inv.party_name, abs(inv.total_rial)))
                     continue
                 _invoice(inv, report, created)
+            _retire_vanished(report)
+            _link_returns(report)
             report.products_created = len(created)
             if dry_run:
                 raise _DryRun

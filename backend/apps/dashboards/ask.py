@@ -589,6 +589,10 @@ def _swear_reply(text: str) -> str | None:
     return None
 
 
+#: Short follow-ups about the customer the last answer was about.
+_CUSTOMER_FOLLOWUP = re.compile(r"(بده|مطالبات|معوق|خرید|فاکتور|مانده|چی|قبلش|بعدش|ماه|تسویه|مرجوع)")
+
+
 def answer(user, question: str, period_id: int | None = None, request=None,
            context: dict | None = None) -> dict:
     """
@@ -606,9 +610,38 @@ def answer(user, question: str, period_id: int | None = None, request=None,
         return {"ok": False, "answer": retort, "values": {}, "suggestions": examples}
 
     # Spoken Persian, typos and English read into the parser's own words.
-    reading = nlu.read(question, nlu.known_names())
+    from apps.core.jalali import MONTHS_FA
+    from apps.dashboards import ask_customer
+
+    dims = nlu.known_names()
+    raw = question
+    reading = nlu.read(question, dims | ask_customer.words())
     fixes = list(dict.fromkeys(reading.fixes))
     question = reading.text
+
+    # A customer by name — «پشتیبانی امید چقدر بدهکاره؟» — or a follow-up on
+    # the customer the last answer was about.
+    if _allowed(user, "sales", request):
+        found = ask_customer.find(raw, dims | {nlu.clean(m) for m in MONTHS_FA if m})
+        if found is None and context and context.get("customer") and _CUSTOMER_FOLLOWUP.search(question)                 and "مشتری" not in question and len(question.split(" ")) <= 5:
+            found = ask_customer.Match(customer_id=int(context["customer"]))
+        if found is not None and found.choices:
+            typed, names = found.choices
+            return {"ok": False, "values": {},
+                    "answer": f"چند مشتری «{typed}» در نامشان دارند؛ منظورتان کدام است؟",
+                    "suggestions": [f"وضعیت {n}" for n in names]}
+        if found is not None:
+            ctx = insights.context(user, period_id if not context else (context.get("period") or period_id),
+                                   request)
+            if ctx is not None:
+                months = _months(question, ctx.period)
+                if months:
+                    ctx = insights.Ctx(user=ctx.user, request=ctx.request, period=months[0],
+                                       prev=None, last_year=None, channels=ctx.channels)
+                elif re.search(r"ماه (قبل|گذشته|پیش)|قبلش", question) and ctx.prev:
+                    ctx = insights.Ctx(user=ctx.user, request=ctx.request, period=ctx.prev,
+                                       prev=None, last_year=None, channels=ctx.channels)
+                return ask_customer.answer(found.customer_id, ctx, raw)
 
     def _not_understood(reason: str) -> dict:
         # Never a dead end: the examples closest to what was typed come first.

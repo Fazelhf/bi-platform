@@ -149,8 +149,8 @@ def analyse_crm(ctx: Ctx) -> dict | None:
         low, high = ranked[:2], ranked[-3:][::-1]
         findings.append(Finding(
             INFO, "بیشترین ارتباط ثبت‌شده: " + "، ".join(f"«{n}» ({{h{i}}})" for i, (n, _) in enumerate(high))
-            + "؛ کمترین: " + "، ".join(f"«{n}» ({{l{i}}})" for i, (n, _) in enumerate(low)) + ".",
-            {**{f"h{i}": V(c) for i, (_, c) in enumerate(high)}, **{f"l{i}": V(c) for i, (_, c) in enumerate(low)}},
+            + "؛ ارتباط‌های ثبت‌شده‌ی {k} کارشناس دیگر کم بود (کمترین {l0})." ,
+            {**{f"h{i}": V(c) for i, (_, c) in enumerate(high)}, "k": V(len(low)), "l0": V(low[0][1])},
             weight=14))
 
     # -- results ------------------------------------------------------------------
@@ -254,5 +254,5 @@ def analyse_crm(ctx: Ctx) -> dict | None:
 
     out = _section("crm", "CRM و رفتار مشتری", findings, stats)
     out["table"] = table
-    out["note"] = "از فعالیت‌ها و فرصت‌های واقعی CRM و ردیف‌های فاکتور فروش ۲"
+    out["note"] = "از فعالیت‌ها و فرصت‌های واقعی CRM و ردیف‌های فاکتورهای آرپا"
     return out

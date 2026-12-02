@@ -24,4 +24,5 @@ def _sync_after_arpa(sender, **kwargs):
         "invoices": report.invoices, "returns": report.returns,
         "receipts": report.receipts, "receipts_updated": report.receipts_updated,
         "unmatched": len(report.unmatched),
+        "cancelled": len(report.cancelled), "returns_linked": report.returns_linked,
     }}
