@@ -133,16 +133,82 @@ function childActive(name: string): boolean {
  */
 const CRM_DEPARTMENTS = ["sales_team", "sales_b2b", "sales_org"];
 const showCrm = computed(
-  () => auth.isExecutive
-    || CRM_DEPARTMENTS.includes(auth.department)
-    || !!auth.me?.is_superuser,
+  () => auth.me?.modules
+    ? auth.hasModule("crm")
+    : auth.isExecutive || CRM_DEPARTMENTS.includes(auth.department) || !!auth.me?.is_superuser,
 );
 
 
 /** The CEO oversees every section, so «تیم من» would be the wrong word. */
 const rosterLabel = computed(() => (auth.isExecutive ? "تیم فروش" : "تیم من"));
 
+/** The module a route belongs to (its `meta.module`), if any. */
+function moduleOf(name: string): string | undefined {
+  try {
+    return router.resolve({ name }).meta.module as string | undefined;
+  } catch {
+    return undefined; // a group key, not a route
+  }
+}
+
+/** Drop the rows whose module is closed; a group left empty goes too. */
+function onlyOpen(list: Item[]): Item[] {
+  const out: Item[] = [];
+  for (const it of list) {
+    if (it.children) {
+      const kids = onlyOpen(it.children);
+      if (kids.length) out.push({ ...it, children: kids });
+    } else {
+      const m = moduleOf(it.name);
+      if (!m || auth.hasModule(m)) out.push(it);
+    }
+  }
+  return out;
+}
+
+/**
+ * Where a module opened beyond someone's usual menu takes them. The menus
+ * above are written per role; a module the CEO opened for a salesperson has
+ * no row there, so it is listed under «بخش‌های دیگر».
+ */
+const MODULE_ENTRY: Record<string, Item> = {
+  overview: { name: "overview", label: "نمای کلی", icon: "grid" },
+  insights: { name: "insights", label: "تحلیل هوشمند", icon: "sparkles" },
+  sales_team: { name: "sales-dashboard", label: "فروش همکار", icon: "store" },
+  sales_org: { name: "sales-org-dashboard", label: "فروش بانکی", icon: "bank" },
+  sales_b2b: { name: "sales-b2b-dashboard", label: "فروش B2B", icon: "building" },
+  production: { name: "production-dashboard", label: "تولید", icon: "factory" },
+  hr: { name: "hr-chart", label: "منابع انسانی", icon: "team" },
+  commercial: { name: "commercial-dashboard", label: "بازرگانی داخلی", icon: "truck" },
+  foreign: { name: "foreign-dashboard", label: "بازرگانی خارجی", icon: "globe" },
+  finance_cash: { name: "finance-cash-report", label: "نقدینگی", icon: "banknote" },
+  finance_budget: { name: "finance-budget", label: "بودجه", icon: "chart" },
+  teamyar: { name: "teamyar", label: "استقرار تیمیار", icon: "clipboard" },
+  commission: { name: "finance-commission", label: "پورسانت", icon: "formula" },
+  sales_receipts: { name: "finance-sales-receipts", label: "تأیید دریافت‌های فروش", icon: "check" },
+};
+
 const primary = computed<Item[]>(() => {
+  const items = onlyOpen(menuByRole.value);
+  const present = new Set<string>();
+  const walk = (list: Item[]) => list.forEach((it) => {
+    if (it.children) walk(it.children);
+    else {
+      const m = moduleOf(it.name);
+      if (m) present.add(m);
+    }
+  });
+  walk(items);
+  const extra = (auth.me?.modules_granted ?? [])
+    .filter((k) => MODULE_ENTRY[k] && !present.has(k))
+    .map((k) => MODULE_ENTRY[k]);
+  if (extra.length) {
+    items.push({ name: "group-granted", label: "بخش‌های دیگر", icon: "grid", children: extra });
+  }
+  return items;
+});
+
+const menuByRole = computed<Item[]>(() => {
   const items: Item[] = [];
   if (auth.isExecutive) {
     items.push(
@@ -208,13 +274,10 @@ const primary = computed<Item[]>(() => {
           { name: "finance-budget-variance", label: "انحراف بودجه", icon: "file" },
           // Defining the budget is the CEO's; finance reports against it.
           { name: "finance-budget-plan", label: "تعریف بودجه", icon: "file" },
-          // پورسانت: admins only while فروش ۲ is being built.
-          ...(auth.isAdminPanelUser
-            ? [
-                { name: "finance-commission", label: "پورسانت", icon: "formula" },
-                { name: "finance-sales-receipts", label: "تأیید دریافت‌های فروش", icon: "check" },
-              ]
-            : []),
+          // پورسانت and the receipts check: «محرمانه» modules, shown when
+          // their switch is open (onlyOpen below drops them otherwise).
+          { name: "finance-commission", label: "پورسانت", icon: "formula" },
+          { name: "finance-sales-receipts", label: "تأیید دریافت‌های فروش", icon: "check" },
         ],
       },
     );
@@ -452,7 +515,7 @@ const tabItems = computed(() => {
   };
   walk(primary.value);
   // The workspaces behind their own doors can be pinned too.
-  out.push({ name: "office-home", label: "اتوماسیون اداری", icon: "briefcase" });
+  if (auth.hasModule("office")) out.push({ name: "office-home", label: "اتوماسیون اداری", icon: "briefcase" });
   if (showCrm.value) out.push({ name: "crm-dashboard", label: "CRM", icon: "contact" });
   // One entry per destination even when two groups share it.
   return out.filter((it, i) => out.findIndex((o) => o.name === it.name) === i);
@@ -592,6 +655,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
         <!-- Two workspaces of their own, each one door rather than a group
              of rows: their shells take over from there. -->
         <button
+          v-if="auth.hasModule('office')"
           class="w-full flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm transition mt-2 text-slate-500 hover:bg-slate-100"
           :class="collapsed ? 'justify-center' : ''"
           title="اتوماسیون اداری — نامه، کار و گفتگو"
@@ -629,7 +693,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
         <!-- فروش ۲: a third workspace of its own, administrators only until
              it is merged into the sales section (apps.sales2.permissions). -->
         <button
-          v-if="auth.isAdminPanelUser"
+          v-if="auth.me?.modules ? auth.hasModule('sales2') : auth.isAdminPanelUser"
           class="w-full flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm transition mt-2 text-slate-500 hover:bg-slate-100"
           :class="collapsed ? 'justify-center' : ''"
           title="فروش ۲ — پیش‌فاکتور، فاکتور، حواله و دریافت"
@@ -672,7 +736,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
           <span v-if="!collapsed" class="text-right flex-1">پروفایل من</span>
         </button>
         <button
-          v-if="auth.isExecutive"
+          v-if="auth.isExecutive || auth.me?.can_manage_modules"
           class="w-full flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm transition"
           :class="[
             route.name === 'settings' ? 'bg-panel text-white' : 'text-slate-500 hover:bg-slate-100',

@@ -223,8 +223,11 @@ class AccountTests(HrTestCase):
         }, format="json")
         self.assertEqual(again.status_code, 400)
 
-    def test_ceo_sees_accounts_but_cannot_create_them(self):
-        self.client.force_authenticate(self.ceo)
+    def test_manager_cannot_create_accounts(self):
+        # The CEO opens the admin panel now, and with it account creation;
+        # a department manager still cannot.
+        self.client.force_authenticate(get_user_model().objects.create_user(
+            "mgr", password="x", role="manager", department="sales_team"))
         res = self.client.post(f"/api/hr/people/{self.rep.id}/account/", {
             "username": "x.y", "password": "Str0ng!Passw0rd#2026",
         }, format="json")
@@ -313,6 +316,7 @@ class LinkAccountTests(HrTestCase):
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.link(self.rep, self.existing).status_code, 400)
 
-    def test_ceo_cannot_link_accounts(self):
-        self.client.force_authenticate(self.ceo)
+    def test_manager_cannot_link_accounts(self):
+        self.client.force_authenticate(get_user_model().objects.create_user(
+            "mgr", password="x", role="manager", department="sales_team"))
         self.assertEqual(self.link(self.rep, self.existing).status_code, 403)

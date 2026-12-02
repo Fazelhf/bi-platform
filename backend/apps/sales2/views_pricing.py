@@ -29,7 +29,7 @@ from apps.sales2.models import (
     SalesDocumentLine,
     version_key,
 )
-from apps.sales2.permissions import Sales2Access
+from apps.sales2.permissions import CommissionAccess, Sales2Access
 
 
 def _dec(raw, field: str) -> Decimal:
@@ -400,14 +400,14 @@ def _month(request) -> tuple[int, int]:
 
 
 class CommissionView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def get(self, request):
         return Response(commission.sheet(*_month(request)))
 
 
 class CommissionApproveView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def post(self, request):
         jy, jm = _month(request)
@@ -420,7 +420,7 @@ class CommissionApproveView(APIView):
 
 
 class CommissionOverrideView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def post(self, request):
         line = get_object_or_404(SalesDocumentLine.objects.select_related("document"), pk=request.data.get("line"))
@@ -434,7 +434,7 @@ class CommissionOverrideView(APIView):
 class CommissionTiersView(APIView):
     """The margin → rate table. PUT replaces it whole, as the page edits it."""
 
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def get(self, request):
         return Response([{"min_margin_pct": str(t.min_margin_pct), "rate_pct": str(t.rate_pct)}
@@ -465,7 +465,7 @@ class CommissionFillView(APIView):
     what was filled and offer the download without uploading twice.
     """
 
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def post(self, request):
         import base64
@@ -492,7 +492,7 @@ class CommissionFillView(APIView):
 class CommissionExportView(APIView):
     """The month as finance's own workbook: a sheet per salesperson, then «کل»."""
 
-    permission_classes = [Sales2Access]
+    permission_classes = [CommissionAccess]
 
     def get(self, request):
         from openpyxl import Workbook

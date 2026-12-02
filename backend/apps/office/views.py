@@ -40,7 +40,9 @@ class OfficeAccess(BasePermission):
     message = "برای دیدن مکاتبات باید وارد شوید."
 
     def has_permission(self, request, view) -> bool:
-        return bool(request.user and request.user.is_authenticated)
+        from apps.accounts.modules import allows
+
+        return allows(request.user, "office", bool(request.user and request.user.is_authenticated))
 
 
 class LetterViewSet(viewsets.ModelViewSet):

@@ -37,6 +37,11 @@ export const useAuthStore = defineStore("auth", {
      */
     readsCompany: (s) => !!(s.me?.reads_company || s.me?.role === "executive" || s.me?.is_superuser),
     canEnter: (s) => !!s.me?.can_enter_data,
+    /**
+     * Is a sidebar module open? An older cached `me` without the map counts
+     * as open — the server is the boundary, and the next fetch fills it in.
+     */
+    hasModule: (s) => (key: string): boolean => s.me?.modules?.[key] !== false,
   },
   actions: {
     async login(username: string, password: string): Promise<LoginResult> {

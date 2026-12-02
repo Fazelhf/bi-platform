@@ -49,15 +49,15 @@ export function homeRouteFor(department: string): string {
  * section must not be reachable by anyone the section itself is not.
  */
 const BOARD_SECTIONS: { path: string; section: string; meta: Record<string, unknown> }[] = [
-  { path: "reports/overview", section: "overview", meta: { executive: true } },
-  { path: "reports/sales", section: "sales_team", meta: { salesChannel: "team" } },
-  { path: "reports/sales-org", section: "sales_org", meta: { salesChannel: "organizational" } },
-  { path: "reports/sales-b2b", section: "sales_b2b", meta: { salesChannel: "b2b" } },
-  { path: "reports/production", section: "production", meta: {} },
-  { path: "reports/finance", section: "finance", meta: { finance: true } },
-  { path: "reports/commercial", section: "commercial", meta: { commercial: true } },
-  { path: "reports/commercial-foreign", section: "commercial_foreign", meta: { commercial: true } },
-  { path: "reports/crm", section: "crm", meta: { crm: true } },
+  { path: "reports/overview", section: "overview", meta: { module: "overview", executive: true } },
+  { path: "reports/sales", section: "sales_team", meta: { module: "sales_team", salesChannel: "team" } },
+  { path: "reports/sales-org", section: "sales_org", meta: { module: "sales_org", salesChannel: "organizational" } },
+  { path: "reports/sales-b2b", section: "sales_b2b", meta: { module: "sales_b2b", salesChannel: "b2b" } },
+  { path: "reports/production", section: "production", meta: { module: "production" } },
+  { path: "reports/finance", section: "finance", meta: { module: "finance_cash", finance: true } },
+  { path: "reports/commercial", section: "commercial", meta: { module: "commercial", commercial: true } },
+  { path: "reports/commercial-foreign", section: "commercial_foreign", meta: { module: "foreign", commercial: true } },
+  { path: "reports/crm", section: "crm", meta: { module: "crm", crm: true } },
 ];
 
 /** `sales_team` → `board-sales-team`, the name the sidebar links to. */
@@ -103,7 +103,7 @@ const router = createRouter({
     {
       path: "/sales2",
       component: () => import("@/components/sales2/Sales2Shell.vue"),
-      meta: { requiresAuth: true, adminPanel: true },
+      meta: { requiresAuth: true, adminPanel: true, module: "sales2" },
       children: [
         {
           path: "",
@@ -214,7 +214,7 @@ const router = createRouter({
           path: "overview",
           name: "overview",
           component: () => import("@/views/OverviewView.vue"),
-          meta: { executive: true }, // company-wide view — CEO/admin only
+          meta: { module: "overview", executive: true }, // company-wide view — CEO/admin only
         },
         {
           // تحلیل هوشمند — the CEO and department managers; each reads only the
@@ -222,32 +222,32 @@ const router = createRouter({
           path: "insights",
           name: "insights",
           component: () => import("@/views/InsightsView.vue"),
-          meta: { analyst: true },
+          meta: { module: "insights", analyst: true },
         },
         {
           path: "sales",
           name: "sales-dashboard",
           component: () => import("@/views/SalesDashboardView.vue"),
-          meta: { salesChannel: "team" },
+          meta: { module: "sales_team", salesChannel: "team" },
           props: { channel: "team", title: "داشبورد فروش همکار" },
         },
         {
           path: "sales-org",
           name: "sales-org-dashboard",
           component: () => import("@/views/SalesDashboardView.vue"),
-          meta: { salesChannel: "organizational" },
+          meta: { module: "sales_org", salesChannel: "organizational" },
           props: { channel: "organizational", title: "داشبورد فروش بانکی" },
         },
         {
           path: "sales-b2b",
           name: "sales-b2b-dashboard",
           component: () => import("@/views/SalesDashboardView.vue"),
-          meta: { salesChannel: "b2b" },
+          meta: { module: "sales_b2b", salesChannel: "b2b" },
           props: { channel: "b2b", title: "داشبورد فروش B2B" },
         },
         {
           path: "production",
-          name: "production-dashboard",
+          name: "production-dashboard", meta: { module: "production" },
           component: () => import("@/views/ProductionDashboardView.vue"),
         },
         {
@@ -255,7 +255,7 @@ const router = createRouter({
           path: "targets",
           name: "targets",
           component: () => import("@/views/TargetsView.vue"),
-          meta: { executive: true },
+          meta: { module: "targets", executive: true },
         },
 
         // استقرار تیمیار — management's dossier on the rollout. The API
@@ -264,7 +264,7 @@ const router = createRouter({
           path: "teamyar",
           name: "teamyar",
           component: () => import("@/views/TeamyarView.vue"),
-          meta: { teamyar: true },
+          meta: { module: "teamyar", teamyar: true },
         },
 
         // --- Manager-composed reports, one per section ---
@@ -277,27 +277,27 @@ const router = createRouter({
           name: "sales-entry",
           component: () => import("@/views/SalesInputView.vue"),
           props: { channel: "team", title: "ورود اطلاعات فروش همکار" },
-          meta: { department: "sales_team" },
+          meta: { module: "sales_team", department: "sales_team" },
         },
         {
           path: "sales-org/entry",
           name: "sales-org-entry",
           component: () => import("@/views/SalesInputView.vue"),
           props: { channel: "organizational", title: "ورود اطلاعات فروش بانکی" },
-          meta: { department: "sales_org" },
+          meta: { module: "sales_org", department: "sales_org" },
         },
         {
           path: "sales-b2b/entry",
           name: "sales-b2b-entry",
           component: () => import("@/views/SalesInputView.vue"),
           props: { channel: "b2b", title: "ورود اطلاعات فروش B2B" },
-          meta: { department: "sales_b2b" },
+          meta: { module: "sales_b2b", department: "sales_b2b" },
         },
         {
           path: "production/entry",
           name: "production-entry",
           component: () => import("@/views/ProductionInputView.vue"),
-          meta: { department: "production" },
+          meta: { module: "production", department: "production" },
         },
 
         // --- مالی: cash in / cash out, and the credit behind some of it ---
@@ -305,7 +305,7 @@ const router = createRouter({
           path: "finance/cash",
           name: "finance-cash-report",
           component: () => import("@/views/finance/CashReportView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_cash", finance: true },
         },
         {
           // The averages, which are a treasury tool rather than a company
@@ -313,33 +313,33 @@ const router = createRouter({
           path: "finance/treasury",
           name: "finance-treasury",
           component: () => import("@/views/finance/TreasuryView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_cash", finance: true },
         },
         {
           path: "finance/entry",
           name: "finance-cash-entry",
           component: () => import("@/views/finance/CashEntryView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_cash", finance: true },
         },
         // --- بودجه: expected against actual, actuals read from the cash ledger ---
         {
           path: "finance/budget",
           name: "finance-budget",
           component: () => import("@/views/finance/BudgetDashboardView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_budget", finance: true },
         },
         {
           path: "finance/budget/plan",
           name: "finance-budget-plan",
           component: () => import("@/views/finance/BudgetPlanView.vue"),
           // The CEO's: finance reports against the plan, it does not set it.
-          meta: { finance: true, executive: true },
+          meta: { module: "finance_budget", finance: true, executive: true },
         },
         {
           path: "finance/budget/variance",
           name: "finance-budget-variance",
           component: () => import("@/views/finance/BudgetVarianceView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_budget", finance: true },
         },
         {
           // Receipts sales recorded, waiting for finance to confirm the money
@@ -348,7 +348,7 @@ const router = createRouter({
           path: "finance/sales-receipts",
           name: "finance-sales-receipts",
           component: () => import("@/views/finance/SalesReceiptsReviewView.vue"),
-          meta: { adminPanel: true },
+          meta: { adminPanel: true, module: "sales_receipts" },
         },
         {
           // پورسانت, finance's side of it. The same page as in فروش ۲, and
@@ -356,13 +356,13 @@ const router = createRouter({
           path: "finance/commission",
           name: "finance-commission",
           component: () => import("@/views/sales2/CommissionView.vue"),
-          meta: { adminPanel: true },
+          meta: { adminPanel: true, module: "commission" },
         },
         {
           path: "finance/budget/actuals",
           name: "finance-budget-actuals",
           component: () => import("@/views/finance/BudgetActualsView.vue"),
-          meta: { finance: true },
+          meta: { module: "finance_budget", finance: true },
         },
 
         // --- بازرگانی داخلی: buying the factory's consumables ---
@@ -370,62 +370,62 @@ const router = createRouter({
           path: "commercial",
           name: "commercial-dashboard",
           component: () => import("@/views/commercial/CommercialDashboardView.vue"),
-          meta: { commercial: true },
+          meta: { module: "commercial", commercial: true },
         },
         {
           // Both halves in tables, for review rather than for reacting.
           path: "commercial/report",
           name: "commercial-full-report",
           component: () => import("@/views/commercial/CommercialFullReportView.vue"),
-          meta: { commercial: true },
+          meta: { module: "commercial", commercial: true },
         },
         {
           path: "commercial/materials",
           name: "commercial-materials",
           component: () => import("@/views/commercial/MaterialsView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/materials/:id",
           name: "commercial-material",
           component: () => import("@/views/commercial/MaterialDetailView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/suppliers",
           name: "commercial-suppliers",
           component: () => import("@/views/commercial/SuppliersView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/suppliers/:id",
           name: "commercial-supplier",
           component: () => import("@/views/commercial/SupplierDetailView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/requests",
           name: "commercial-requests",
           component: () => import("@/views/commercial/RequestsView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/requests/:id",
           name: "commercial-request",
           component: () => import("@/views/commercial/RequestDetailView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/samples",
           name: "commercial-samples",
           component: () => import("@/views/commercial/SamplesView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
         {
           path: "commercial/orders",
           name: "commercial-orders",
           component: () => import("@/views/commercial/OrdersView.vue"),
-          meta: { commercial: true, commercialOnly: true },
+          meta: { module: "commercial", commercial: true, commercialOnly: true },
         },
 
         // --- بازرگانی خارجی: the import pipeline and the waiting in it ---
@@ -434,43 +434,43 @@ const router = createRouter({
           path: "commercial/foreign",
           name: "foreign-dashboard",
           component: () => import("@/views/commercial/ForeignDashboardView.vue"),
-          meta: { foreign: true },
+          meta: { module: "foreign", foreign: true },
         },
         {
           path: "commercial/foreign/workbench",
           name: "foreign-workbench",
           component: () => import("@/views/commercial/WorkbenchView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
         {
           path: "commercial/foreign/orders",
           name: "foreign-orders",
           component: () => import("@/views/commercial/ForeignOrdersView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
         {
           path: "commercial/foreign/orders/:id",
           name: "foreign-order",
           component: () => import("@/views/commercial/ForeignOrderDetailView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
         {
           path: "commercial/foreign/cargo",
           name: "foreign-shipments",
           component: () => import("@/views/commercial/ShipmentsView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
         {
           path: "commercial/foreign/payments",
           name: "foreign-payments",
           component: () => import("@/views/commercial/PaymentsView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
         {
           path: "commercial/foreign/history",
           name: "foreign-history",
           component: () => import("@/views/commercial/ForeignHistoryView.vue"),
-          meta: { foreign: true, foreignOnly: true },
+          meta: { module: "foreign", foreign: true, foreignOnly: true },
         },
 
         // --- a department's team, read from منابع انسانی ---
@@ -478,7 +478,7 @@ const router = createRouter({
           path: "roster",
           name: "roster",
           component: () => import("@/views/RosterView.vue"),
-          meta: { roster: true },
+          meta: { module: "roster", roster: true },
         },
 
         // --- منابع انسانی: the chart everything else reads; management only ---
@@ -486,13 +486,13 @@ const router = createRouter({
           path: "hr",
           name: "hr-chart",
           component: () => import("@/views/hr/HrChartView.vue"),
-          meta: { hr: true },
+          meta: { module: "hr", hr: true },
         },
         {
           path: "hr/people",
           name: "hr-people",
           component: () => import("@/views/hr/HrPeopleView.vue"),
-          meta: { hr: true },
+          meta: { module: "hr", hr: true },
         },
 
         // --- Approval inbox (کارتابل) — anyone who can approve ---
@@ -500,7 +500,7 @@ const router = createRouter({
           path: "inbox",
           name: "inbox",
           component: () => import("@/views/InboxView.vue"),
-          meta: { approver: true },
+          meta: { module: "inbox", approver: true },
         },
 
         // --- Collaboration: chat, notes, team, profiles ---
@@ -531,7 +531,7 @@ const router = createRouter({
     {
       path: "/crm",
       component: () => import("@/components/crm/CrmShell.vue"),
-      meta: { requiresAuth: true, crm: true },
+      meta: { requiresAuth: true, crm: true, module: "crm" },
       children: [
         {
           path: "today",
@@ -625,13 +625,13 @@ const router = createRouter({
       component: () => import("@/components/office/OfficeShell.vue"),
       meta: { requiresAuth: true },
       children: [
-        { path: "", name: "office-home", component: () => import("@/views/office/WorkbenchView.vue") },
-        { path: "letters", name: "office-letters", component: () => import("@/views/office/LettersView.vue") },
-        { path: "letters/:id", name: "office-letter", component: () => import("@/views/office/LetterDetailView.vue") },
-        { path: "tasks", name: "office-tasks", component: () => import("@/views/office/TasksView.vue") },
-        { path: "projects", name: "office-projects", component: () => import("@/views/office/ProjectsView.vue") },
-        { path: "calendar", name: "office-calendar", component: () => import("@/views/office/CalendarView.vue") },
-        { path: "projects/:id", name: "office-project", component: () => import("@/views/office/ProjectDetailView.vue") },
+        { path: "", name: "office-home", meta: { module: "office" }, component: () => import("@/views/office/WorkbenchView.vue") },
+        { path: "letters", name: "office-letters", meta: { module: "office" }, component: () => import("@/views/office/LettersView.vue") },
+        { path: "letters/:id", name: "office-letter", meta: { module: "office" }, component: () => import("@/views/office/LetterDetailView.vue") },
+        { path: "tasks", name: "office-tasks", meta: { module: "office" }, component: () => import("@/views/office/TasksView.vue") },
+        { path: "projects", name: "office-projects", meta: { module: "office" }, component: () => import("@/views/office/ProjectsView.vue") },
+        { path: "calendar", name: "office-calendar", meta: { module: "office" }, component: () => import("@/views/office/CalendarView.vue") },
+        { path: "projects/:id", name: "office-project", meta: { module: "office" }, component: () => import("@/views/office/ProjectDetailView.vue") },
         // Same URLs as before, so links people already have keep working.
         { path: "/chat", name: "chat", component: () => import("@/views/ChatView.vue") },
         { path: "/notes", name: "notes", component: () => import("@/views/NotesView.vue") },
@@ -642,7 +642,7 @@ const router = createRouter({
     {
       path: "/admin",
       component: () => import("@/components/admin/AdminShell.vue"),
-      meta: { requiresAuth: true, adminPanel: true },
+      meta: { requiresAuth: true, adminPanel: true, module: "admin" },
       children: [
         { path: "", redirect: { name: "admin-dashboard" } },
         { path: "dashboard", name: "admin-dashboard", component: () => import("@/views/adminpanel/DashboardView.vue") },
@@ -677,8 +677,11 @@ const router = createRouter({
  * refused, fall back to a page every signed-in account may open.
  */
 function sentHome(to: { name?: unknown }) {
-  const home = homeRouteFor(useAuthStore().department);
-  return { name: home === to.name ? "profile-me" : home };
+  const auth = useAuthStore();
+  const home = homeRouteFor(auth.department);
+  const mod = router.resolve({ name: home }).meta.module as string | undefined;
+  if (home === to.name || (mod && !auth.hasModule(mod))) return { name: "profile-me" };
+  return { name: home };
 }
 
 router.beforeEach(async (to) => {
@@ -705,6 +708,16 @@ router.beforeEach(async (to) => {
   if (signedOutOnly.includes(String(to.name)) && auth.isAuthenticated) {
     return sentHome(to);
   }
+  // ماژول‌ها (تنظیمات › دسترسی‌ها): closed is closed whatever the role, and
+  // a module opened on purpose skips the role rules below — the API applies
+  // the same switch (apps.accounts.modules).
+  const mod = to.meta.module as string | undefined;
+  if (mod) {
+    if (!auth.hasModule(mod)) return sentHome(to);
+    if (auth.me?.modules_granted?.includes(mod)) return;
+  }
+  // Site settings: also whoever sets the access switches.
+  if (to.name === "settings" && auth.me?.can_manage_modules) return;
   // Entry pages are department-scoped; keep others out.
   const dept = to.meta.department as string | undefined;
   if (dept && !auth.me?.is_superuser && auth.department !== dept) {

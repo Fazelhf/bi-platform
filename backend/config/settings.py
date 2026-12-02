@@ -71,6 +71,8 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     # Admin-Panel switches: IP allow/deny lists and maintenance mode.
     "apps.adminpanel.middleware.AdminGuardMiddleware",
+    # A module closed for an account (تنظیمات › دسترسی‌ها) closes its API.
+    "apps.accounts.views_modules.ModuleAccessMiddleware",
     # Logs every /api/ request slower than SLOW_REQUEST_MS, with its query
     # count, to stderr.log — the server's data is the only place to see this.
     "apps.core.slowlog.SlowRequestMiddleware",

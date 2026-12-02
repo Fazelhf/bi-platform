@@ -69,6 +69,15 @@ def can_read_section(user, section: Section | str, request=None) -> bool:
         if resolved is None:
             return False
         section = resolved
+    from apps.accounts.modules import SECTION_MODULE, allows
+
+    key = SECTION_MODULE.get(section.key)
+    if key:
+        return allows(user, key, _reads_section(user, section, request))
+    return _reads_section(user, section, request)
+
+
+def _reads_section(user, section: Section, request=None) -> bool:
     if not (user and user.is_authenticated):
         return False
     if user.is_superuser or _is_executive(user):

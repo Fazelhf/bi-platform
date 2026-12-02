@@ -28,11 +28,13 @@ def is_commercial(user) -> bool:
 
 
 def can_read_commercial(user) -> bool:
-    return bool(
+    from apps.accounts.modules import allows
+
+    return allows(user, "commercial", bool(
         user
         and user.is_authenticated
         and (user.reads_company or is_commercial(user))
-    )
+    ))
 
 
 def assert_commercial_visible(user) -> None:
@@ -53,7 +55,14 @@ class CommercialAccess(BasePermission):
 
 # -- بازرگانی خارجی: same department, named separately -------------------
 is_foreign = is_commercial
-can_read_foreign = can_read_commercial
+
+
+def can_read_foreign(user) -> bool:
+    from apps.accounts.modules import allows
+
+    return allows(user, "foreign", bool(
+        user and user.is_authenticated and (user.reads_company or is_commercial(user))
+    ))
 
 
 def assert_foreign_visible(user) -> None:
@@ -63,3 +72,8 @@ def assert_foreign_visible(user) -> None:
 
 class ForeignAccess(CommercialAccess):
     message = "دسترسی به بخش بازرگانی خارجی ندارید."
+
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return can_read_foreign(request.user)
+        return is_foreign(request.user)

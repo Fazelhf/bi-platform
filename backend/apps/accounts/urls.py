@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from apps.accounts import recovery, twofactor, views
+from apps.accounts import recovery, twofactor, views, views_modules
 
 router = DefaultRouter()
 router.register("users", views.UserViewSet)
@@ -11,6 +11,8 @@ router.register("messages", views.MessageViewSet, basename="message")
 
 urlpatterns = [
     path("me/", views.MeView.as_view(), name="me"),
+    path("modules/", views_modules.ModuleBoardView.as_view(), name="modules"),
+    path("modules/<int:user_id>/", views_modules.ModuleUserView.as_view(), name="modules-user"),
     path("me/password/", views.MePasswordView.as_view(), name="me-password"),
     path("heartbeat/", views.HeartbeatView.as_view(), name="heartbeat"),
     # --- Two-step login (ورود دو مرحله‌ای) ---

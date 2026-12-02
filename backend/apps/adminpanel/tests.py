@@ -62,7 +62,11 @@ class AdminPanelTestCase(APITestCase):
         self.client.force_authenticate(self.admin)
 
     def as_ceo(self):
-        self.client.force_authenticate(self.ceo)
+        # Module settings are cached per user id, and ids repeat across tests.
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client.force_authenticate(type(self.ceo).objects.get(pk=self.ceo.pk))
 
 
 # ==========================================================================
@@ -73,12 +77,22 @@ class AccessControlTests(AdminPanelTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("users.delete", response.data["permissions"])
 
-    def test_ceo_is_locked_out_of_the_panel(self):
-        """The CEO has their own dashboards; the panel is not theirs."""
+    def test_ceo_opens_the_panel_like_an_admin(self):
+        """The CEO opens the whole panel, until «دسترسی‌ها» closes it for them."""
         self.as_ceo()
         for url in ("/api/admin/bootstrap/", "/api/admin/users/",
                     "/api/admin/dashboard/", "/api/admin/settings/"):
-            self.assertEqual(self.client.get(url).status_code, 403, url)
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+
+    def test_ceo_closed_out_of_the_panel_by_its_module(self):
+        from apps.accounts.models import ModuleAccess
+        from apps.accounts.modules import forget
+
+        ModuleAccess.objects.create(user=self.ceo, module="admin", allowed=False)
+        forget(self.ceo.pk)
+        self.ceo = type(self.ceo).objects.get(pk=self.ceo.pk)
+        self.as_ceo()
+        self.assertEqual(self.client.get("/api/admin/bootstrap/").status_code, 403)
 
     def test_ceo_can_be_granted_access_explicitly(self):
         self.ceo.admin_access = True

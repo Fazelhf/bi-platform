@@ -1,0 +1,197 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import api from "@/api/client";
+import { toast } from "@/composables/useUi";
+
+/**
+ * «دسترسی‌ها» — who opens which module.
+ *
+ * Every sidebar entry is a module. Without a setting a person sees what
+ * their role and department always gave them («طبق نقش»); a switch here
+ * opens or closes one module for one person, and the server enforces it
+ * (apps.accounts.modules). Opening is for reading: entering data and
+ * approving keep their own rules.
+ */
+interface ModuleDef { key: string; label: string; group: string; grantable: boolean; hint: string }
+interface Person {
+  id: number; name: string; username: string; role: string; department: string; job_title: string;
+  defaults: Record<string, boolean>; overrides: Record<string, boolean>;
+}
+
+const modules = ref<ModuleDef[]>([]);
+const people = ref<Person[]>([]);
+const loading = ref(true);
+const error = ref("");
+const search = ref("");
+const selectedId = ref<number | null>(null);
+const saving = ref<string | null>(null);
+
+const DEPT: Record<string, string> = {
+  "": "بدون بخش", production: "تولید", sales_org: "فروش بانکی", sales_team: "فروش همکار",
+  sales_b2b: "فروش B2B", finance: "مالی", commercial: "بازرگانی",
+};
+const ROLE: Record<string, string> = {
+  admin: "مدیر سامانه", executive: "مدیرعامل", manager: "مدیر بخش", operator: "کارشناس", viewer: "بیننده",
+};
+
+onMounted(async () => {
+  try {
+    const { data } = await api.get("/auth/modules/");
+    modules.value = data.modules;
+    people.value = data.users;
+    selectedId.value = data.users[0]?.id ?? null;
+  } catch (e: any) {
+    error.value = e?.response?.data?.detail || "فهرست دسترسی‌ها خوانده نشد.";
+  } finally {
+    loading.value = false;
+  }
+});
+
+const filtered = computed(() => {
+  const q = search.value.trim();
+  const list = q
+    ? people.value.filter((p) => [p.name, p.username, p.job_title, DEPT[p.department]].some((v) => v?.includes(q)))
+    : people.value;
+  const groups = new Map<string, Person[]>();
+  for (const p of list) {
+    const k = DEPT[p.department] ?? p.department;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(p);
+  }
+  return [...groups.entries()];
+});
+
+const person = computed(() => people.value.find((p) => p.id === selectedId.value) ?? null);
+
+const grouped = computed(() => {
+  const g = new Map<string, ModuleDef[]>();
+  for (const m of modules.value) {
+    if (!g.has(m.group)) g.set(m.group, []);
+    g.get(m.group)!.push(m);
+  }
+  return [...g.entries()];
+});
+
+function isOpen(p: Person, key: string): boolean {
+  return key in p.overrides ? p.overrides[key] : p.defaults[key];
+}
+function changedCount(p: Person): number {
+  return Object.keys(p.overrides).length;
+}
+function openCount(p: Person): number {
+  return modules.value.filter((m) => isOpen(p, m.key)).length;
+}
+
+async function setModule(p: Person, m: ModuleDef, value: boolean | null) {
+  if (value === true && !m.grantable && !p.defaults[m.key]) {
+    toast.info(m.hint || "این بخش را فقط می‌شود بست.");
+    return;
+  }
+  saving.value = m.key;
+  try {
+    const { data } = await api.put(`/auth/modules/${p.id}/`, { [m.key]: value });
+    Object.assign(p, data);
+  } catch (e: any) {
+    toast.error(e?.response?.data?.detail || "ذخیره نشد.");
+  } finally {
+    saving.value = null;
+  }
+}
+
+async function resetAll(p: Person) {
+  const body = Object.fromEntries(Object.keys(p.overrides).map((k) => [k, null]));
+  if (!Object.keys(body).length) return;
+  const { data } = await api.put(`/auth/modules/${p.id}/`, body);
+  Object.assign(p, data);
+}
+</script>
+
+<template>
+  <div class="space-y-3">
+    <div class="bg-surface rounded-card shadow-soft p-4 text-sm text-slate-600 leading-7">
+      هر بخش منوی کناری یک <b>ماژول</b> است. هر کس به‌طور پیش‌فرض همان بخش‌هایی را می‌بیند که نقش و واحدش می‌گوید
+      (<span class="text-slate-400">طبق نقش</span>). اینجا می‌توانید برای هر نفر یک ماژول را <b>باز</b> یا <b>بسته</b> کنید.
+      باز کردن یعنی <b>دیدن و خواندن</b>؛ ورود داده و تأیید همچنان با خود همان بخش است.
+    </div>
+
+    <p v-if="error" class="text-sm text-red-500">{{ error }}</p>
+    <div v-else-if="loading" class="h-64 bg-slate-100 rounded-card animate-pulse"></div>
+
+    <div v-else class="grid md:grid-cols-[280px_1fr] gap-3">
+      <!-- People -->
+      <aside class="bg-surface rounded-card shadow-soft p-3 md:max-h-[70vh] overflow-auto">
+        <input v-model="search" placeholder="جستجوی نام یا بخش…"
+               class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm mb-2" />
+        <div v-for="[dept, list] in filtered" :key="dept" class="mb-2">
+          <p class="text-[11px] text-slate-400 px-2 py-1">{{ dept }}</p>
+          <button v-for="p in list" :key="p.id"
+                  class="w-full text-right rounded-xl px-3 py-2 text-sm flex items-center gap-2 transition"
+                  :class="p.id === selectedId ? 'bg-panel text-white' : 'hover:bg-slate-50 text-slate-700'"
+                  @click="selectedId = p.id">
+            <span class="flex-1 truncate">{{ p.name }}</span>
+            <span v-if="changedCount(p)"
+                  class="text-[10px] rounded-full px-1.5"
+                  :class="p.id === selectedId ? 'bg-white/20' : 'bg-amber-100 text-amber-700'">
+              {{ changedCount(p).toLocaleString("fa-IR") }} تغییر
+            </span>
+          </button>
+        </div>
+        <p v-if="!filtered.length" class="text-xs text-slate-400 p-2">کسی پیدا نشد.</p>
+      </aside>
+
+      <!-- Their modules -->
+      <section v-if="person" class="bg-surface rounded-card shadow-soft p-4">
+        <header class="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
+          <div>
+            <h2 class="font-bold text-ink">{{ person.name }}</h2>
+            <p class="text-xs text-slate-400 mt-0.5">
+              {{ ROLE[person.role] ?? person.role }} · {{ DEPT[person.department] }}
+              <span v-if="person.job_title"> · {{ person.job_title }}</span>
+              · {{ openCount(person).toLocaleString("fa-IR") }} بخش باز
+            </p>
+          </div>
+          <button v-if="changedCount(person)"
+                  class="text-xs text-brand-600 hover:underline"
+                  @click="resetAll(person)">برگرداندن همه به حالت نقش</button>
+        </header>
+
+        <div v-for="[group, list] in grouped" :key="group" class="mt-4">
+          <p class="text-[11px] font-medium text-slate-400 mb-1.5">{{ group }}</p>
+          <div class="grid sm:grid-cols-2 gap-2">
+            <div v-for="m in list" :key="m.key"
+                 class="flex items-center gap-3 rounded-xl border px-3 py-2.5"
+                 :class="m.key in person.overrides ? 'border-amber-200 bg-amber-50/40' : 'border-slate-100'">
+              <div class="flex-1 min-w-0">
+                <p class="text-sm text-ink">{{ m.label }}</p>
+                <p class="text-[11px] mt-0.5">
+                  <template v-if="m.key in person.overrides">
+                    <span class="text-amber-700">تنظیم دستی</span>
+                    <button class="text-slate-400 hover:text-brand-600 mr-1.5"
+                            @click="setModule(person, m, null)">(طبق نقش: {{ person.defaults[m.key] ? "باز" : "بسته" }})</button>
+                  </template>
+                  <span v-else class="text-slate-400">طبق نقش</span>
+                </p>
+              </div>
+              <button role="switch" :aria-checked="isOpen(person, m.key)"
+                      :disabled="saving === m.key || (!m.grantable && !person.defaults[m.key])"
+                      :title="!m.grantable && !person.defaults[m.key] ? m.hint : ''"
+                      class="relative w-11 h-6 rounded-full transition shrink-0 disabled:opacity-40"
+                      :class="isOpen(person, m.key) ? 'bg-emerald-500' : 'bg-slate-300'"
+                      @click="setModule(person, m, !isOpen(person, m.key))">
+                <span class="absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all"
+                      :class="isOpen(person, m.key) ? 'right-0.5' : 'right-[22px]'"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="text-[11px] text-slate-400 mt-4 leading-6">
+          تغییرها همان لحظه ذخیره می‌شوند؛ آن شخص با باز کردن دوباره‌ی صفحه منوی تازه را می‌بیند.
+          دسترسی خودتان و مدیران ارشد سامانه اینجا نیست تا کسی ناخواسته خودش را بیرون نکند.
+        </p>
+      </section>
+      <section v-else class="bg-surface rounded-card shadow-soft p-6 text-sm text-slate-400">
+        کسی برای تنظیم نیست.
+      </section>
+    </div>
+  </div>
+</template>

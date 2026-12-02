@@ -30,10 +30,9 @@ from .serializers import (
 
 
 def can_use_teamyar(u) -> bool:
-    return bool(
-        u and u.is_authenticated
-        and (u.is_superuser or u.role == "executive" or u.is_admin_panel_user)
-    )
+    from apps.accounts.modules import has
+
+    return has(u, "teamyar")
 
 
 class TeamyarAccess(BasePermission):

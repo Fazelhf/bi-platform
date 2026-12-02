@@ -14,7 +14,20 @@ from rest_framework.permissions import BasePermission
 
 
 def can_use_sales2(user) -> bool:
-    return bool(user and user.is_authenticated and user.is_admin_panel_user)
+    from apps.accounts.modules import has
+
+    return has(user, "sales2")
+
+
+class CommissionAccess(BasePermission):
+    """پورسانت — its own module (تنظیمات › دسترسی‌ها), so it can be opened alone."""
+
+    message = "پورسانت برای شما باز نیست."
+
+    def has_permission(self, request, view):
+        from apps.accounts.modules import has
+
+        return has(request.user, "commission")
 
 
 class Sales2Access(BasePermission):

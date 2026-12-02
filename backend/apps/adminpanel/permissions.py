@@ -194,7 +194,8 @@ def effective_permissions(user) -> set[str]:
     """Union of every permission code granted by the user's admin roles."""
     if not user or not user.is_authenticated:
         return set()
-    if user.is_superuser:
+    if user.is_superuser or user.role == "executive":
+        # The CEO opens the whole panel, as a superuser does.
         return set(ALL_PERMISSIONS)
     codes: set[str] = set()
     for assignment in user.admin_roles.select_related("role").all():
@@ -206,8 +207,6 @@ def effective_permissions(user) -> set[str]:
 def has_permission(user, code: str) -> bool:
     if not user or not user.is_authenticated:
         return False
-    if user.is_superuser:
-        return True
     return code in effective_permissions(user)
 
 

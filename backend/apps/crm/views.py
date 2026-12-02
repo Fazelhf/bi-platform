@@ -164,6 +164,12 @@ def can_write_crm(user) -> bool:
 
 def can_read_crm(user) -> bool:
     """The CEO reads it, the sales departments work it, an admin maintains it."""
+    from apps.accounts.modules import allows
+
+    return allows(user, "crm", _reads_crm(user))
+
+
+def _reads_crm(user) -> bool:
     return bool(
         user
         and user.is_authenticated

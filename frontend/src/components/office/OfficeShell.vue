@@ -35,6 +35,7 @@ import { useUiStore } from "@/stores/ui";
 import UserAvatar from "@/components/UserAvatar.vue";
 import ThemePicker from "@/components/ThemePicker.vue";
 import NotificationBell from "@/components/NotificationBell.vue";
+import TourButton from "@/components/tour/TourButton.vue";
 import RefreshButton from "@/components/RefreshButton.vue";
 
 const auth = useAuthStore();
@@ -166,7 +167,7 @@ const tabItems = computed(() =>
         @click="toggleRail"
       ><NavIcon name="chevron" :size="18" /></button>
 
-      <nav class="shrink-0 px-2.5 pb-2 space-y-1">
+      <nav data-tour="office-nav" class="shrink-0 px-2.5 pb-2 space-y-1">
         <button
           v-for="item in OFFICE_SECTIONS"
           :key="item.name"
@@ -199,7 +200,7 @@ const tabItems = computed(() =>
       </nav>
 
       <!-- همکاران -->
-      <div v-if="team.length" class="flex-1 min-h-0 flex flex-col border-t border-slate-100 mt-1">
+      <div v-if="team.length" data-tour="office-team" class="flex-1 min-h-0 flex flex-col border-t border-slate-100 mt-1">
         <p
           v-if="!collapsed"
           class="mx-2.5 mt-2.5 mb-1 rounded-xl px-3 h-8 flex items-center justify-between text-xs font-bold text-white"
@@ -240,6 +241,7 @@ const tabItems = computed(() =>
                  text-slate-500 hover:bg-slate-100 transition"
           :class="collapsed ? 'justify-center' : ''"
           title="بازگشت به بقیه‌ی سامانه"
+          data-tour="office-leave"
           @click="leave"
         >
           <NavIcon name="chevron" :size="20" />
@@ -289,9 +291,10 @@ const tabItems = computed(() =>
                second toolbar card under the header. -->
           <div id="office-actions" class="flex items-center gap-2"></div>
 
+          <TourButton :page-title="section.label" />
           <ThemePicker />
           <RefreshButton />
-          <NotificationBell />
+          <span data-tour="office-bell" class="inline-flex"><NotificationBell /></span>
 
           <div ref="userMenuRoot" class="relative shrink-0">
             <button class="flex items-center" @click="userMenu = !userMenu">

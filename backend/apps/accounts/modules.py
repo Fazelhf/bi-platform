@@ -1,0 +1,246 @@
+"""
+ماژول‌ها — one switch per sidebar entry, per person.
+
+Who sees what used to be written into the code: the role and the department
+decided it, and changing it meant a release. Each sidebar entry is now a
+module, and the CEO (or an administrator) can open or close any of them for
+any account from «تنظیمات سایت › دسترسی‌ها».
+
+A module with no setting for an account behaves exactly as before — the
+`default` below is the rule that was always there. A setting overrides it
+both ways:
+
+* **closed** — the menu hides it, the page will not open, and the API under
+  its `api` prefixes answers 403 (`ModuleAccessMiddleware`) — reading and
+  writing alike, whatever the role.
+* **open** — the section's own read gate lets the account in
+  (`allows(...)` is wired into each gate). Opening is *reading*: entering
+  data, approving and every other write keep their own rules, so opening
+  «تولید» for a salesperson shows them the production dashboard but does not
+  make them a production operator.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+from django.core.cache import cache
+
+CACHE_TTL = 300
+
+
+@dataclass(frozen=True)
+class Module:
+    key: str
+    label: str
+    group: str
+    default: Callable[[object], bool]
+    # API prefixes closed with the module. Only ones that belong to this
+    # module alone — a shared prefix would close a neighbour too.
+    api: tuple[str, ...] = field(default_factory=tuple)
+    api_except: tuple[str, ...] = field(default_factory=tuple)
+    # Can it be opened for someone the default leaves out? A few modules are
+    # a duty rather than a page (کارتابل is the approvals of *your* section),
+    # so they can only be closed.
+    grantable: bool = True
+    hint: str = ""
+
+
+# -- the old rules, as they were ---------------------------------------------
+
+def _authed(u) -> bool:
+    return bool(u and getattr(u, "is_authenticated", False))
+
+
+def _exec(u) -> bool:
+    return _authed(u) and (u.is_superuser or u.role == "executive")
+
+
+def _reads(u) -> bool:
+    return _authed(u) and u.reads_company
+
+
+def _channel(dept):
+    return lambda u: _authed(u) and (u.reads_company or u.department == dept)
+
+
+def _production(u) -> bool:
+    # Its dashboard is readable by everyone; the menu offered it to the
+    # company readers and to production itself.
+    return _authed(u) and (u.reads_company or u.department == "production")
+
+
+def _commercial(u) -> bool:
+    return _authed(u) and (u.reads_company or u.is_superuser or u.department == "commercial")
+
+
+def _finance(u) -> bool:
+    return _authed(u) and (u.is_superuser or u.role == "executive" or u.department == "finance")
+
+
+def _crm(u) -> bool:
+    from apps.crm.views import CRM_DEPARTMENTS
+
+    return _authed(u) and (u.is_superuser or u.role == "executive" or u.department in CRM_DEPARTMENTS)
+
+
+def _insights(u) -> bool:
+    return _authed(u) and (u.is_superuser or u.role in {"executive", "admin", "manager"})
+
+
+def _admin_panel(u) -> bool:
+    # The CEO opens the panel like an administrator does.
+    return _authed(u) and (u.is_superuser or u.role in {"admin", "executive"} or u.admin_access)
+
+
+def _teamyar(u) -> bool:
+    return _authed(u) and (u.is_superuser or u.role == "executive" or _admin_panel(u))
+
+
+def _approver(u) -> bool:
+    return _authed(u) and u.can_approve
+
+
+def _roster(u) -> bool:
+    return _authed(u) and (
+        _exec(u) or (u.role != "operator" and u.department in {"sales_team", "sales_org", "sales_b2b"})
+    )
+
+
+MODULES: list[Module] = [
+    Module("overview", "نمای کلی", "گزارش‌ها", _reads),
+    Module("insights", "تحلیل هوشمند", "گزارش‌ها", _insights),
+    Module("sales_team", "فروش همکار", "فروش", _channel("sales_team")),
+    Module("sales_org", "فروش بانکی", "فروش", _channel("sales_org")),
+    Module("sales_b2b", "فروش B2B", "فروش", _channel("sales_b2b")),
+    Module("targets", "تارگت", "فروش", _exec, grantable=False,
+           hint="تعیین تارگت کار مدیرعامل است؛ فقط می‌شود بست."),
+    Module("roster", "تیم فروش", "فروش", _roster, grantable=False,
+           hint="لیست کارشناسان بخش خود مدیر؛ فقط می‌شود بست."),
+    Module("production", "تولید", "تولید", _production, api=("/api/production/",)),
+    Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),
+    Module("commercial", "بازرگانی داخلی", "بازرگانی", _commercial,
+           api=("/api/commercial/",), api_except=("/api/commercial/foreign/",)),
+    Module("foreign", "بازرگانی خارجی", "بازرگانی", _commercial, api=("/api/commercial/foreign/",)),
+    Module("finance_cash", "نقدینگی", "مالی", _finance,
+           api=("/api/finance/entry/", "/api/finance/approvals/", "/api/finance/report/",
+                "/api/finance/balance-trend/", "/api/finance/executive-summary/")),
+    Module("finance_budget", "بودجه", "مالی", _finance,
+           api=("/api/finance/budget-",)),
+    Module("inbox", "کارتابل تایید", "کار روزانه", _approver, grantable=False,
+           hint="تأیید فقط برای مدیر همان بخش معنا دارد؛ فقط می‌شود بست."),
+    Module("office", "اتوماسیون اداری", "کار روزانه", _authed, api=("/api/office/",)),
+    Module("crm", "CRM", "فروش", _crm, api=("/api/crm/",)),
+    # Still being built and open to the system administrator only — until
+    # the CEO opens one of them for someone here.
+    Module("sales2", "فروش ۲", "بخش‌های محرمانه (آزمایشی)", _admin_panel, api=("/api/sales2/",),
+           api_except=("/api/sales2/commission/", "/api/sales2/finance/")),
+    Module("commission", "پورسانت", "بخش‌های محرمانه (آزمایشی)", _admin_panel, api=("/api/sales2/commission/",)),
+    Module("sales_receipts", "تأیید دریافت‌های فروش", "بخش‌های محرمانه (آزمایشی)",
+           lambda u: _admin_panel(u) or (_authed(u) and u.department == "finance"),
+           api=("/api/sales2/finance/",)),
+    Module("teamyar", "استقرار تیمیار", "مدیریت", _teamyar, api=("/api/teamyar/",)),
+    Module("admin", "پنل مدیریت", "مدیریت", _admin_panel, api=("/api/admin/",)),
+]
+BY_KEY = {m.key: m for m in MODULES}
+
+# What each dashboards section is, as a module.
+SECTION_MODULE = {
+    "overview": "overview", "sales_team": "sales_team", "sales_org": "sales_org",
+    "sales_b2b": "sales_b2b", "production": "production", "finance": "finance_cash",
+    "commercial": "commercial", "commercial_foreign": "foreign", "crm": "crm",
+}
+CHANNEL_MODULE = {"team": "sales_team", "organizational": "sales_org", "b2b": "sales_b2b"}
+
+
+# -- reading the settings ----------------------------------------------------
+
+def _cache_key(uid) -> str:
+    return f"modules:v1:{uid}"
+
+
+def overrides(user) -> dict[str, bool]:
+    """{module: open?} for the keys this account has a setting for."""
+    if not _authed(user):
+        return {}
+    got = getattr(user, "_module_overrides", None)
+    if got is not None:
+        return got
+    got = cache.get(_cache_key(user.pk))
+    if got is None:
+        from apps.accounts.models import ModuleAccess
+
+        got = dict(ModuleAccess.objects.filter(user_id=user.pk).values_list("module", "allowed"))
+        cache.set(_cache_key(user.pk), got, CACHE_TTL)
+    user._module_overrides = got
+    return got
+
+
+def forget(user_id) -> None:
+    cache.delete(_cache_key(user_id))
+
+
+def default(user, key: str) -> bool:
+    m = BY_KEY.get(key)
+    return bool(m and m.default(user))
+
+
+def has(user, key: str) -> bool:
+    """Is the module open for this account — its setting, else the old rule."""
+    if _authed(user) and user.is_superuser:
+        return True
+    o = overrides(user).get(key)
+    if o is not None:
+        m = BY_KEY.get(key)
+        if o and m and not m.grantable:
+            return default(user, key)
+        return o
+    return default(user, key)
+
+
+def allows(user, key: str, fallback: bool) -> bool:
+    """For a section's own gate: the setting if there is one, else its rule."""
+    if not _authed(user):
+        return False
+    o = overrides(user).get(key)
+    if o is None or (o and not BY_KEY[key].grantable):
+        return fallback
+    return o
+
+
+def any_allows(user, keys, fallback: bool) -> bool:
+    """A gate shared by two modules (مالی): open if either is open."""
+    if not _authed(user):
+        return False
+    o = overrides(user)
+    if not any(k in o for k in keys):
+        return fallback
+    return any(has(user, k) for k in keys)
+
+
+def effective(user) -> dict[str, bool]:
+    return {m.key: has(user, m.key) for m in MODULES}
+
+
+def granted(user) -> list[str]:
+    """Keys opened by a setting rather than by the old rule."""
+    o = overrides(user)
+    return [k for k, v in o.items() if v and k in BY_KEY and BY_KEY[k].grantable and not default(user, k)]
+
+
+def closed_by_path(user, path: str) -> Module | None:
+    """The closed module whose API this path belongs to, if any."""
+    o = overrides(user)
+    if not o:
+        return None
+    for key, allowed in o.items():
+        m = BY_KEY.get(key)
+        if (m and not allowed and any(path.startswith(p) for p in m.api)
+                and not any(path.startswith(p) for p in m.api_except)):
+            return m
+    return None
+
+
+def can_manage(user) -> bool:
+    """Who sets the switches: the CEO and the system's administrators."""
+    return _authed(user) and (user.is_superuser or user.role in {"executive", "admin"})

@@ -111,12 +111,17 @@ def assert_channel_visible(user, channel: str) -> None:
     """
     if not (user and user.is_authenticated):
         raise PermissionDenied("وارد نشده‌اید.")
-    if user.reads_company:
-        return
+    if not channel_readable(user, channel):
+        raise PermissionDenied("این بخش فروش متعلق به شما نیست.")
+
+
+def channel_readable(user, channel: str) -> bool:
+    from apps.accounts.modules import CHANNEL_MODULE, allows
+
     owner = CHANNEL_DEPARTMENT.get(channel)
-    if owner and user.department == owner:
-        return
-    raise PermissionDenied("این بخش فروش متعلق به شما نیست.")
+    rule = bool(user.reads_company or (owner and user.department == owner))
+    key = CHANNEL_MODULE.get(channel)
+    return allows(user, key, rule) if key else rule
 
 
 def channel_units(period, channel: str) -> list[int]:
@@ -2091,9 +2096,8 @@ class SalesPeriodReportView(APIView):
         # Reading another department's numbers is the same disclosure as
         # reading their entry sheet, so the same check applies.
         user = request.user
-        if not user.reads_company:
-            if user.department != CHANNEL_DEPARTMENT.get(channel):
-                raise PermissionDenied("این کانال فروش متعلق به بخش شما نیست.")
+        if not channel_readable(user, channel):
+            raise PermissionDenied("این کانال فروش متعلق به بخش شما نیست.")
 
         try:
             start = DimPeriod.objects.get(pk=request.query_params.get("from"))

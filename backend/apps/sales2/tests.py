@@ -81,8 +81,23 @@ class AccessTests(Sales2Base):
         self.client.force_authenticate(_user("mgr", role="manager", department="sales_team"))
         self.assertEqual(self.client.get(f"{URL}/documents/").status_code, 403)
 
-    def test_ceo_without_panel_grant_is_refused(self):
-        self.client.force_authenticate(_user("ceo", role="executive"))
+    def test_ceo_opens_it_like_an_admin_unless_closed(self):
+        # The CEO opens the panel, and so فروش ۲, like an administrator —
+        # until «دسترسی‌ها» closes it for them.
+        from apps.accounts.models import ModuleAccess
+
+        ceo = _user("ceo", role="executive")
+        self.client.force_authenticate(ceo)
+        self.assertEqual(self.client.get(f"{URL}/summary/").status_code, 200)
+        ModuleAccess.objects.create(user=ceo, module="sales2", allowed=False)
+        from apps.accounts.modules import forget
+
+        forget(ceo.pk)
+        self.client.force_authenticate(type(ceo).objects.get(pk=ceo.pk))
+        self.assertEqual(self.client.get(f"{URL}/summary/").status_code, 403)
+
+    def test_manager_without_the_module_is_refused(self):
+        self.client.force_authenticate(_user("mgr", role="manager", department="sales_team"))
         self.assertEqual(self.client.get(f"{URL}/summary/").status_code, 403)
 
 
@@ -1089,7 +1104,7 @@ class LedgerTests(Sales2Base):
         self.assertEqual(row["manual_balance"], "4474")
 
     def test_non_admin_cannot_see_the_ledger(self):
-        self.client.force_authenticate(_user("ceo2", role="executive"))
+        self.client.force_authenticate(_user("mgr2", role="manager", department="sales_team"))
         self.assertEqual(self.client.get(f"{URL}/ledger/receivables/").status_code, 403)
 
 

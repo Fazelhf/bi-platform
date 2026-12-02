@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from apps.accounts import modules
 from apps.accounts.models import Message, MessageAttachment, Note, User
 from apps.accounts.serializers import (
     MessageSerializer,
@@ -161,6 +162,11 @@ class MeView(APIView):
             "is_admin_panel_user": u.is_admin_panel_user,
             # The CEO and the finance manager read every section (not CRM).
             "reads_company": u.reads_company,
+            # Which sidebar modules are open (apps.accounts.modules), and which
+            # of them a setting opened beyond the account's usual rule.
+            "modules": modules.effective(u),
+            "modules_granted": modules.granted(u),
+            "can_manage_modules": modules.can_manage(u),
             # Whether figures are shown in ریال or تومان is an install-wide
             # display choice, not a finance secret — but it used to be
             # readable only from /api/finance/settings/, which is gated to the

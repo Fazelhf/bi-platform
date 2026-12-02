@@ -5,6 +5,7 @@ import AdminFormulasView from "@/views/admin/AdminFormulasView.vue";
 import AdminAppearanceView from "@/views/admin/AdminAppearanceView.vue";
 import AdminPeriodsView from "@/views/admin/AdminPeriodsView.vue";
 import AdminBoardsView from "@/views/admin/AdminBoardsView.vue";
+import AdminAccessView from "@/views/admin/AdminAccessView.vue";
 import { useAuthStore } from "@/stores/auth";
 
 const route = useRoute();
@@ -18,15 +19,20 @@ const auth = useAuthStore();
 // «داشبوردها» sits here rather than on the boards themselves: composing what
 // a section reports is something only the CEO does, and a control only one
 // person may use does not belong on a page the whole company opens.
-const tabs = [
+// «دسترسی‌ها»: who opens which sidebar module. The system administrator
+// sets it too, and sees only that tab — the rest are the CEO's controls.
+const ALL_TABS = [
+  { key: "access", label: "دسترسی‌ها", comp: AdminAccessView },
   { key: "appearance", label: "طرح گرافیکی", comp: AdminAppearanceView },
   { key: "boards", label: "داشبوردها", comp: AdminBoardsView },
   { key: "periods", label: "دوره‌ها", comp: AdminPeriodsView },
   { key: "formulas", label: "فرمول‌ها", comp: AdminFormulasView },
 ];
+const tabs = computed(() => ALL_TABS.filter((t) =>
+  t.key === "access" ? !!auth.me?.can_manage_modules : auth.isExecutive));
 
-const active = computed(() => (route.query.tab as string) || "appearance");
-const activeComp = computed(() => tabs.find((t) => t.key === active.value)?.comp ?? tabs[0].comp);
+const active = computed(() => (route.query.tab as string) || tabs.value[0]?.key || "appearance");
+const activeComp = computed(() => tabs.value.find((t) => t.key === active.value)?.comp ?? tabs.value[0]?.comp);
 
 function select(key: string) {
   router.replace({ name: "settings", query: { tab: key } });

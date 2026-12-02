@@ -233,6 +233,12 @@ export interface Me {
   is_admin_panel_user?: boolean;
   /** Reads every section (not CRM): the CEO and the finance manager. */
   reads_company?: boolean;
+  /** Which sidebar modules are open for this account (apps.accounts.modules). */
+  modules?: Record<string, boolean>;
+  /** Modules a setting opened beyond the account's usual rule. */
+  modules_granted?: string[];
+  /** May set who opens which module (تنظیمات › دسترسی‌ها). */
+  can_manage_modules?: boolean;
   /**
    * Install-wide display unit. Served on `me` rather than read from the
    * finance settings endpoint, which only the finance department may call —

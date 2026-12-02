@@ -44,10 +44,12 @@ ANALYST_ROLES = {"executive", "admin", "manager"}
 
 def can_use(user) -> bool:
     """The CEO, administrators and department managers — see the product decision."""
-    return bool(
+    from apps.accounts.modules import allows
+
+    return allows(user, "insights", bool(
         user and user.is_authenticated
         and (user.is_superuser or getattr(user, "role", "") in ANALYST_ROLES)
-    )
+    ))
 
 
 # ---------------------------------------------------------------------------

@@ -21,11 +21,13 @@ def is_finance(user) -> bool:
 
 
 def can_read_finance(user) -> bool:
-    return bool(
+    from apps.accounts.modules import any_allows
+
+    return any_allows(user, ("finance_cash", "finance_budget"), bool(
         user
         and user.is_authenticated
         and (user.is_superuser or user.role == "executive" or is_finance(user))
-    )
+    ))
 
 
 def assert_finance_visible(user) -> None:

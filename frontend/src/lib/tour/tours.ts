@@ -631,9 +631,160 @@ const PRODUCTION_ENTRY: TourStep[] = [
   },
 ];
 
+/* ------------------------------------------------------- اتوماسیون اداری */
+
+/** The workspace around every office page: its rail, its header. */
+const OFFICE_SHELL: TourStep[] = [
+  {
+    target: '[data-tour="office-nav"]',
+    title: "بخش‌های اتوماسیون",
+    body:
+      "اتوماسیون اداری یه فضای جداست با هشت بخش: **میز کار**، **مکاتبات**، **وظایف**، **پروژه‌ها**، " +
+      "**تقویم کاری**، **گفتگو**، **یادداشت‌ها** و **همکاران**.\n" +
+      "هر بخش رنگ خودش رو داره تا همیشه بدونی کجایی. عدد کنار هر کدوم یعنی چیزی منتظرته: نامه‌ی نخونده، کار امروز یا پیام تازه.",
+    placement: "left",
+  },
+  {
+    target: '[data-tour="office-team"]',
+    title: "همکاران آنلاین",
+    body:
+      "این‌ها همکارهات هستن. **نقطه‌ی سبز** یعنی همین الان پای سیستمه. روی هر کس بزنی مستقیم گفتگو باهاش باز می‌شه.",
+    placement: "left",
+  },
+  {
+    target: '[data-tour="office-bell"]',
+    title: "اعلان‌ها",
+    body: "نامه‌ی تازه، کاری که بهت سپردن یا دعوت جلسه اینجا خبر داده می‌شه.",
+    placement: "bottom",
+  },
+  {
+    target: '[data-tour="office-leave"]',
+    title: "برگشت به بقیه‌ی سامانه",
+    body: "هر وقت کارت اینجا تموم شد، با این دکمه به داشبوردها و بقیه‌ی بخش‌ها برمی‌گردی.",
+    placement: "left",
+  },
+];
+
+const OFFICE_HOME: TourStep[] = [
+  {
+    title: "میز کار چیه؟",
+    body:
+      "صفحه‌ی اول اتوماسیون، خلاصه‌ی **امروزِ** توئه، بدون اینکه لازم باشه بخش‌به‌بخش بگردی:\n" +
+      "**نامه‌های نخوانده**، **کارهای من**، **پیگیری از دیگران** (کارهایی که به بقیه سپردی و هنوز انجام نشده)، " +
+      "**پروژه‌های در جریان** و **یادآوری‌های این هفته**.\n" +
+      "روی هر مورد بزنی مستقیم همون رو باز می‌کنه.",
+    mood: "talk",
+  },
+  ...OFFICE_SHELL,
+];
+
+const OFFICE_LETTERS: TourStep[] = [
+  {
+    title: "مکاتبات",
+    body:
+      "نامه‌های اداری اینجاست. فهرست سمت راست، نامه‌ی انتخاب‌شده سمت چپ باز می‌شه. " +
+      "با کلیدهای **↑ و ↓** هم می‌تونی بین نامه‌ها جابه‌جا بشی.",
+    mood: "talk",
+  },
+  {
+    title: "نامه‌ی جدید",
+    body:
+      "با **«نامه جدید»** بالای صفحه نامه می‌نویسی: گیرنده، **رونوشت**، موضوع، متن و **پیوست**. " +
+      "برای نامه **برچسب** هم می‌شه گذاشت تا بعداً با فیلتر برچسب‌ها راحت پیداش کنی.",
+  },
+  {
+    title: "پاراف، ارجاع و پاسخ",
+    body:
+      "داخل هر نامه:\n" +
+      "**پاراف** یعنی دیدی و تأییدش کردی.\n" +
+      "**ارجاع** یعنی می‌فرستیش برای کس دیگه که پیگیری کنه؛ اون فقط از همون ارجاع به بعد رو می‌بینه.\n" +
+      "**پاسخ** هم جواب نامه رو برای فرستنده می‌فرسته.",
+  },
+  {
+    title: "فیلترها",
+    body: "بالای فهرست می‌تونی نامه‌ها رو بر اساس **خوانده / نخوانده**، **فرستنده** و **برچسب** جدا کنی.",
+  },
+];
+
+const OFFICE_TASKS: TourStep[] = [
+  {
+    title: "وظایف",
+    body:
+      "کارها اینجا چند دسته‌ان:\n" +
+      "**امروز و عقب‌افتاده**: چیزی که باید امروز انجام بشه یا مهلتش گذشته.\n" +
+      "**کارهای من**: هر چی به خودت سپرده شده.\n" +
+      "**پیگیری از دیگران**: کارهایی که تو به بقیه دادی.\n" +
+      "**انجام شده** و **تقویم** هم برای مرور.",
+    mood: "talk",
+  },
+  {
+    title: "ساختن و بستن کار",
+    body:
+      "برای هر کار **مسئول**، **مهلت** و توضیح می‌ذاری. وقتی تموم شد **«انجام شد»** رو بزن؛ " +
+      "اگه اشتباه بسته شد، **«بازکردن»** برش می‌گردونه.",
+  },
+];
+
+const OFFICE_PROJECTS: TourStep[] = [
+  {
+    title: "پروژه‌ها",
+    body:
+      "کار گروهی که چند نفر و چند مرحله داره، یه **پروژه** می‌شه: **نام پروژه**، **مدیر پروژه**، **اعضا**، **مهلت** و یه **رنگ** برای شناختنش.\n" +
+      "داخل هر پروژه کارهاش رو می‌سازی و **وضعیت کل پروژه** از پیشرفت همین کارها حساب می‌شه.",
+    mood: "talk",
+  },
+];
+
+const OFFICE_CALENDAR: TourStep[] = [
+  {
+    title: "تقویم کاری",
+    body:
+      "تعطیلات، جلسه‌ها و برنامه‌ی خودت، واحدت و کل شرکت یه جا.\n" +
+      "با **«+ برنامه»** برنامه یا جلسه می‌سازی و همکارها رو دعوت می‌کنی؛ دعوت‌شده‌ها جواب می‌دن که میان یا نه.",
+    mood: "talk",
+  },
+  {
+    title: "جابه‌جا کردن برنامه",
+    body:
+      "برنامه‌ها رو می‌تونی با **کشیدن** جابه‌جا کنی، و با کشیدن **لبه‌ی پایین** ساعت پایانش رو عوض کنی.\n" +
+      "از **«تقویم‌های من»** انتخاب می‌کنی کدوم تقویم‌ها نشون داده بشن. کلیدهای **← و →** هم قبل و بعد می‌رن.",
+  },
+];
+
+const OFFICE_CHAT: TourStep[] = [
+  {
+    title: "گفتگو",
+    body:
+      "پیام مستقیم به هر همکار یا **گروه**. از «اعضا» یه نفر رو انتخاب کن تا گفتگو شروع بشه.\n" +
+      "روی هر پیام می‌تونی **پاسخ** بدی، **ویرایش** کنی، **کپی** کنی یا **برای همه حذف** کنی.\n" +
+      "**پیام‌های ذخیره‌شده** هم جای یادداشت و لینک‌های خودته که فقط خودت می‌بینی.",
+    mood: "talk",
+  },
+];
+
+const OFFICE_NOTES: TourStep[] = [
+  {
+    title: "یادداشت‌ها",
+    body:
+      "یادداشت شخصی که فقط خودت می‌بینی. می‌تونی بنویسی **مربوط به چه کسانی** هست، رنگش رو عوض کنی، " +
+      "مهم‌ها رو **سنجاق** کنی بالا و تموم‌شده‌ها رو **بایگانی** کنی.",
+    mood: "talk",
+  },
+];
+
+const OFFICE_TEAM: TourStep[] = [
+  {
+    title: "همکاران",
+    body: "دفترچه‌ی افراد شرکت. روی هر کس بزنی پروفایلش باز می‌شه؛ برای پیام دادن هم از «گفتگو» یا فهرست همکاران کنار منو استفاده کن.",
+    mood: "talk",
+  },
+];
+
 interface PageTour {
   title: string;
   steps: TourStep[];
+  /** A workspace of its own (اتوماسیون): the main menu's tour does not apply. */
+  ownShell?: boolean;
 }
 
 const PAGE_TOURS: Record<string, PageTour> = {
@@ -647,6 +798,16 @@ const PAGE_TOURS: Record<string, PageTour> = {
   "sales-b2b-entry": { title: "ورود اطلاعات فروش", steps: SALES_ENTRY },
   "production-dashboard": { title: "داشبورد تولید", steps: PRODUCTION_DASHBOARD },
   "production-entry": { title: "ورود اطلاعات تولید", steps: PRODUCTION_ENTRY },
+  "office-home": { title: "میز کار", steps: OFFICE_HOME, ownShell: true },
+  "office-letters": { title: "مکاتبات", steps: OFFICE_LETTERS, ownShell: true },
+  "office-letter": { title: "مکاتبات", steps: OFFICE_LETTERS, ownShell: true },
+  "office-tasks": { title: "وظایف", steps: OFFICE_TASKS, ownShell: true },
+  "office-projects": { title: "پروژه‌ها", steps: OFFICE_PROJECTS, ownShell: true },
+  "office-project": { title: "پروژه‌ها", steps: OFFICE_PROJECTS, ownShell: true },
+  "office-calendar": { title: "تقویم کاری", steps: OFFICE_CALENDAR, ownShell: true },
+  chat: { title: "گفتگو", steps: OFFICE_CHAT, ownShell: true },
+  notes: { title: "یادداشت‌ها", steps: OFFICE_NOTES, ownShell: true },
+  team: { title: "همکاران", steps: OFFICE_TEAM, ownShell: true },
 };
 
 /** Whatever any page has, in reading order. */
@@ -671,8 +832,11 @@ export function tourFor(opts: {
     title,
     steps: [
       hello(opts.userName, `صفحه‌ی «${title}»`),
-      ...(opts.withShell ? SHELL : []),
+      ...(opts.withShell && !page?.ownShell ? SHELL : []),
       ...(page?.steps ?? GENERIC),
+      // Every office page ends by pointing at the rail, once its own part is
+      // explained — except the میز کار tour, which already walks it.
+      ...(page?.ownShell && opts.routeName !== "office-home" ? OFFICE_SHELL.slice(0, 1) : []),
       goodbye,
     ],
   };

@@ -97,9 +97,9 @@ class User(AbstractUser):
     def is_admin_panel_user(self) -> bool:
         """Who may open the Admin Panel at all. Role alone is not enough for
         the CEO — `admin_access` is the documented escape hatch."""
-        return bool(
-            self.is_superuser or self.role == Role.ADMIN or self.admin_access
-        )
+        from apps.accounts import modules
+
+        return modules.has(self, "admin")
 
     @property
     def is_online(self) -> bool:
@@ -156,6 +156,42 @@ class User(AbstractUser):
 
     def __str__(self) -> str:
         return self.display_name_fa or self.get_username()
+
+
+class ModuleAccess(models.Model):
+    """
+    One account's setting for one sidebar module — see apps.accounts.modules.
+    No row means the module follows its built-in rule for that account.
+    """
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="module_access")
+    module = models.CharField(max_length=40)
+    allowed = models.BooleanField()
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "module"], name="uniq_user_module")]
+
+    def __str__(self) -> str:
+        return f"{self.user} - {self.module} - {self.allowed}"
+
+    # However it changes (the page, Django admin, a shell), the cached copy goes.
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from apps.accounts.modules import forget
+
+        forget(self.user_id)
+
+    def delete(self, *args, **kwargs):
+        uid = self.user_id
+        result = super().delete(*args, **kwargs)
+        from apps.accounts.modules import forget
+
+        forget(uid)
+        return result
 
 
 class Note(models.Model):

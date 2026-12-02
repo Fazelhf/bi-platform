@@ -8,10 +8,12 @@ from rest_framework.permissions import BasePermission
 
 
 def is_hr_manager(user) -> bool:
-    return bool(
+    from apps.accounts.modules import allows
+
+    return allows(user, "hr", bool(
         user and user.is_authenticated
         and (user.is_superuser or user.role == "executive")
-    )
+    ))
 
 
 class HrAccess(BasePermission):

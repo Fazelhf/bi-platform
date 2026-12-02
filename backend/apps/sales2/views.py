@@ -806,8 +806,9 @@ class FinanceReviewAccess(Sales2Access):
     message = "تأیید دریافت‌ها برای واحد مالی و مدیر سامانه است."
 
     def has_permission(self, request, view):
-        u = request.user
-        return bool(u and u.is_authenticated and (u.is_admin_panel_user or u.department == "finance"))
+        from apps.accounts.modules import has
+
+        return has(request.user, "sales_receipts")
 
 
 class FinanceReceiptsView(APIView):
