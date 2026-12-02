@@ -25,6 +25,11 @@ export function tourSeen(id: string): boolean {
   return seenIds().includes(id);
 }
 
+/** Any tour at all has been shown here — after the first, none starts by itself. */
+export function anyTourSeen(): boolean {
+  return seenIds().length > 0;
+}
+
 export function markSeen(id: string) {
   const ids = seenIds();
   if (!ids.includes(id)) store.setJSON(SEEN_KEY, [...ids, id]);

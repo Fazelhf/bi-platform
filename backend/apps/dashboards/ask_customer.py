@@ -220,5 +220,5 @@ def answer(customer_id: int, ctx, question: str) -> dict:
     return {"ok": True, "understood": f"مشتری · {name}", "answer": text, "values": values,
             "bullets": bullets,
             "table": {"columns": ["فاکتور", "تاریخ", "مبلغ", "مانده", "سررسید", "وضعیت"], "rows": rows},
-            "suggestions": [f"بدهی {short}", f"{short} چی خریده؟", "بدهی معوق مشتری‌ها", "کیا دیگه خرید نکردن؟"],
+            "suggestions": [f"{short} چی خریده؟", "مشتری‌های جدید", "کیا دیگه خرید نکردن؟"],
             "context": {"period": ctx.period.id, "customer": customer_id}}

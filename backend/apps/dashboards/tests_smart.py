@@ -123,11 +123,17 @@ class InvoiceReadingTests(APITestCase):
         texts = [_fill(f) for f in inv["findings"]]
         self.assertTrue(any("«مشتری رفته»" in t and "فاکتوری نداشتند" in t for t in texts), texts)
         self.assertTrue(any("وابسته" in t and "«مشتری بزرگ»" in t for t in texts), texts)
-        # The overdue invoice is named, and carries a next step.
+        # Receivables are held out of the analysis for now…
+        self.assertFalse(any("سررسید" in f["text"] for f in inv["findings"]), texts)
+        self.assertTrue(data["actions"], "the report lists what to do")
+        # …and come back, named and with a next step, when switched on.
+        from unittest import mock
+        with mock.patch("apps.dashboards.insights.SHOW_RECEIVABLES", True):
+            data = analyse(self.ceo, self.m5.id)
+        inv = next(s for s in data["sections"] if s["key"] == "invoices")
         overdue = next(f for f in inv["findings"] if "سررسید" in f["text"])
         self.assertIn("مشتری بزرگ", _fill(overdue))
         self.assertTrue(overdue.get("action"))
-        self.assertTrue(data["actions"], "the report lists what to do")
 
     def test_ask_who_stopped_buying(self):
         r = answer(self.ceo, "کیا دیگه خرید نکردن؟", self.m5.id)

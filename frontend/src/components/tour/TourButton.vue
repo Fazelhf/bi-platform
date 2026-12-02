@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * «راهنما» in the top bar. A click brings the robot back for this page; a
- * page with a tour of its own also starts it by itself the first time the
- * user opens it, once the page's data has arrived.
+ * «راهنما» in the top bar. A click brings the robot back for this page.
+ * Only the very first time someone uses the app does a tour start by itself
+ * (with the menu and header explained); after that it never pops up on its
+ * own again, on any page — the button is there when they want it.
  */
 import { onBeforeUnmount, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
-import { markSeen, resolveSteps, tourSeen, useTour } from "@/composables/useTour";
+import { anyTourSeen, markSeen, resolveSteps, tourSeen, useTour } from "@/composables/useTour";
 import { hasPageTour, tourFor } from "@/lib/tour/tours";
 import RobotMascot from "@/components/tour/RobotMascot.vue";
 
@@ -42,9 +43,8 @@ let timer = 0;
 function autoStart() {
   clearTimeout(timer);
   const name = String(route.name ?? "");
-  if (!hasPageTour(name)) return;
+  if (!hasPageTour(name) || anyTourSeen()) return;
   const tour = build();
-  if (tourSeen(tour.id)) return;
   let lastCount = -1;
   let tries = 0;
   const poll = () => {

@@ -357,6 +357,12 @@ def _pace(prog: tuple[int, int], now: float, noun: str, unit: str, *,
     return None
 
 
+#: Receivables (مطالبات، سررسید گذشته، وصول به موقع) are left out of the
+#: analysis while their figures are being reconciled with آرپا. True brings
+#: every one of those findings back.
+SHOW_RECEIVABLES = False
+
+
 def analyse_sales(ctx: Ctx) -> dict | None:
     metrics = ["revenue", "target", "profit", "collected", "receivables", "quantity_ton"]
     now = ctx.totals("sales", metrics)
@@ -447,7 +453,7 @@ def analyse_sales(ctx: Ctx) -> dict | None:
                                 {"a": V(collected, "rial"), "p": V(ratio, "percent")}, weight=20))
     rec, prev_rec = now.get("receivables", 0), before.get("receivables", 0)
     rec_pct = change(rec, prev_rec)
-    if rec and rec_pct is not None and abs(rec_pct) >= 5:
+    if SHOW_RECEIVABLES and rec and rec_pct is not None and abs(rec_pct) >= 5:
         findings.append(Finding(
             BAD if rec_pct > 0 else GOOD,
             f"مطالبات به {{a}} رسید؛ {{p}} {trend_word(rec_pct)} نسبت به ماه قبل.",

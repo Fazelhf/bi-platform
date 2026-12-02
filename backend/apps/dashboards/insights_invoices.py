@@ -87,6 +87,15 @@ class Month:
             else:
                 self.unassigned += net or ZERO
         self.credit = inv.filter(settlement="credit").aggregate(s=Sum("net_rial"))["s"] or ZERO
+        agg = inv.aggregate(d=Sum("discount_rial"), g=Sum("subtotal_rial"))
+        self.discount, self.gross = agg["d"] or ZERO, agg["g"] or ZERO
+        self.channels: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        for ch, net in inv.values_list("channel", "net_rial"):
+            self.channels[ch or ""] += net or ZERO
+        # The month's last 7 days: a month sold in its final week is a push
+        # to make the number, not a steady flow.
+        self.last_week = inv.filter(doc_date__gte=end - timedelta(days=6)) \
+            .aggregate(s=Sum("net_rial"))["s"] or ZERO
 
         self.products: dict[str, list] = {}          # family -> [qty in rolls, net]
         self.prices: dict[str, list] = {}            # product -> [qty, net] for unit prices
@@ -151,6 +160,41 @@ def _overdue(channels: list[str] | None, as_of: date,
         c[1] = max(c[1], (as_of - r["due_date"]).days)
     top = sorted(((n, v[0], v[1]) for n, v in by_customer.items()), key=lambda x: -x[1])[:limit]
     return total, top
+
+
+def _late_reorders(channels: list[str] | None, as_of: date,
+                   limit: int = 8) -> list[tuple[str, int, int]]:
+    """
+    Regular customers (5+ buying days in the last year) whose days since
+    their last invoice are past 1.5x their usual gap, but not yet 4x it
+    (those have «stopped» and are reported apart). Biggest buyers first:
+    (name, days since, usual gap).
+    """
+    from apps.sales2.models import SalesDocument
+
+    docs = SalesDocument.objects.counted().filter(
+        kind=SalesDocument.Kind.INVOICE, status=SalesDocument.Status.ISSUED, customer__isnull=False,
+        doc_date__lte=as_of, doc_date__gte=as_of - timedelta(days=365))
+    if channels is not None:
+        docs = docs.filter(channel__in=channels)
+    seen: dict[int, list] = {}
+    for cid, name, day, net in docs.order_by("doc_date").values_list(
+            "customer_id", "customer__name_fa", "doc_date", "net_rial"):
+        r = seen.setdefault(cid, [name, [], ZERO])
+        if not r[1] or r[1][-1] != day:
+            r[1].append(day)
+        r[2] += net or ZERO
+    out = []
+    for name, days, total in seen.values():
+        if len(days) < 5:
+            continue
+        gaps = sorted((b - a).days for a, b in zip(days, days[1:]))
+        usual = gaps[len(gaps) // 2]          # the median gap
+        since = (as_of - days[-1]).days
+        if usual >= 3 and usual * 1.5 < since < usual * 4:
+            out.append((total, name, since, usual))
+    out.sort(key=lambda x: -x[0])
+    return [(n, s_, u) for _, n, s_, u in out[:limit]]
 
 
 def has_invoices(jy: int, jm: int) -> bool:
@@ -279,6 +323,41 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
                 {"n": V(len(lapsed)), "a": V(at_risk, "rial"), **vals}, weight=39,
                 action="کارشناس هر کدام همین هفته تماس بگیرد و علت را در CRM ثبت کند."))
 
+    # Still buying, but far less: a big customer at under half its usual month.
+    if not prog:
+        usual: dict[int, list] = {}
+        for k in range(1, LAPSE_LOOKBACK + 1):
+            for cid, (name, net) in Month(*_shift(jy, jm, -k), ctx.channels).customers.items():
+                r = usual.setdefault(cid, [name, ZERO])
+                r[1] += net
+        shrinking = sorted(
+            ((v[0], v[1] / LAPSE_LOOKBACK, now.customers[cid][1]) for cid, v in usual.items()
+             if cid in now.customers and v[1] / LAPSE_LOOKBACK >= now.net * Decimal("0.02")
+             and now.customers[cid][1] < v[1] / LAPSE_LOOKBACK * Decimal("0.5")),
+            key=lambda x: -(x[1] - x[2]))
+        if shrinking:
+            gap = sum((a - b for _, a, b in shrinking), ZERO)
+            text = "، ".join(f"«{n}» (از {{u{i}}} به {{c{i}}})" for i, (n, _, _) in enumerate(shrinking[:4]))
+            vals = {**{f"u{i}": V(a, "rial") for i, (_, a, _) in enumerate(shrinking[:4])},
+                    **{f"c{i}": V(c, "rial") for i, (_, _, c) in enumerate(shrinking[:4])}}
+            findings.append(Finding(
+                WARN, "{n} مشتری بزرگ هنوز خرید می‌کنند ولی کمتر از نصف میانگین ۳ ماه قبلشان؛ "
+                      "روی هم {g} کمتر. مهم‌ترین‌ها: " + text + ".",
+                {"n": V(len(shrinking)), "g": V(gap, "rial"), **vals}, weight=29,
+                action="علت کم شدن خرید (رقیب، قیمت، کیفیت یا موجودی) را از خود مشتری بپرسید و در CRM ثبت کنید."))
+
+    # Past their usual buying cycle: the next order is late.
+    late = _late_reorders(ctx.channels, min(now.end, timezone.localdate()))
+    if late:
+        text = "، ".join(f"«{n}» ({{d{i}}} روز، معمولاً هر {{e{i}}} روز)" for i, (n, _, _) in enumerate(late[:5]))
+        vals = {**{f"d{i}": V(d) for i, (_, d, _) in enumerate(late[:5])},
+                **{f"e{i}": V(e) for i, (_, _, e) in enumerate(late[:5])}}
+        findings.append(Finding(
+            WARN, "{n} مشتری دائمی از فاصله‌ی معمول بین دو خریدشان گذشته‌اند و هنوز سفارش نداده‌اند: "
+                  + text + ".",
+            {"n": V(len(late)), **vals}, weight=26,
+            action="پیش از اینکه سراغ رقیب بروند، کارشناس هر کدام تماس بگیرد و پیش‌فاکتور بفرستد."))
+
     # -- salespeople -----------------------------------------------------------
     if now.net > 0 and now.unassigned >= now.invoiced * Decimal("0.1"):
         findings.append(Finding(
@@ -347,6 +426,58 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
                     weight=26 if tone == WARN else 16,
                     action="تخفیف‌ها و قیمت این محصول را با لیست قیمت ماه مقایسه کنید." if tone == WARN else None))
 
+    # Rolls sold, all widths.
+    rolls_now = sum((q for q, _ in now.products.values()), ZERO)
+    rolls_before = sum((q for q, _ in before.products.values()), ZERO)
+    if rolls_now:
+        row("رول فروخته‌شده", rolls_now, rolls_before or None, "number")
+        r_pct = change(float(rolls_now), float(rolls_before))
+        if r_pct is not None and pct is not None and abs(r_pct) >= 10 and abs(r_pct - pct) >= 10:
+            why = ("یعنی قیمت هر رول یا سهم رول‌های گران‌تر بالا رفته." if pct > r_pct
+                   else "یعنی رول ارزان‌تر یا با تخفیف بیشتر فروخته شده.")
+            findings.append(Finding(
+                INFO, f"تعداد رول فروخته‌شده {{r}} {trend_word(r_pct)} داشت ولی مبلغ فروش {{p}} "
+                      f"{trend_word(pct)}؛ " + why,
+                {"r": V(abs(r_pct), "percent"), "p": V(abs(pct), "percent")}, weight=24))
+
+    # Discount given, against last month.
+    if now.gross:
+        disc = float(now.discount / now.gross * 100)
+        disc_before = float(before.discount / before.gross * 100) if before.gross else None
+        row("میانگین تخفیف", disc, disc_before, "percent", higher_is_good=False)
+        if disc_before is not None and disc - disc_before >= 1.5:
+            findings.append(Finding(
+                WARN, "میانگین تخفیف به {a} رسید ({d} واحد درصد بیشتر از ماه قبل).",
+                {"a": V(disc, "percent"), "d": V(disc - disc_before, "pp")}, weight=27,
+                action="تخفیف‌های بالای سقف را با مدیر فروش مرور کنید؛ هر تخفیف ویژه دلیل ثبت‌شده داشته باشد."))
+
+    # Sold in the last week: a month made at the end.
+    if not prog and now.net > 0:
+        tail = float(now.last_week / now.net * 100)
+        row("فروش هفته‌ی آخر ماه", tail,
+            float(before.last_week / before.net * 100) if before.net else None, "percent")
+        if tail >= 40:
+            findings.append(Finding(
+                WARN, "{p} فروش ماه در ۷ روز آخر آن ثبت شد؛ فروش به جای جریان یکنواخت، آخر ماه فشرده شده.",
+                {"p": V(tail, "percent")}, weight=22,
+                action="تارگت هفتگی بگذارید تا فروش در طول ماه پخش شود و تولید و ارسال آخر ماه قفل نشود."))
+
+    # Channel mix: which way the month moved.
+    if ctx.channels is None and len(now.channels) > 1 and before.net > 0 and now.net > 0:
+        from apps.sales.models import SalesChannel
+
+        labels = dict(SalesChannel.choices)
+        moves = []
+        for ch in set(now.channels) | set(before.channels):
+            a_sh = float(now.channels.get(ch, ZERO) / now.net * 100)
+            b_sh = float(before.channels.get(ch, ZERO) / before.net * 100)
+            moves.append((a_sh - b_sh, labels.get(ch, ch or "بدون کانال"), a_sh))
+        d, label, share = max(moves, key=lambda m: abs(m[0]))
+        if abs(d) >= 8:
+            findings.append(Finding(
+                INFO, f"سهم «{label}» از فروش به {{s}} رسید ({{d}} واحد درصد {trend_word(d)}).",
+                {"s": V(share, "percent"), "d": V(abs(d), "pp")}, weight=17))
+
     # -- terms and money ---------------------------------------------------------
     if now.net > 0:
         credit = float(now.credit / now.invoiced * 100) if now.invoiced else 0
@@ -362,8 +493,10 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
         findings.append(Finding(WARN if r >= 3 else INFO, "مرجوعی {a} بود، معادل {p} فروش.",
                                 {"a": V(now.returns, "rial"), "p": V(r, "percent")}, weight=20 if r >= 3 else 8))
 
+    from apps.dashboards.insights import SHOW_RECEIVABLES
+
     as_of = min(timezone.localdate(), _month_bounds(jy, jm)[1] + timedelta(days=1))
-    overdue, debtors = _overdue(ctx.channels, as_of)
+    overdue, debtors = _overdue(ctx.channels, as_of) if SHOW_RECEIVABLES else (ZERO, [])
     if overdue > 0:
         stats.append({"label": "سررسید گذشته", "value": V(overdue, "rial")})
         text, vals = _list([(n, v) for n, v, _ in debtors], "rial", "o")
@@ -386,7 +519,7 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
             {"n": V(k["proformas"]), "c": V(k["converted"]), "p": V(conv, "percent"),
              "d": V(k.get("avg_conversion_days"))}, weight=23 if conv >= 35 else 32,
             action=None if conv >= 60 else "پیش‌فاکتورهای باز را با کارشناس‌ها مرور کنید؛ هر کدام یک قدم بعدی و تاریخ بگیرد."))
-    if k.get("on_time_pct") is not None:
+    if SHOW_RECEIVABLES and k.get("on_time_pct") is not None:
         on_time = k["on_time_pct"]
         findings.append(Finding(
             GOOD if on_time >= 80 else WARN if on_time >= 50 else BAD,
@@ -405,7 +538,6 @@ def analyse_invoices(ctx: Ctx) -> dict | None:
 
     out = _section("invoices", "فروش — تحلیل فاکتورهای آرپا", findings, stats)
     out["table"] = table
-    out["note"] = ("منبع: فروش از آرپا — فاکتورهای صادرشده، مرجوعی‌ها و تسویه‌ی هر فاکتور طبق آرپا؛ "
-                   "برگه‌های ابطال‌شده حساب نمی‌شوند.")
+    out["note"] = "منبع: فروش از آرپا — فاکتورهای صادرشده و مرجوعی‌ها؛ برگه‌های ابطال‌شده حساب نمی‌شوند."
     out["_month"] = now
     return out
