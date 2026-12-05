@@ -42,7 +42,9 @@ async function load() {
   try {
     [sheets.value, production.value, cash.value] = await Promise.all([
       inboxApi.salesSheets(),
-      inboxApi.pendingProduction(),
+      auth.isExecutive || auth.department === "production"
+        ? inboxApi.pendingProduction()
+        : Promise.resolve([]),
       seesCash.value ? inboxApi.cashSheets() : Promise.resolve([]),
     ]);
   } finally {

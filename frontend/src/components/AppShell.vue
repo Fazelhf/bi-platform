@@ -492,9 +492,17 @@ const today = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
 async function refreshBadges() {
   try {
     if (auth.me?.can_approve || auth.me?.is_superuser) {
-      // Sales counts sheets, matching what the کارتابل lists — not rows.
-      const [s, p] = await Promise.all([inboxApi.salesSheets(), inboxApi.pendingProduction()]);
-      inboxCount.value = s.length + p.length;
+      // The badge counts exactly what this person's کارتابل lists: sales as
+      // sheets (scoped by the server), production only for whoever decides
+      // on it, cash only for مالی. It used to add production's queue for
+      // every manager, so one submission lit up everyone's کارتابل.
+      const dept = auth.department;
+      const [s, p, c] = await Promise.all([
+        inboxApi.salesSheets(),
+        auth.isExecutive || dept === "production" ? inboxApi.pendingProduction() : [],
+        auth.isExecutive || dept === "finance" ? inboxApi.cashSheets() : [],
+      ]);
+      inboxCount.value = s.length + p.length + c.length;
     }
     chatCount.value = (await socialApi.unreadMessages()).total;
   } catch { /* ignore */ }

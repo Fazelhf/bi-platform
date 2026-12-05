@@ -33,6 +33,8 @@ const n = (v: string | number | null | undefined) => (v == null ? null : Number(
 // Per-machine (cutting lines only) for the machine charts.
 const cutting = computed(() => (data.value?.machines ?? []).filter((m) => m.machine__kind === "cutting"));
 const machineNames = computed(() => cutting.value.map((m) => m.machine__name_fa));
+const revenueShare = (amount: number) =>
+  data.value?.financials.revenue ? (100 * Number(amount)) / Number(data.value.financials.revenue) : 0;
 const lineNotes = computed(() => data.value?.line_notes ?? []);
 const printNotes = computed(() => lineNotes.value.filter((x) => x.kind === "print"));
 const cuttingNotes = computed(() => lineNotes.value.filter((x) => x.kind === "cutting" && x.description));
@@ -91,7 +93,6 @@ const SHIFT_ROWS: { key: ShiftKey; label: string; rial?: boolean }[] = [
   { key: "downtime", label: "خواب دستگاه (ساعت)" },
   { key: "print_area", label: "متراژ چاپ (م²)" },
   { key: "headcount", label: "نیروی انسانی (نفرروز)" },
-  { key: "cost", label: "هزینه‌ها", rial: true },
   { key: "revenue", label: "درآمد اجرت", rial: true },
 ];
 const nightShare = (k: ShiftKey) => {
@@ -372,6 +373,56 @@ function fmtCell(v: string | null, unit: string) {
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <BarChart title="توقفات هر خط (ساعت)" :categories="machineNames" :values="machineDowntimeHours" color="#f59e0b" />
         <BarChart title="درصد ضایعات هر خط (٪)" :categories="machineNames" :values="machineWastePct" color="#ef4444" />
+      </div>
+
+      <!-- Piece-rate by product: what the roll counts (worked out from the
+           real output and the print metres) earn at each product's rate. -->
+      <div v-if="data.revenue.length" class="bg-surface rounded-card shadow-soft p-5 overflow-x-auto">
+        <div class="flex items-baseline justify-between gap-3 mb-3 flex-wrap">
+          <h4 class="text-sm font-bold text-ink">درآمد اجرت هر محصول</h4>
+          <span class="text-xs text-slate-400">تعداد خودکار از تولید واقعی و متراژ چاپ × نرخ اجرت</span>
+        </div>
+        <table class="w-full text-sm min-w-[620px]">
+          <thead>
+            <tr class="text-slate-400 border-b border-slate-100 text-xs">
+              <th class="text-right font-medium py-2">محصول</th>
+              <th class="font-medium py-2 px-2 text-center">شیفت روز</th>
+              <th class="font-medium py-2 px-2 text-center">شیفت شب</th>
+              <th class="font-medium py-2 px-2 text-center">جمع</th>
+              <th class="font-medium py-2 px-2 text-center">نرخ اجرت</th>
+              <th class="font-medium py-2 px-2 text-center">درآمد اجرت</th>
+              <th class="font-medium py-2 px-2 text-right w-1/5">سهم</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in data.revenue" :key="r.product" class="border-b border-slate-50">
+              <td class="py-2 font-medium text-ink whitespace-nowrap">
+                {{ r.product }} <span class="text-xs text-slate-400">({{ r.unit === 'sqm' ? 'م²' : 'رول' }})</span>
+              </td>
+              <td class="py-2 px-2 text-center ltr-nums text-slate-600">{{ num(r.day) }}</td>
+              <td class="py-2 px-2 text-center ltr-nums text-slate-600">{{ num(r.night) }}</td>
+              <td class="py-2 px-2 text-center ltr-nums font-semibold text-ink">{{ num(r.quantity) }}</td>
+              <td class="py-2 px-2 text-center ltr-nums text-slate-500">{{ num(r.piece_rate_rial) }}</td>
+              <td class="py-2 px-2 text-center ltr-nums font-bold text-accent-600">{{ rial(r.amount) }}</td>
+              <td class="py-2 px-2">
+                <div class="flex items-center gap-2">
+                  <div class="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div class="h-full bg-accent-500 rounded-full" :style="{ width: revenueShare(r.amount) + '%' }"></div>
+                  </div>
+                  <span class="text-[11px] text-slate-400 ltr-nums w-8 text-left">{{ Math.round(revenueShare(r.amount)) }}٪</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr class="text-xs font-semibold text-slate-600">
+              <td class="py-2.5">جمع</td>
+              <td colspan="4"></td>
+              <td class="py-2.5 text-center ltr-nums font-bold text-accent-600">{{ rial(data.financials.revenue) }}</td>
+              <td></td>
+            </tr>
+          </tfoot>
+        </table>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">

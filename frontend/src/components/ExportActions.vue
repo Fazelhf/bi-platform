@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import api from "@/api/client";
-import { useAuthStore } from "@/stores/auth";
 import { toast } from "@/composables/useUi";
 
 /**
  * The small Excel / Print pair that sits in a dashboard header.
- * Excel is executive-only (the API enforces it too); printing is open to
- * anyone who can see the page.
+ * Excel goes to anyone who can see the dashboard it sits on — the API checks
+ * the same rule and cuts a sales کارشناس's file to their own figures;
+ * printing is open to anyone who can see the page.
  */
 const props = withDefaults(
   defineProps<{ section?: string; period?: number | null; excel?: boolean }>(),
   { section: "", period: null, excel: true },
 );
 
-const auth = useAuthStore();
 const busy = ref(false);
 
-const canExport = () => props.excel && auth.isExecutive && !!props.section;
+const canExport = () => props.excel && !!props.section;
 
 /** Charts need a beat to reflow into the print layout before the dialog. */
 function print() {

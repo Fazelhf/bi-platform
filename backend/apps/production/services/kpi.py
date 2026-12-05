@@ -48,7 +48,6 @@ from apps.production.models import (
     DimMachine,
     FactMaterialBalance,
     FactProduction,
-    FactProductionCost,
     FactProductionRevenue,
     ProductionBenchmark,
 )
@@ -201,10 +200,10 @@ def compute_period_kpis(period: DimPeriod, *, only_approved: bool = True) -> int
     t = _collect(period, only_approved)
 
     # --- Cost & revenue ---
-    total_cost = sum(
-        (c.amount_rial for c in FactProductionCost.objects.filter(period_id__in=units)),
-        Decimal(0),
-    )
+    from apps.production.services.costs import costs_for
+
+    # Entered once a month, on the month (see services.costs).
+    total_cost = sum((c.amount_rial for c in costs_for(period)), Decimal(0))
     total_revenue = sum(
         (r.amount_rial for r in FactProductionRevenue.objects.filter(
             period_id__in=units).select_related("product")),
@@ -243,11 +242,12 @@ def compute_period_kpis(period: DimPeriod, *, only_approved: bool = True) -> int
          _div(ideal_output, man_hours)),
         ("defect_free_rate",
          _pct(t.output - t.repairs, t.output), Decimal(100), Decimal(100)),
+        # No cost entered is "not recorded", not "free": left empty, not ۰.
         ("cost_per_roll",
-         _div(total_cost, t.output),
-         _div(total_cost, desired_output),
-         _div(total_cost, capacity_output)),
-        ("financial_return", total_revenue - total_cost, None, None),
+         _div(total_cost, t.output) if total_cost else None,
+         _div(total_cost, desired_output) if total_cost else None,
+         _div(total_cost, capacity_output) if total_cost else None),
+        ("financial_return", total_revenue - total_cost if total_cost else None, None, None),
     ]
 
     # Variables available to production formulas (EN + FA vocabulary).

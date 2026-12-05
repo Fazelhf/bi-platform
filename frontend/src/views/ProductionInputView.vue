@@ -63,11 +63,6 @@ const DOWNTIME_COLS = [
 ];
 const COLOR_FA: Record<number, string> = { 1: "تک‌رنگ", 2: "دو‌رنگ", 3: "سه‌رنگ", 4: "چهار‌رنگ" };
 
-/** Costs kept off this form — entered elsewhere (finance), by stable code. */
-const HIDDEN_COSTS = new Set(["cost-rent", "cost-production", "cost-salary"]);
-const visible = <T extends { category_code: string }>(costs: T[]) =>
-  costs.filter((c) => !HIDDEN_COSTS.has(c.category_code));
-
 const n = (v: unknown) => Number(v) || 0;
 const sum = <T,>(rows: T[], f: (r: T) => number) => rows.reduce((s, r) => s + f(r), 0);
 
@@ -120,7 +115,6 @@ function totalsOf(b: ShiftBlock) {
     repair_count: sum(cuttingList, (r) => n(r.repair_count)),
     print: rawPrintMeters,
     print_sqm: printSqm,
-    cost: sum(visible(b.costs || []), (c) => n(c.amount_rial)),
     revenue: sum(b.rolls || [], (r) => rollQty(b, r) * n(r.piece_rate_rial)),
     headcount: n(b.headcount),
     active_shifts: sum(cuttingList, (r) => n(r.active_shifts)),
@@ -136,6 +130,7 @@ const totals = computed(() =>
     : null,
 );
 const curTotals = computed(() => (totals.value && view.value !== "compare" ? totals.value[view.value] : null));
+const monthCostTotal = computed(() => sum(data.value?.month_costs ?? [], (c) => n(c.amount_rial)));
 
 /** Day-vs-night rows for the comparison view, line by line. */
 const comparisonLines = computed(() => {
@@ -157,7 +152,6 @@ const COMPARE_ROWS = [
   { key: "headcount", label: "نیروی انسانی (نفرروز)" },
   { key: "active_shifts", label: "شیفت فعال خطوط برش" },
   { key: "print_sqm", label: "متراژ چاپ (م²)" },
-  { key: "cost", label: "هزینه‌ها (ریال)" },
   { key: "revenue", label: "درآمد اجرت (ریال)" },
 ];
 
@@ -186,7 +180,9 @@ async function save(submit: boolean) {
   }
 
   try {
-    await productionInputApi.save({ period: selectedPeriod.value, submit, shifts: d.shifts });
+    await productionInputApi.save({
+      period: selectedPeriod.value, submit, shifts: d.shifts, month_costs: d.month_costs,
+    });
     saving.value = submit ? `${submittedMessage()} ✓` : "ذخیره شد ✓";
     if (submit) await load();
   } catch (e: any) {
@@ -429,109 +425,83 @@ const BADGE = "w-7 h-7 rounded-lg bg-panel text-white text-xs flex items-center 
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3">
             <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-slate-600">نیروی انسانی (نفرروز)</span>
+              <span class="text-sm text-slate-600">
+                نیروی انسانی (نفرروز)
+                <span class="text-xs text-slate-400">· {{ SHIFT_FA[view as Shift] }}</span>
+              </span>
               <input v-model.number="cur.headcount" type="number" :class="FIELD" @focus="selectIfZero" />
             </label>
-            <template v-for="c in visible(cur.costs)" :key="c.category">
-              <label class="flex items-center justify-between gap-3">
-                <span class="text-sm text-slate-600">{{ c.category_name }}</span>
-                <MoneyInput v-model="c.amount_rial" :class="FIELD" />
-              </label>
-              <!-- «سایر» says what it was for -->
-              <label v-if="c.category_code === 'cost-other'" class="flex items-center justify-between gap-3">
-                <span class="text-sm text-slate-600">شرح هزینه‌ی سایر</span>
-                <input
-                  v-model="c.description"
-                  type="text"
-                  placeholder="مثلاً خرید قطعه، خدمات بیرونی…"
-                  class="flex-1 max-w-xs bg-slate-50 focus:bg-surface text-ink border border-transparent focus:border-accent-500 rounded-lg px-3 py-1.5 text-sm outline-none transition"
-                />
-              </label>
-            </template>
           </div>
-          <div class="mt-4 pt-3 border-t border-slate-100 flex justify-between text-sm">
-            <span class="text-slate-500">جمع هزینه {{ SHIFT_FA[view as Shift] }}</span>
-            <span class="font-bold text-ink ltr-nums">{{ num(curTotals.cost) }} ریال</span>
-          </div>
-        </section>
 
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <!-- Table 3: print by colour -->
-          <section :class="CARD" data-tour="prod-print">
-            <div class="flex items-center gap-2 mb-4">
-              <span :class="BADGE">۳</span>
-              <h3 class="font-bold text-ink">چاپ (متراژ به تفکیک رنگ)</h3>
+          <!-- The month's costs: one figure for the whole month, both shifts and
+               every day — the same numbers whichever day is open. -->
+          <div class="mt-5 pt-4 border-t border-slate-100">
+            <div class="flex items-baseline justify-between gap-3 flex-wrap mb-3">
+              <h4 class="text-sm font-bold text-ink">هزینه‌های ماه {{ data.month.label }}</h4>
+              <span class="text-xs text-slate-400">برای کل ماه یک بار — برای همه‌ی روزها و هر دو شیفت</span>
             </div>
-            <div class="space-y-2">
-              <label v-for="c in cur.print_colors" :key="c.color_count" class="flex items-center justify-between gap-3">
-                <span class="text-sm text-slate-600">{{ COLOR_FA[c.color_count] }} (متر)</span>
-                <input v-model="c.length_m" type="number" step="any" :class="FIELD" placeholder="متر" @focus="selectIfZero" />
-              </label>
-              <label v-if="cur.print" class="flex items-center justify-between gap-3">
-                <span class="text-sm text-slate-600">شیفت فعال دستگاه چاپ</span>
-                <input v-model="cur.print.active_shifts" type="number" step="any" :class="FIELD" @focus="selectIfZero" />
-              </label>
-              <template v-if="cur.print">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3">
+              <template v-for="c in data.month_costs" :key="c.category">
                 <label class="flex items-center justify-between gap-3">
-                  <span class="text-sm text-slate-600 whitespace-nowrap">طرح چاپ</span>
-                  <input v-model="cur.print.print_design" type="text" maxlength="200" placeholder="نام یا کد طرح" :class="[TEXT, '!w-40']" />
+                  <span class="text-sm text-slate-600">{{ c.category_name }}</span>
+                  <MoneyInput v-model="c.amount_rial" :class="FIELD" />
                 </label>
-                <label class="block">
-                  <span class="text-sm text-slate-600">توضیحات چاپ</span>
-                  <textarea v-model="cur.print.description" rows="2" placeholder="مثلاً مشتری، تغییر طرح، مشکل دستگاه…" :class="[TEXT, 'mt-1.5 resize-y']"></textarea>
+                <!-- «سایر» says what it was for -->
+                <label v-if="c.category_code === 'cost-other'" class="flex items-center justify-between gap-3">
+                  <span class="text-sm text-slate-600">شرح هزینه‌ی سایر</span>
+                  <input
+                    v-model="c.description"
+                    type="text"
+                    placeholder="مثلاً خرید قطعه، خدمات بیرونی…"
+                    :class="[TEXT, 'flex-1 max-w-xs']"
+                  />
                 </label>
               </template>
             </div>
-            <div class="mt-3 pt-3 border-t border-slate-100 flex justify-between items-center text-sm">
-              <span class="text-slate-500">مجموع متراژ چاپ (متر مربع = متراژ × ۱.۰۳۵)</span>
-              <span class="font-bold text-ink ltr-nums">
-                {{ num(curTotals.print_sqm.toFixed(2)) }} م²
-                <span class="text-xs text-slate-400 font-normal">({{ num(curTotals.print) }} متر)</span>
-              </span>
+            <div class="mt-4 pt-3 border-t border-slate-100 flex justify-between text-sm">
+              <span class="text-slate-500">جمع هزینه‌های ماه</span>
+              <span class="font-bold text-ink ltr-nums">{{ num(monthCostTotal) }} ریال</span>
             </div>
-          </section>
+          </div>
+        </section>
 
-          <!-- Table 4: roll counts -->
-          <section :class="CARD" data-tour="prod-rolls">
-            <div class="flex items-center gap-2 mb-4">
-              <span :class="BADGE">۴</span>
-              <h3 class="font-bold text-ink">تعداد رول‌ها</h3>
-            </div>
-            <div class="space-y-2">
-              <div v-for="r in cur.rolls" :key="r.product" class="flex items-center justify-between gap-3">
-                <span class="text-sm text-slate-600">
-                  {{ r.product_name }}
-                  <span class="text-xs text-slate-400 ltr-nums">(اجرت {{ num(r.piece_rate_rial) }})</span>
-                </span>
-                <div class="flex items-center gap-2">
-                  <span v-if="rollSourceOf(r) === 'pos'" class="text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded">خودکار از پوز</span>
-                  <span v-else-if="rollSourceOf(r) === 'journal'" class="text-xs text-blue-700 bg-blue-50 px-2 py-0.5 rounded">خودکار از ژورنال</span>
-                  <span v-else-if="rollSourceOf(r) === 'receipt'" class="text-xs text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">خودکار از رسید</span>
-                  <span v-else-if="rollSourceOf(r) === 'print'" class="text-xs text-purple-700 bg-purple-50 px-2 py-0.5 rounded">خودکار از بخش ۳</span>
-                  <input
-                    v-if="rollSourceOf(r)"
-                    :value="rollQty(cur, r)"
-                    type="number"
-                    readonly
-                    class="w-32 bg-slate-100 text-ink rounded-lg px-3 py-1.5 text-left ltr-nums font-semibold outline-none cursor-default"
-                  />
-                  <input
-                    v-else
-                    v-model="r.quantity"
-                    type="number"
-                    step="any"
-                    :class="[FIELD, 'w-32']"
-                    @focus="selectIfZero"
-                  />
-                </div>
-              </div>
-            </div>
-            <div class="mt-3 pt-3 border-t border-slate-100 flex justify-between text-sm">
-              <span class="text-slate-500">درآمد اجرت (برآورد)</span>
-              <span class="font-bold text-accent-600 ltr-nums">{{ num(curTotals.revenue) }} ریال</span>
-            </div>
-          </section>
-        </div>
+        <!-- Table 3: print by colour -->
+        <section :class="CARD" data-tour="prod-print">
+          <div class="flex items-center gap-2 mb-4">
+            <span :class="BADGE">۳</span>
+            <h3 class="font-bold text-ink">چاپ (متراژ به تفکیک رنگ)</h3>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2">
+            <label v-for="c in cur.print_colors" :key="c.color_count" class="flex items-center justify-between gap-3">
+              <span class="text-sm text-slate-600">{{ COLOR_FA[c.color_count] }} (متر)</span>
+              <input v-model="c.length_m" type="number" step="any" :class="FIELD" placeholder="متر" @focus="selectIfZero" />
+            </label>
+            <label v-if="cur.print" class="flex items-center justify-between gap-3">
+              <span class="text-sm text-slate-600">شیفت فعال دستگاه چاپ</span>
+              <input v-model="cur.print.active_shifts" type="number" step="any" :class="FIELD" @focus="selectIfZero" />
+            </label>
+            <template v-if="cur.print">
+              <label class="flex items-center justify-between gap-3">
+                <span class="text-sm text-slate-600 whitespace-nowrap">طرح چاپ</span>
+                <input v-model="cur.print.print_design" type="text" maxlength="200" placeholder="نام یا کد طرح" :class="[TEXT, '!w-40']" />
+              </label>
+              <label class="block md:col-span-2">
+                <span class="text-sm text-slate-600">توضیحات چاپ</span>
+                <textarea v-model="cur.print.description" rows="2" placeholder="مثلاً مشتری، تغییر طرح، مشکل دستگاه…" :class="[TEXT, 'mt-1.5 resize-y']"></textarea>
+              </label>
+            </template>
+          </div>
+          <div class="mt-3 pt-3 border-t border-slate-100 flex justify-between items-center text-sm">
+            <span class="text-slate-500">مجموع متراژ چاپ (متر مربع = متراژ × ۱.۰۳۵)</span>
+            <span class="font-bold text-ink ltr-nums">
+              {{ num(curTotals.print_sqm.toFixed(2)) }} م²
+              <span class="text-xs text-slate-400 font-normal">({{ num(curTotals.print) }} متر)</span>
+            </span>
+          </div>
+        </section>
+
+        <!-- Roll counts and piece-rate are not typed: they are worked out from
+             table 1 and 3 on save (syncRolls) and shown on the dashboard. -->
       </template>
 
       <!-- ============ Day against night, read-only ============ -->

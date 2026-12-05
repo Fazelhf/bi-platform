@@ -125,6 +125,20 @@ class ProductionApprovalFlowTests(TestCase):
         fact.refresh_from_db()
         self.assertEqual(fact.status, ApprovalStatus.APPROVED)
 
+    def test_the_pending_queue_reaches_only_the_production_manager(self):
+        """Another department's manager must not count production's queue."""
+        self.submit(self.operator)
+
+        def pending(user):
+            self.client.force_authenticate(user)
+            res = self.client.get("/api/production/production/?status=submitted")
+            self.assertEqual(res.status_code, 200)
+            data = res.data
+            return len(data["results"] if isinstance(data, dict) else data)
+
+        self.assertEqual(pending(self.manager), 1)
+        self.assertEqual(pending(self.sales_mgr), 0)
+
 
 class ProductionShiftInputTests(TestCase):
     """Day and night are separate rows of one line; neither overwrites the other."""
@@ -180,7 +194,9 @@ class ProductionShiftInputTests(TestCase):
 
         got = self.client.get(f"/api/production/input/?period={self.period.id}").data["shifts"]
         self.assertEqual(got["day"]["cutting"][0]["output_units"], "126.00")
-        self.assertEqual(got["night"]["costs"][0]["amount_rial"], "700")
+        # Costs are the month's now: what an older client sent per shift adds up.
+        got_all = self.client.get(f"/api/production/input/?period={self.period.id}").data
+        self.assertEqual(got_all["month_costs"][0]["amount_rial"], "1700")
         self.assertEqual(got["night"]["print_colors"][0]["length_m"], "20.00")
         self.assertEqual(got["night"]["headcount"], 20)
 
@@ -235,6 +251,41 @@ class ProductionShiftInputTests(TestCase):
             FactProduction.objects.get(period=self.period, machine=self.line, shift="day").description,
             "خرابی تیغه",
         )
+
+    def test_costs_are_the_months_entered_once(self):
+        from apps.production.models import DimCostCategory
+
+        cat = DimCostCategory.objects.create(code="cost-production", name_fa="هزینه تولید")
+        week = DimPeriod.objects.create(
+            jalali_year=1405, jalali_month=4, kind="week", parent=self.period, seq=1,
+        )
+        # What the older per-shift form left behind: on the month and on a week.
+        FactProductionCost.objects.create(period=self.period, category=cat, shift="day", amount_rial=100)
+        FactProductionCost.objects.create(period=self.period, category=cat, shift="night", amount_rial=50)
+        FactProductionCost.objects.create(period=week, category=cat, shift="day", amount_rial=25)
+
+        got = self.client.get(f"/api/production/input/?period={self.period.id}").data
+        self.assertEqual(got["month"]["id"], self.period.id)
+        self.assertEqual(got["month_costs"][0]["amount_rial"], "175")
+        self.assertNotIn("costs", got["shifts"]["day"])
+
+        res = self.client.post("/api/production/input/", {
+            "period": self.period.id, "submit": False, "shifts": {},
+            "month_costs": [{"category": cat.id, "amount_rial": "400"}],
+        }, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        # One row on the month; the older ones are folded in, not added on top.
+        rows = list(FactProductionCost.objects.values_list("period_id", "shift", "amount_rial"))
+        self.assertEqual(rows, [(self.period.id, "day", Decimal("400"))])
+
+    def test_cost_per_roll_is_empty_without_costs(self):
+        FactProduction.objects.create(
+            period=self.period, machine=self.line, output_units=100, active_shifts=1,
+            status=ApprovalStatus.APPROVED,
+        )
+        compute_period_kpis(self.period)
+        kpi = FactKPI.objects.get(period=self.period, kpi__code="cost_per_roll", scope=KPIScope.COMPANY)
+        self.assertIsNone(kpi.actual)
 
     def test_two_shifts_count_as_one_line(self):
         from apps.production.services.kpi import _collect

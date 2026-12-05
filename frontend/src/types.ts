@@ -400,10 +400,13 @@ export interface ProductionDashboard {
     machine: string; kind: "cutting" | "print"; shift: "day" | "night"; shift_label: string;
     period_label: string; description: string; print_design: string;
   }[];
-  revenue: { product: string; quantity: number; amount: number }[];
+  revenue: {
+    product: string; unit: string; piece_rate_rial: number;
+    quantity: number; amount: number; day: number; night: number;
+  }[];
   print_colors: { color_count: number; length_m: number; area_sqm: number }[];
   days_in_month: number;
-  financials: { revenue: number; cost: number; net: number };
+  financials: { revenue: number; cost: number; net: number; cost_recorded?: boolean };
 }
 
 // ---------------- Cross-domain executive overview ----------------

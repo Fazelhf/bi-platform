@@ -445,9 +445,32 @@ class NotificationViewSet(
 # Excel export — the CEO's one-click board report
 # --------------------------------------------------------------------------
 class DashboardExportView(APIView):
-    """Download one dashboard section as .xlsx. Executive/admin only."""
+    """
+    Download one dashboard section as .xlsx, to whoever may read that
+    dashboard, under the dashboard's own rule:
 
-    permission_classes = [IsExecutiveOrAdmin]
+    * تولید — whoever reads the production dashboard;
+    * a sales channel — its department (manager and کارشناسان), the finance
+      manager and the CEO. A کارشناس's file holds their own figures only
+      (apps.sales.export), the same cut their dashboard shows them.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _allowed(self, user, section: str) -> bool:
+        if IsExecutiveOrAdmin().has_permission(self.request, self):
+            return True
+        if section == "production":
+            from apps.dashboards.permissions import can_read_section
+
+            return can_read_section(user, "production", self.request)
+        from apps.sales.models import SalesChannel
+
+        if section in SalesChannel.values:
+            from apps.sales.views import channel_readable
+
+            return channel_readable(user, section)
+        return False
 
     @extend_schema(
         parameters=[
@@ -466,8 +489,11 @@ class DashboardExportView(APIView):
 
         period = DimPeriod.objects.get(pk=request.query_params.get("period"))
         section = request.query_params.get("section", "team")
+        if not self._allowed(request.user, section):
+            return Response({"detail": "دسترسی به خروجی این بخش ندارید."},
+                            status=http_status.HTTP_403_FORBIDDEN)
         try:
-            stream, filename = build_workbook(period, section)
+            stream, filename = build_workbook(period, section, request.user)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=http_status.HTTP_400_BAD_REQUEST)
 

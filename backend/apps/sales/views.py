@@ -2114,9 +2114,32 @@ class SalesPeriodReportView(APIView):
         own = own_employee(user)
 
         try:
-            return Response(build(start, end, channel, employee=own))
+            report = build(start, end, channel, employee=own)
         except PeriodRangeError as exc:
             raise ValidationError({"detail": str(exc)})
+        if request.query_params.get("export") != "xlsx":
+            return Response(report)
+
+        # The same report as a workbook — built from this very dict, so the
+        # file and the screen cannot disagree.
+        from io import BytesIO
+        from urllib.parse import quote
+
+        from django.http import HttpResponse
+
+        from apps.sales.export import period_report_workbook
+
+        wb, label = period_report_workbook(report)
+        stream = BytesIO()
+        wb.save(stream)
+        response = HttpResponse(
+            stream.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = (
+            f"attachment; filename=\"period-report.xlsx\"; filename*=UTF-8''{quote(label + '.xlsx')}"
+        )
+        return response
 
 
 class SalesPeriodPresetView(APIView):

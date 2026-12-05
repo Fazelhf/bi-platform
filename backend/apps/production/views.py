@@ -38,7 +38,7 @@ from apps.production.serializers import (
 )
 from apps.core.audit import diff as audit_diff, log as audit_log, snapshot
 from apps.core.models import AuditLog
-from apps.core.approval import submission_status
+from apps.core.approval import approves, submission_status
 from apps.core.notify import notify_decision, notify_submitted
 from apps.core.permissions import ApprovalPermission, DepartmentEntryPermission
 from apps.production.services.kpi import compute_period_kpis
@@ -80,6 +80,19 @@ class ProductionViewSet(viewsets.ModelViewSet):
     permission_classes = [DepartmentEntryPermission]
     entry_department = "production"
     filterset_fields = ["period", "machine", "status", "shift"]
+
+    def get_queryset(self):
+        # The submitted list is the production manager's کارتابل queue. Read
+        # access is open to everyone signed in, so without this every other
+        # department's manager saw production's pending count on their own
+        # کارتابل badge — work they cannot act on.
+        qs = super().get_queryset()
+        if (
+            self.request.query_params.get("status") == ApprovalStatus.SUBMITTED
+            and not approves(self.request.user, "production")
+        ):
+            return qs.none()
+        return qs
 
     def perform_update(self, serializer):
         before = snapshot(serializer.instance)
@@ -351,8 +364,12 @@ class ProductionDashboardView(APIView):
             .order_by("machine__sort_order", "shift")
         )
 
+        from apps.production.services.costs import costs_for
+
+        # Costs are the month's (entered once, on the month): not per shift.
+        cost_rows = costs_for(period)
         costs = list(
-            FactProductionCost.objects.filter(period_id__in=units)
+            cost_rows
             .values("category__name_fa")
             .annotate(amount=Sum("amount_rial"))
             .order_by("-amount")
@@ -362,9 +379,8 @@ class ProductionDashboardView(APIView):
         other_notes = [
             {"shift": c.shift, "shift_label": c.get_shift_display(),
              "description": c.description.strip(), "amount_rial": c.amount_rial}
-            for c in FactProductionCost.objects.filter(
-                period_id__in=units, category__code="cost-other",
-            ).exclude(description="").order_by("shift")
+            for c in cost_rows.filter(category__code="cost-other")
+            .exclude(description="").order_by("shift")
             if c.description.strip()
         ]
 
@@ -390,10 +406,14 @@ class ProductionDashboardView(APIView):
             period_id__in=units
         ).select_related("product").order_by("product__sort_order"):
             row = revenue_by_product.setdefault(
-                r.product.name_fa, {"product": r.product.name_fa, "quantity": 0, "amount": 0}
+                r.product.name_fa,
+                {"product": r.product.name_fa, "unit": r.product.unit,
+                 "piece_rate_rial": r.product.piece_rate_rial,
+                 "quantity": 0, "amount": 0, "day": 0, "night": 0},
             )
             row["quantity"] += r.quantity
             row["amount"] += r.amount_rial
+            row[r.shift] += r.quantity
             revenue_by_shift[r.shift] += r.amount_rial
         revenue = list(revenue_by_product.values())
 
@@ -420,7 +440,7 @@ class ProductionDashboardView(APIView):
                          + F("downtime_nowork_hours")),
         )
         printed = per_shift(FactPrintColor.objects.filter(period_id__in=units), length=Sum("length_m"))
-        spent = per_shift(FactProductionCost.objects.filter(period_id__in=units), amount=Sum("amount_rial"))
+        spent = per_shift(cost_rows, amount=Sum("amount_rial"))
 
         bench, _ = ProductionBenchmark.objects.get_or_create(period=month_of(period))
         shift_summary = []
@@ -475,6 +495,8 @@ class ProductionDashboardView(APIView):
                     "revenue": total_revenue,      # درآمد
                     "cost": total_cost,            # هزینه
                     "net": total_revenue - total_cost,  # کارکرد / سود
+                    # No cost entered yet: the net is not a profit, just the piece-rate.
+                    "cost_recorded": bool(total_cost),
                 },
             }
         )
@@ -536,12 +558,15 @@ class ProductionInputView(APIView):
         period = DimPeriod.objects.get(pk=request.query_params.get("period"))
         bench = self._bench(period)
 
+        from apps.core.periods import month_of
+        from apps.production.services.costs import month_costs
+
         machines = list(DimMachine.objects.all())
         categories = list(DimCostCategory.objects.all())
+        month = month_of(period)
         products = list(DimProduct.objects.all())
         facts = {(f.machine_id, f.shift): f for f in FactProduction.objects.filter(period=period)}
         colors = {(c.color_count, c.shift): c for c in FactPrintColor.objects.filter(period=period)}
-        costs = {(c.category_id, c.shift): c for c in FactProductionCost.objects.filter(period=period)}
         rolls = {(r.product_id, r.shift): r for r in FactProductionRevenue.objects.filter(period=period)}
 
         def machine_row(m, shift):
@@ -574,12 +599,6 @@ class ProductionInputView(APIView):
                      "length_m": str(colors[(n, shift)].length_m) if (n, shift) in colors else "0"}
                     for n in (1, 2, 3, 4)
                 ],
-                "costs": [
-                    {"category": c.id, "category_code": c.code, "category_name": c.name_fa,
-                     "amount_rial": str(costs[(c.id, shift)].amount_rial) if (c.id, shift) in costs else "0",
-                     "description": costs[(c.id, shift)].description if (c.id, shift) in costs else ""}
-                    for c in categories
-                ],
                 "rolls": [
                     {"product": p.id, "product_code": p.code, "product_name": p.name_fa,
                      "source": ROLL_SOURCE.get(p.code),
@@ -597,6 +616,9 @@ class ProductionInputView(APIView):
             "is_unit": is_unit(period, "production"),
             "benchmark": BenchmarkSerializer(bench).data,
             "shifts": {Shift.DAY: block(Shift.DAY), Shift.NIGHT: block(Shift.NIGHT)},
+            # Costs are the month's, entered once — not per day or shift.
+            "month": {"id": month.id, "label": month.label},
+            "month_costs": month_costs(month, categories),
         })
 
     def post(self, request):
@@ -660,7 +682,8 @@ class ProductionInputView(APIView):
                     defaults={"length_m": c.get("length_m") or 0},
                 )
 
-            # 4) Costs
+            # 4) Costs per shift — only older clients still send them; the
+            # form now sends the month's once (month_costs, below).
             for c in block.get("costs", []):
                 FactProductionCost.objects.update_or_create(
                     period=period, category_id=c["category"], shift=shift,
@@ -697,9 +720,19 @@ class ProductionInputView(APIView):
                           "output_weight": data.get("output_weight") or 0},
             )
 
+        from apps.core.periods import month_of
+        from apps.production.services.costs import save_month_costs
+
+        month = month_of(period)
+        if "month_costs" in data:
+            save_month_costs(month, data["month_costs"] or [])
+
         if approved:
-            compute_period_kpis(period)
-        elif submit:
+            compute_period_kpis(period)  # walks up to the month
+        elif "month_costs" in data:
+            # The month's costs feed its cost-per-roll whatever the lines' state.
+            compute_period_kpis(month)
+        if submit and not approved:
             # Tell the production manager that figures are pending.
             first = FactProduction.objects.filter(period=period).first()
             if first:

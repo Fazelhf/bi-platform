@@ -64,10 +64,12 @@ class PeriodReportTests(APITestCase):
         FactSalesByCustomerGroup.objects.create(
             period=self.months[4], customer_group=self.clinics,
             channel=SalesChannel.B2B, sales_rial=450, profit_rial=90, invoice_count=3,
+            status=ApprovalStatus.APPROVED,
         )
         FactSalesByCustomerGroup.objects.create(
             period=self.months[5], customer_group=self.chains,
             channel=SalesChannel.B2B, sales_rial=150, profit_rial=30, invoice_count=1,
+            status=ApprovalStatus.APPROVED,
         )
 
         User = get_user_model()
@@ -414,3 +416,96 @@ class CustomerGroupManagementTests(APITestCase):
         response = self.client.delete(f"/api/sales/customer-groups/{self.group.id}/")
         self.assertEqual(response.status_code, 204)
         self.assertFalse(DimCustomerGroup.objects.filter(pk=self.group.id).exists())
+
+
+class FullerPeriodReportTests(APITestCase):
+    """Approved only, balances not summed, a rep's own cut, and the Excel."""
+
+    def setUp(self):
+        self.months = {m: DimPeriod.objects.create(jalali_year=1405, jalali_month=m)
+                       for m in (1, 2)}
+        User = get_user_model()
+        self.rep_user = User.objects.create_user(
+            "fpr_rep", password="x", role="operator", department="sales_b2b")
+        self.me = DimEmployee.objects.create(code="fpr-1", full_name_fa="کارشناس یک",
+                                             user=self.rep_user)
+        self.other = DimEmployee.objects.create(code="fpr-2", full_name_fa="کارشناس دو")
+        for m, receivable in ((1, 900), (2, 400)):
+            FactSalesMonthly.objects.create(
+                period=self.months[m], employee=self.me, channel=SalesChannel.B2B,
+                revenue_rial=100, receivables_rial=receivable, new_customers=2,
+                status=ApprovalStatus.APPROVED,
+            )
+        # A colleague's approved sale, and a draft that must not be counted.
+        FactSalesMonthly.objects.create(
+            period=self.months[1], employee=self.other, channel=SalesChannel.B2B,
+            revenue_rial=300, status=ApprovalStatus.APPROVED,
+        )
+        FactSalesMonthly.objects.create(
+            period=self.months[2], employee=self.other, channel=SalesChannel.B2B,
+            revenue_rial=5000, status=ApprovalStatus.DRAFT,
+        )
+        self.manager = User.objects.create_user(
+            "fpr_mgr", password="x", role="manager", department="sales_b2b")
+
+    def get(self, user, **extra):
+        self.client.force_authenticate(user)
+        return self.client.get("/api/sales/period-report/", {
+            "from": self.months[1].id, "to": self.months[2].id, "channel": "b2b", **extra,
+        })
+
+    def test_drafts_are_pending_not_counted(self):
+        data = self.get(self.manager).data
+        self.assertEqual(data["totals"]["sales_rial"], "500")
+        self.assertEqual(data["pending"]["rows"], 1)
+        self.assertEqual(data["pending"]["sales_rial"], "5000")
+        self.assertTrue(any("تأیید نشده" in i["text"] for i in data["insights"]))
+
+    def test_a_balance_is_the_latest_value_not_a_sum(self):
+        mine = next(r for r in self.get(self.manager).data["rows"] if r["employee_id"] == self.me.id)
+        self.assertEqual(mine["receivables_rial"], "400")
+        self.assertEqual(mine["new_customers"], 4)   # a flow still adds up
+        self.assertEqual(mine["months"], ["100", "100"])
+
+    def test_a_rep_sees_only_themselves(self):
+        data = self.get(self.rep_user).data
+        self.assertEqual(data["scope"], "own")
+        self.assertEqual([r["employee_id"] for r in data["rows"]], [self.me.id])
+        self.assertEqual(data["totals"]["sales_rial"], "200")
+        self.assertEqual(data["teams"], [])
+        self.assertEqual(data["provinces"], [])
+
+    def test_the_excel_is_the_same_report(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        res = self.get(self.manager, export="xlsx")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("filename*=UTF-8''", res["Content-Disposition"])
+        wb = load_workbook(BytesIO(res.content))
+        self.assertIn("خلاصه", wb.sheetnames)
+        self.assertIn("ماه‌به‌ماه", wb.sheetnames)
+        self.assertTrue(wb["خلاصه"]._charts or wb["روند ماهانه"]._charts)
+        rep = load_workbook(BytesIO(self.get(self.rep_user, export="xlsx").content))
+        names = {c.value for c in rep["شرکت‌ها"]["A"]}
+        self.assertIn("کارشناس یک", names)
+        self.assertNotIn("کارشناس دو", names)
+
+
+class DepartedPeopleTests(APITestCase):
+    def test_someone_absent_from_the_span_is_not_a_decline(self):
+        months = {m: DimPeriod.objects.create(jalali_year=1405, jalali_month=m) for m in (1, 2)}
+        stayed = DimEmployee.objects.create(code="dp-1", full_name_fa="ماند")
+        left = DimEmployee.objects.create(code="dp-2", full_name_fa="رفت")
+        for emp, m, revenue in ((stayed, 1, 100), (left, 1, 100), (stayed, 2, 150)):
+            FactSalesMonthly.objects.create(period=months[m], employee=emp, channel=SalesChannel.B2B,
+                                            revenue_rial=revenue, status=ApprovalStatus.APPROVED)
+        self.client.force_authenticate(get_user_model().objects.create_user(
+            "dp_mgr", password="x", role="manager", department="sales_b2b"))
+        data = self.client.get("/api/sales/period-report/", {
+            "from": months[2].id, "to": months[2].id, "channel": "b2b"}).data
+        self.assertEqual([r["name"] for r in data["rows"]], ["ماند"])
+        self.assertFalse(any("رفت" in i["text"] for i in data["insights"]))
+        # The department still compares against everything it sold before.
+        self.assertEqual(data["totals"]["prev_sales_rial"], "200")
