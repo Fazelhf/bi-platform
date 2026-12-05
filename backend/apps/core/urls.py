@@ -10,6 +10,7 @@ router.register("notifications", views.NotificationViewSet, basename="notificati
 
 urlpatterns = [
     path("site-settings/", views.SiteSettingView.as_view(), name="site-settings"),
+    path("site-settings/music/<str:theme>/", views.SeasonalMusicView.as_view(), name="seasonal-music"),
     path("overview/", views.ExecutiveOverviewView.as_view(), name="executive-overview"),
     path("trend/", views.ExecutiveTrendView.as_view(), name="executive-trend"),
     path("export/", views.DashboardExportView.as_view(), name="dashboard-export"),

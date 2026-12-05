@@ -3,6 +3,7 @@ import { store } from "@/lib/storage";
 import api from "@/api/client";
 import { IOS_PALETTE, paletteByKey, type Palette } from "@/components/charts/palettes";
 import { bumpChartTheme } from "@/components/charts/theme";
+import type { MusicInfo } from "@/components/holiday/music";
 import { DEFAULT_SKIN, RETIRED_SKINS, isSkinKey, type SkinKey } from "@/lib/skins";
 
 /**
@@ -60,17 +61,19 @@ function applySkin(key: SkinKey) {
   syncThemeColor();
 }
 
-/** Christmas / New Year dress: velvet, snow, the sleigh. Off by default.
- *  The CEO can turn it on for everyone (site setting `xmas_theme`, cached
- *  here so the first paint already knows); a person's own ❄ button wins
- *  over that on their device. */
-function initialXmas(): boolean {
-  const mine = store.get("xmas");
-  if (mine === "0" || mine === "1") return mine === "1";
-  return store.get("xmasSite") === "1";
+/** Seasonal effect, chosen by the CEO for everyone (site setting
+ *  `seasonal_theme`, cached here so the first paint already knows): off,
+ *  the full Christmas dress, or just snow or rain. While one is on, each
+ *  person can switch it off for themself; while it is off there is nothing
+ *  to switch, and nobody sees the button. */
+export type Seasonal = "off" | "xmas" | "snow" | "rain" | "yalda";
+const SEASONALS: Seasonal[] = ["off", "xmas", "snow", "rain", "yalda"];
+function asSeasonal(v: unknown): Seasonal {
+  return SEASONALS.includes(v as Seasonal) ? (v as Seasonal) : "off";
 }
-function applyXmas(on: boolean) {
-  document.documentElement.classList.toggle("xmas", on);
+function applyEffect(effect: Seasonal) {
+  document.documentElement.classList.toggle("xmas", effect === "xmas");
+  document.documentElement.classList.toggle("yalda", effect === "yalda");
   syncThemeColor();
 }
 
@@ -79,14 +82,22 @@ export const useUiStore = defineStore("ui", {
     chartTheme: (store.get("chartTheme") || "modern") as string,
     dark: initialDark(),
     skin: initialSkin(),
-    xmas: initialXmas(),
-    xmasSite: store.get("xmasSite") === "1",
+    /** What the CEO picked for everyone. */
+    seasonal: asSeasonal(store.get("seasonalSite")),
+    /** This person switched the effect off on this device. */
+    seasonalOff: store.get("seasonalOff") === "1",
+    /** Which seasonal themes have uploaded music (names only, no bytes). */
+    seasonalMusic: {} as Record<string, MusicInfo | null>,
     companyName: "شرکت کاغذ حساس نمابر مهر",
     /** «1.<last merged PR>» — what is live on the server, not in this bundle. */
     version: "",
     loaded: false,
   }),
   getters: {
+    /** The effect this person actually sees. */
+    effect(): Seasonal {
+      return this.seasonalOff ? "off" : this.seasonal;
+    },
     palette(): Palette {
       return this.skin === "ios" ? IOS_PALETTE : paletteByKey(this.chartTheme);
     },
@@ -98,25 +109,35 @@ export const useUiStore = defineStore("ui", {
     initAppearance() {
       applyDark(this.dark);
       applySkin(this.skin);
-      applyXmas(this.xmas);
+      applyEffect(this.effect);
     },
-    /** The ❄ button: this device only. */
-    setXmas(on: boolean) {
-      store.set("xmas", on ? "1" : "0");
-      this.applyXmasState(on);
+    /** The button at the bottom of the page: this device only. */
+    setSeasonalOff(off: boolean) {
+      this.seasonalOff = off;
+      store.set("seasonalOff", off ? "1" : "0");
+      this.syncEffect();
     },
-    applyXmasState(on: boolean) {
-      if (on === this.xmas) return;
-      this.xmas = on;
-      applyXmas(on);
+    syncEffect() {
+      applyEffect(this.effect);
       bumpChartTheme();
     },
-    /** CEO switch in تنظیمات سایت: on or off for everyone without a choice of their own. */
-    async setXmasSite(on: boolean) {
-      this.xmasSite = on;
-      store.set("xmasSite", on ? "1" : "0");
-      await api.patch("/executive/site-settings/", { xmas_theme: on });
-      if (store.get("xmas") === null) this.applyXmasState(on);
+    /** CEO: upload (or replace) the music of one theme. */
+    async uploadSeasonalMusic(theme: Seasonal, file: File) {
+      const form = new FormData();
+      form.append("file", file);
+      const { data } = await api.put(`/executive/site-settings/music/${theme}/`, form);
+      this.seasonalMusic = data.seasonal_music;
+    },
+    async deleteSeasonalMusic(theme: Seasonal) {
+      const { data } = await api.delete(`/executive/site-settings/music/${theme}/`);
+      this.seasonalMusic = data.seasonal_music;
+    },
+    /** CEO choice in تنظیمات سایت. */
+    async setSeasonal(key: Seasonal) {
+      await api.patch("/executive/site-settings/", { seasonal_theme: key });
+      this.seasonal = key;
+      store.set("seasonalSite", key);
+      this.syncEffect();
     },
     toggleDark() {
       this.dark = !this.dark;
@@ -143,9 +164,13 @@ export const useUiStore = defineStore("ui", {
         this.companyName = data.company_name;
         this.version = data.version ?? "";
         store.set("chartTheme", data.chart_theme);
-        this.xmasSite = !!data.xmas_theme;
-        store.set("xmasSite", this.xmasSite ? "1" : "0");
-        if (store.get("xmas") === null) this.applyXmasState(this.xmasSite);
+        this.seasonalMusic = data.seasonal_music ?? {};
+        const seasonal = asSeasonal(data.seasonal_theme);
+        store.set("seasonalSite", seasonal);
+        if (seasonal !== this.seasonal) {
+          this.seasonal = seasonal;
+          this.syncEffect();
+        }
       } catch {
         /* not signed in yet — keep the cached value */
       } finally {

@@ -1,22 +1,34 @@
 <script setup lang="ts">
 /**
- * Christmas / New Year overlay: falling snow, twinkling stars, Santa's
- * sleigh crossing the sky now and then, and a one-time greeting. Everything
- * here is pointer-events:none except the greeting and the ❄ switch, and it
- * sits under dialogs and toasts (z 30). The velvet itself is CSS (xmas.css),
- * keyed off the `xmas` class the ui store puts on <html>.
+ * The seasonal overlay the CEO picks in تنظیمات سایت (ui.seasonal):
+ *   xmas — the whole Christmas / New Year dress: snow, stars, garland,
+ *          bells, Santa's sleigh, a greeting and music. The velvet itself
+ *          is CSS (xmas.css), keyed off the `xmas` class on <html>;
+ *   snow — just the snowfall;
+ *   rain — just rain.
+ * Everything is pointer-events:none except the greeting and the buttons,
+ * and it sits under dialogs and toasts (z 30). While the CEO has it off
+ * nothing renders here at all — not even the personal on/off button.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useUiStore } from "@/stores/ui";
 import { store } from "@/lib/storage";
-import { playJingle, stopJingle } from "./jingle";
+import { hasMusic, playSeasonal, stopSeasonal } from "./music";
+import YaldaLayer from "./YaldaLayer.vue";
 
 const ui = useUiStore();
 const canvas = ref<HTMLCanvasElement | null>(null);
 const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 const now = new Date();
-const season = now.getMonth() === 11 || (now.getMonth() === 0 && now.getDate() <= 15);
+const isXmas = computed(() => ui.effect === "xmas");
+const toggleIcon = computed(() => ({ rain: "🌧", yalda: "🍉" } as Record<string, string>)[ui.seasonal] ?? "❄");
+// Yalda brings its own layer; this one's canvas only snows or rains.
+const hasCanvas = computed(() => ["xmas", "snow", "rain"].includes(ui.effect));
+const toggleLabel = computed(() => {
+  const what = { xmas: "تم کریسمس", snow: "بارش برف", rain: "بارش باران", yalda: "تم یلدا", off: "" }[ui.seasonal];
+  return ui.seasonalOff ? `روشن کردن ${what}` : `خاموش کردن ${what}`;
+});
 // The year being welcomed: in December it's next year.
 const newYear = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
 const faYear = computed(() => newYear.toLocaleString("fa-IR", { useGrouping: false }));
@@ -28,12 +40,23 @@ function closeGreet() {
   store.set(GREET_KEY, "1");
 }
 
-// Music: only ever started by a click (browsers block sound before one).
+// Music: the theme's upload, or Jingle Bells for Christmas. Only ever
+// started by a click (browsers block sound before one).
 const music = ref(false);
-function toggleMusic() {
-  music.value = !music.value;
-  if (music.value) playJingle();
-  else stopJingle();
+const musicInfo = computed(() => ui.seasonalMusic[ui.effect]);
+const canPlay = computed(() => ui.effect !== "off" && hasMusic(ui.effect, musicInfo.value));
+async function toggleMusic() {
+  if (music.value) {
+    music.value = false;
+    stopSeasonal();
+    return;
+  }
+  music.value = true;
+  try {
+    await playSeasonal(ui.effect, musicInfo.value);
+  } catch {
+    music.value = false;
+  }
 }
 
 // Fixed stars, scattered over the top of the screen.
@@ -64,9 +87,11 @@ const ropePath = Array.from({ length: SWAGS }, (_, i) => {
   return `${i ? "" : "M0 6 "}Q${x0 + 50} 42 ${x0 + 100} 6`;
 }).join(" ");
 
-// ---- Snow ----------------------------------------------------------------
-type Flake = { x: number; y: number; r: number; vy: number; vx: number; phase: number; o: number };
-let flakes: Flake[] = [];
+// ---- Snow / rain -----------------------------------------------------------
+// One canvas, one loop. Rain is drawn as a single batched path per frame.
+type Drop = { x: number; y: number; r: number; vy: number; vx: number; phase: number; o: number };
+let drops: Drop[] = [];
+let kind: "snow" | "rain" = "snow";
 let raf = 0;
 let w = 0;
 let h = 0;
@@ -82,11 +107,24 @@ function resize() {
   c.style.width = `${w}px`;
   c.style.height = `${h}px`;
   c.getContext("2d")?.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const count = Math.round(Math.min(180, (w * h) / 9000) * (reduced ? 0.3 : 1));
-  flakes = Array.from({ length: count }, () => makeFlake(true));
+  const per = kind === "rain" ? 7000 : 9000;
+  const count = Math.round(Math.min(kind === "rain" ? 220 : 180, (w * h) / per) * (reduced ? 0.3 : 1));
+  drops = Array.from({ length: count }, () => makeDrop(true));
 }
 
-function makeFlake(anywhere = false): Flake {
+function makeDrop(anywhere = false): Drop {
+  if (kind === "rain") {
+    const r = Math.random() * 12 + 10; // streak length
+    return {
+      x: Math.random() * (w + 200) - 100,
+      y: anywhere ? Math.random() * h : -r - Math.random() * 100,
+      r,
+      vy: r * 0.6 + 6,
+      vx: -1.6,
+      phase: 0,
+      o: Math.random() * 0.3 + 0.25,
+    };
+  }
   const r = Math.random() * 2.6 + 0.8;
   return {
     x: Math.random() * w,
@@ -103,23 +141,49 @@ function tick(t: number) {
   const ctx = canvas.value?.getContext("2d");
   if (!ctx) return;
   ctx.clearRect(0, 0, w, h);
-  const wind = Math.sin(t / 6000) * 0.4;
-  for (const f of flakes) {
-    f.y += f.vy;
-    f.x += f.vx + wind + Math.sin(t / 900 + f.phase) * 0.3;
-    if (f.y > h + 10 || f.x < -20 || f.x > w + 20) Object.assign(f, makeFlake());
-    ctx.beginPath();
-    ctx.fillStyle = `rgba(255,255,255,${f.o})`;
-    ctx.shadowColor = "rgba(255,255,255,0.8)";
-    ctx.shadowBlur = f.r * 2;
-    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-    ctx.fill();
+  if (kind === "rain") {
+    ctx.lineCap = "round";
+    // Two passes by opacity keep it to two strokes a frame.
+    for (const [lo, hi, a] of [[0, 0.4, 0.35], [0.4, 1, 0.6]] as const) {
+      ctx.beginPath();
+      for (const d of drops) {
+        if (d.o < lo || d.o >= hi) continue;
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x + d.vx * (d.r / d.vy), d.y + d.r);
+      }
+      ctx.strokeStyle = document.documentElement.classList.contains("dark") ? `rgba(174,194,224,${a})` : `rgba(80,110,150,${a})`;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+    for (const d of drops) {
+      d.y += d.vy;
+      d.x += d.vx;
+      if (d.y > h + 20) Object.assign(d, makeDrop());
+    }
+  } else {
+    const wind = Math.sin(t / 6000) * 0.4;
+    // White flakes vanish on a light page: there they fall in pale blue-grey.
+    const onLight = ui.effect === "snow" && !document.documentElement.classList.contains("dark");
+    const rgb = onLight ? "160,180,210" : "255,255,255";
+    ctx.shadowColor = onLight ? "rgba(120,140,170,0.6)" : "rgba(255,255,255,0.8)";
+    for (const f of drops) {
+      f.y += f.vy;
+      f.x += f.vx + wind + Math.sin(t / 900 + f.phase) * 0.3;
+      if (f.y > h + 10 || f.x < -20 || f.x > w + 20) Object.assign(f, makeDrop());
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(${rgb},${f.o})`;
+      ctx.shadowBlur = f.r * 2;
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   raf = requestAnimationFrame(tick);
 }
 
 function start() {
   stop();
+  kind = ui.effect === "rain" ? "rain" : "snow";
+  // Wait a frame so the canvas (rendered by the same change) exists.
   requestAnimationFrame(() => {
     resize();
     raf = requestAnimationFrame(tick);
@@ -132,26 +196,28 @@ function stop() {
 
 onMounted(() => {
   window.addEventListener("resize", resize);
-  if (ui.xmas) start();
+  if (hasCanvas.value) start();
 });
 onBeforeUnmount(() => {
   stop();
-  stopJingle();
+  stopSeasonal();
   window.removeEventListener("resize", resize);
 });
 watch(
-  () => ui.xmas,
-  (on) => {
-    if (on) return start();
-    stop();
+  () => ui.effect,
+  (effect) => {
+    // A different theme means different music: stop, and let them press again.
     if (music.value) toggleMusic();
+    if (["xmas", "snow", "rain"].includes(effect)) start();
+    else stop();
   },
 );
 </script>
 
 <template>
-  <template v-if="ui.xmas">
-    <div class="xmas-layer" aria-hidden="true">
+  <YaldaLayer v-if="ui.effect === 'yalda'" />
+  <div v-if="hasCanvas" class="xmas-layer" :class="`fx-${ui.effect}`" aria-hidden="true">
+    <template v-if="isXmas">
       <!-- Pine garland with blinking lights across the top. -->
       <div class="xmas-garland">
         <svg viewBox="0 0 600 40" preserveAspectRatio="none" width="100%" height="40">
@@ -233,13 +299,14 @@ watch(
           <circle cx="356" cy="76" r="1.2" class="xmas-spark" style="animation-delay: 0.6s" />
         </g>
       </svg>
+    </template>
 
-      <canvas ref="canvas" class="xmas-snow" />
-    </div>
+    <canvas ref="canvas" class="xmas-snow" />
+  </div>
 
-    <!-- The greeting, once per season. -->
-    <transition name="xmas-pop">
-      <div v-if="greet" class="xmas-greet" dir="rtl" role="status">
+  <!-- The greeting, once per season. -->
+  <transition name="xmas-pop">
+    <div v-if="isXmas && greet" class="xmas-greet" dir="rtl" role="status">
         <button class="xmas-greet-x" aria-label="بستن" @click="closeGreet">×</button>
         <div class="text-3xl leading-none mb-1">🎄🎅✨</div>
         <div class="font-bold text-lg">سال نو مبارک!</div>
@@ -248,28 +315,28 @@ watch(
         </div>
         <div class="text-xs opacity-70 mt-1" dir="ltr">Merry Christmas &amp; Happy New Year {{ newYear }}</div>
       </div>
-    </transition>
-  </template>
+  </transition>
 
   <button
-    v-if="ui.xmas"
+    v-if="canPlay"
     class="xmas-toggle xmas-music"
     :class="{ playing: music }"
-    :title="music ? 'قطع آهنگ' : 'پخش آهنگ کریسمس'"
-    :aria-label="music ? 'قطع آهنگ' : 'پخش آهنگ کریسمس'"
+    :title="music ? 'قطع آهنگ' : 'پخش آهنگ'"
+    :aria-label="music ? 'قطع آهنگ' : 'پخش آهنگ'"
     :aria-pressed="music"
     @click="toggleMusic"
-  >{{ music ? "🔔" : "🎵" }}</button>
+  >{{ music ? (isXmas ? "🔔" : "🔊") : "🎵" }}</button>
 
-  <!-- The switch: shown all season, and whenever the dress is on. -->
+  <!-- Personal on/off — only while the CEO has an effect switched on. -->
   <button
-    v-if="season || ui.xmas"
+    v-if="ui.seasonal !== 'off'"
     class="xmas-toggle"
-    :class="{ off: !ui.xmas }"
-    :title="ui.xmas ? 'خاموش کردن تم کریسمس' : 'روشن کردن تم کریسمس'"
-    :aria-label="ui.xmas ? 'خاموش کردن تم کریسمس' : 'روشن کردن تم کریسمس'"
-    @click="ui.setXmas(!ui.xmas)"
-  >❄</button>
+    :class="[{ off: ui.seasonalOff }, `fx-btn-${ui.seasonal}`]"
+    :title="toggleLabel"
+    :aria-label="toggleLabel"
+    :aria-pressed="!ui.seasonalOff"
+    @click="ui.setSeasonalOff(!ui.seasonalOff)"
+  >{{ toggleIcon }}</button>
 </template>
 
 <style scoped>
@@ -407,6 +474,11 @@ watch(
   transition: transform 0.2s, opacity 0.2s;
 }
 .xmas-toggle:hover { transform: rotate(60deg) scale(1.08); }
+.fx-btn-snow { background: #2563eb; border-color: #bfdbfe; }
+.fx-btn-yalda { background: #8e0e26; border-color: rgb(230 191 106 / 0.9); }
+.fx-btn-rain { background: #334155; border-color: #94a3b8; }
+/* Rain: a faint grey veil, so the page reads as an overcast day. */
+.fx-rain { background: linear-gradient(rgb(30 41 59 / 0.12), rgb(30 41 59 / 0.04)); }
 .xmas-toggle.off { background: #64748b; border-color: transparent; opacity: 0.55; }
 .xmas-music { left: 3.4rem; font-size: 1rem; background: #166534; }
 .xmas-music.playing { animation: xmas-ring 0.6s ease-in-out infinite alternate; }

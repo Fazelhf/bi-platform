@@ -339,9 +339,19 @@ class SiteSetting(TimeStampedModel):
     # Slices shorter than this merge into the neighbouring week, so a month
     # never produces a one-day "week".
     min_week_days = models.PositiveSmallIntegerField(default=3)
-    # Christmas / New Year dress for everyone. Off by default; a person's own
-    # ❄ button still overrides it on their device.
-    xmas_theme = models.BooleanField(default=False, help_text="تم کریسمس برای همه")
+    # Seasonal effect for everyone, picked by the CEO. Off by default; while
+    # it is on each person can switch it off for themself with the button
+    # at the bottom of the page. While it is off nobody sees that button.
+    SEASONAL_THEMES = [
+        ("off", "خاموش"),
+        ("xmas", "کریسمس و سال نو"),
+        ("snow", "بارش برف"),
+        ("rain", "بارش باران"), ("yalda", "شب یلدا"),
+    ]
+    seasonal_theme = models.CharField(
+        max_length=8, choices=SEASONAL_THEMES, default="off",
+        help_text="تم مناسبتی برای همه",
+    )
 
     @classmethod
     def get(cls):
@@ -350,6 +360,25 @@ class SiteSetting(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"تنظیمات سایت ({self.chart_theme})"
+
+
+class SeasonalMusic(TimeStampedModel):
+    """The music the CEO uploads for one seasonal theme (کریسمس، برف، باران).
+    Kept in the database, like avatars: the server has no media storage, and
+    a few MB per theme is nothing next to the backups. Served only through
+    the signed-in API (SeasonalMusicView)."""
+
+    THEMES = [k for k in SiteSetting.SEASONAL_THEMES if k[0] != "off"]
+    MAX_BYTES = 15 * 1024 * 1024
+
+    theme = models.CharField(max_length=8, choices=THEMES, unique=True)
+    name = models.CharField(max_length=200)
+    content_type = models.CharField(max_length=60)
+    size = models.PositiveIntegerField()
+    data = models.BinaryField()
+
+    def __str__(self) -> str:
+        return f"موزیک {self.get_theme_display()}: {self.name}"
 
 
 #: The sections that record figures against periods, each at its own grain.

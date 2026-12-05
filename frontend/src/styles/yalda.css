@@ -1,0 +1,194 @@
+/* ================================================================== */
+/* شب یلدا — `yalda` class on <html> (ui store, seasonal = "yalda").   */
+/* An independent layer over whichever skin is picked: zereshki velvet */
+/* with a faint gold eslimi lattice, a termeh band along the top bar   */
+/* and down the sidebar, pomegranate red for actions and watermelon    */
+/* green for success. YaldaLayer.vue adds the pomegranates, seeds,     */
+/* candles and the Hafez fal. Cards that carry numbers stay as they    */
+/* are — nothing festive sits behind data.                             */
+/* ================================================================== */
+
+html.yalda {
+  --c-brand-500: 196 30 58;   /* pomegranate */
+  --c-brand-600: 164 20 46;
+  --c-brand-700: 128 14 36;
+  --c-accent-500: 26 122 72;  /* watermelon rind */
+  --c-accent-600: 20 98 58;
+  --c-scrollbar: 170 60 80;
+  --yl-velvet: 110 14 34;
+  --yl-velvet-deep: 50 6 18;
+  --yl-gold: 230 191 106;
+  --yl-cream: 247 234 208;
+}
+html.yalda.dark {
+  --yl-velvet: 86 10 28;
+  --yl-velvet-deep: 30 3 10;
+}
+
+/* Velvet with warm candle light pooling at the corners, and the eslimi
+   lattice drawn in gold at a whisper. Fixed, so it doesn't swim. */
+html.yalda body {
+  background-color: rgb(var(--yl-velvet-deep));
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%23e6bf6a' stroke-opacity='.16' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M80.0 56.0 L84.2 69.8 L97.0 63.0 L90.2 75.8 L104.0 80.0 L90.2 84.2 L97.0 97.0 L84.2 90.2 L80.0 104.0 L75.8 90.2 L63.0 97.0 L69.8 84.2 L56.0 80.0 L69.8 75.8 L63.0 63.0 L75.8 69.8Z'/%3E%3Ccircle cx='80' cy='80' r='5'/%3E%3Cg transform='rotate(0 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(90 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(180 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(270 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Ccircle cx='0' cy='0' r='9'/%3E%3Ccircle cx='160' cy='0' r='9'/%3E%3Ccircle cx='0' cy='160' r='9'/%3E%3Ccircle cx='160' cy='160' r='9'/%3E%3C/g%3E%3C/svg%3E"),
+    radial-gradient(40rem 30rem at 0% 100%, rgb(255 170 80 / 0.22), transparent 65%),
+    radial-gradient(40rem 30rem at 100% 100%, rgb(255 150 70 / 0.16), transparent 65%),
+    radial-gradient(60rem 40rem at 30% 0%, rgb(200 30 58 / 0.5), transparent 65%),
+    linear-gradient(165deg, rgb(var(--yl-velvet)) 0%, rgb(var(--yl-velvet-deep)) 100%);
+  background-attachment: fixed;
+  background-size: 160px 160px, auto, auto, auto, auto;
+  animation: none;
+}
+
+/* ---- Sidebar and top bar: velvet, cream text, termeh band -------------- */
+html.yalda body .app-sidebar,
+html.yalda body .app-navbar {
+  --c-surface: var(--yl-velvet);
+  --c-ink: 255 248 236;
+  --c-ink-soft: 250 236 214;
+  --c-panel: var(--yl-cream);
+  --c-slate-50: 128 20 42;
+  --c-slate-100: 140 28 50;
+  --c-slate-200: 158 44 66;
+  --c-slate-300: 220 170 150;
+  --c-slate-400: 238 206 180;
+  --c-slate-500: 247 226 204;
+  --c-slate-600: 250 236 218;
+  --c-slate-700: 252 244 232;
+  background-color: rgb(var(--yl-velvet));
+  background-image:
+    radial-gradient(120% 80% at 30% 0%, rgb(255 120 90 / 0.22), transparent 60%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%23e6bf6a' stroke-opacity='.16' stroke-width='1.4' stroke-linecap='round'%3E%3Cpath d='M80.0 56.0 L84.2 69.8 L97.0 63.0 L90.2 75.8 L104.0 80.0 L90.2 84.2 L97.0 97.0 L84.2 90.2 L80.0 104.0 L75.8 90.2 L63.0 97.0 L69.8 84.2 L56.0 80.0 L69.8 75.8 L63.0 63.0 L75.8 69.8Z'/%3E%3Ccircle cx='80' cy='80' r='5'/%3E%3Cg transform='rotate(0 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(90 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(180 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Cg transform='rotate(270 80 80)'%3E%3Cpath d='M80 52 C78 34 98 26 110 36 C122 46 114 62 102 58 C94 55 96 46 103 46'/%3E%3Cpath d='M110 36 C120 28 132 30 138 22 C130 34 124 40 112 40'/%3E%3C/g%3E%3Ccircle cx='0' cy='0' r='9'/%3E%3Ccircle cx='160' cy='0' r='9'/%3E%3Ccircle cx='0' cy='160' r='9'/%3E%3Ccircle cx='160' cy='160' r='9'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: auto, 120px 120px;
+  color: rgb(var(--yl-cream));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.yalda body .app-sidebar .bg-panel {
+  background: rgb(var(--yl-cream));
+  color: rgb(var(--yl-velvet)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--yl-gold) / 0.85), 0 6px 16px -6px rgb(0 0 0 / 0.4);
+}
+html.yalda body .app-sidebar .text-red-500 { color: rgb(var(--yl-cream)); }
+html.yalda body .app-sidebar nav button:hover:not(.bg-panel) {
+  background: rgb(26 122 72 / 0.5);
+}
+
+/* Termeh: a band of gold boteh on zereshki between two gold threads. */
+html.yalda body .app-sidebar {
+  box-shadow: 0 10px 40px -10px rgb(0 0 0 / 0.5);
+  border-inline-start: 0;
+}
+html.yalda body .app-sidebar::before,
+html.yalda body .app-navbar::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  background:
+    linear-gradient(rgb(var(--yl-gold)), rgb(var(--yl-gold))) top / 100% 1.5px no-repeat,
+    linear-gradient(rgb(var(--yl-gold)), rgb(var(--yl-gold))) bottom / 100% 1.5px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='18' viewBox='0 0 30 18'%3E%3Cpath d='M9 16 C2 16 2 7 9 5 C15 3 19 6 18 1 C23 6 21 16 9 16Z' fill='%23e6bf6a'/%3E%3Cpath d='M9 13 C5 13 5 8 9 7 C12 6 14 8 13 10' fill='none' stroke='%236e0e20' stroke-width='1.2'/%3E%3Ccircle cx='25' cy='9' r='1.6' fill='%23f4e4c1'/%3E%3C/svg%3E") center / 30px 18px repeat-x,
+    rgb(84 8 26);
+}
+html.yalda body .app-navbar {
+  position: relative;
+  overflow: visible;
+  margin-bottom: 12px;
+  box-shadow: 0 10px 30px -12px rgb(0 0 0 / 0.5);
+}
+html.yalda body .app-navbar::after {
+  inset-inline: 14px;
+  bottom: -13px;
+  height: 22px;
+  border-radius: 4px;
+  filter: drop-shadow(0 3px 3px rgb(0 0 0 / 0.3));
+}
+/* Down the sidebar's inner (left, in RTL) edge: the same band, upright. */
+html.yalda body .app-sidebar::before {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 15px;
+  border-top-left-radius: inherit;
+  border-bottom-left-radius: inherit;
+  background:
+    linear-gradient(rgb(var(--yl-gold)), rgb(var(--yl-gold))) left / 1.5px 100% no-repeat,
+    linear-gradient(rgb(var(--yl-gold)), rgb(var(--yl-gold))) right / 1.5px 100% no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='30' viewBox='0 0 18 30'%3E%3Cg transform='translate(18 0) rotate(90)'%3E%3Cpath d='M9 16 C2 16 2 7 9 5 C15 3 19 6 18 1 C23 6 21 16 9 16Z' fill='%23e6bf6a'/%3E%3Cpath d='M9 13 C5 13 5 8 9 7 C12 6 14 8 13 10' fill='none' stroke='%236e0e20' stroke-width='1.2'/%3E%3Ccircle cx='25' cy='9' r='1.6' fill='%23f4e4c1'/%3E%3C/g%3E%3C/svg%3E") center / 12px 20px repeat-y,
+    rgb(84 8 26);
+  opacity: 0.9;
+  z-index: 1;
+}
+html.yalda body .app-sidebar > * { position: relative; z-index: 2; }
+html.yalda body .app-sidebar nav,
+html.yalda body .app-sidebar > div:not(:first-child) { margin-left: 12px; }
+
+/* ---- Cards: a warm gold rim; hover glows like candle light -------------- */
+html.yalda .rounded-card:not(.app-navbar) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(var(--yl-gold) / 0.25),
+    0 10px 30px -12px rgb(0 0 0 / 0.45);
+  transition: box-shadow 0.3s ease;
+}
+html.yalda .rounded-card:not(.app-navbar):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(var(--yl-gold) / 0.65),
+    0 14px 36px -12px rgb(255 160 70 / 0.5);
+}
+/* Buttons: a soft pomegranate-gold halo on hover. */
+html.yalda main :is(.bg-brand-500, .bg-brand-600, .bg-accent-500):hover {
+  box-shadow: 0 0 0 3px rgb(var(--yl-gold) / 0.35), 0 6px 18px -6px rgb(196 30 58 / 0.6);
+}
+
+/* Footer and anything else written straight onto the velvet. */
+html.yalda footer.text-center { color: rgb(var(--yl-cream) / 0.85); }
+html.yalda footer.text-center .text-slate-500 { color: rgb(var(--yl-gold)); }
+
+/* ---- A pomegranate on the company logo -------------------------------- */
+html.yalda body .app-sidebar > div:first-child { position: relative; }
+html.yalda body .app-sidebar > div:first-child::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M15 8 l2 -6 l3 4 l3 -4 l2 6 z' fill='%23a3122c'/%3E%3Ccircle cx='20' cy='23' r='15' fill='%23c81e3a'/%3E%3Cellipse cx='14' cy='18' rx='5' ry='3' fill='%23fff' opacity='.35' transform='rotate(-30 14 18)'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.35));
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+html.yalda body .app-sidebar > div:first-child:hover::after { transform: rotate(-12deg) scale(1.12); }
+
+/* ---- Text written straight onto the velvet ----------------------------- */
+/* Same approach as Christmas: light text in <main>, the skin's own colours
+   back inside anything with a surface. */
+html.yalda {
+  --yc-ink: var(--c-ink);
+  --yc-ink-soft: var(--c-ink-soft);
+  --yc-s300: var(--c-slate-300);
+  --yc-s400: var(--c-slate-400);
+  --yc-s500: var(--c-slate-500);
+  --yc-s600: var(--c-slate-600);
+}
+html.yalda main {
+  --c-ink: 255 248 236;
+  --c-ink-soft: 250 236 214;
+  --c-slate-300: 220 170 150;
+  --c-slate-400: 238 206 180;
+  --c-slate-500: 247 226 204;
+  --c-slate-600: 250 236 218;
+  color: rgb(var(--c-ink));
+}
+html.yalda main :is(.bg-surface, .bg-white, .rounded-card, button, select, input, textarea, table, [role="dialog"]) {
+  --c-ink: var(--yc-ink);
+  --c-ink-soft: var(--yc-ink-soft);
+  --c-slate-300: var(--yc-s300);
+  --c-slate-400: var(--yc-s400);
+  --c-slate-500: var(--yc-s500);
+  --c-slate-600: var(--yc-s600);
+  color: rgb(var(--c-ink));
+}
+html.yalda body main :is(.bg-panel, .text-white) { color: #fff; }

@@ -544,6 +544,70 @@ class ChartExportView(APIView):
         return response
 
 
+def seasonal_music_info():
+    """Which themes have music, without the bytes. `updated` lets the page
+    tell a new upload from the copy it already downloaded."""
+    from apps.core.models import SeasonalMusic
+    info = {k: None for k, _ in SeasonalMusic.THEMES}
+    for m in SeasonalMusic.objects.only("theme", "name", "size", "updated_at"):
+        info[m.theme] = {"name": m.name, "size": m.size, "updated": m.updated_at.isoformat()}
+    return info
+
+
+AUDIO_TYPES = {
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg",
+    ".wav": "audio/wav", ".webm": "audio/webm",
+}
+
+
+class SeasonalMusicView(APIView):
+    """GET: the music of one seasonal theme, for any signed-in user.
+    PUT (multipart `file`) / DELETE: the CEO's upload, in تنظیمات سایت."""
+
+    def get_permissions(self):
+        from rest_framework.permissions import IsAuthenticated
+        return [IsAuthenticated()] if self.request.method == "GET" else [IsExecutiveOrAdmin()]
+
+    def _theme(self, theme):
+        from apps.core.models import SeasonalMusic
+        return theme if theme in dict(SeasonalMusic.THEMES) else None
+
+    def get(self, request, theme):
+        from apps.core.models import SeasonalMusic
+        m = SeasonalMusic.objects.filter(theme=theme).first()
+        if not m:
+            return Response({"detail": "موزیکی برای این تم آپلود نشده"}, status=404)
+        resp = HttpResponse(bytes(m.data), content_type=m.content_type)
+        resp["Cache-Control"] = "private, max-age=86400"
+        return resp
+
+    def put(self, request, theme):
+        import os
+        from apps.core.models import SeasonalMusic
+        if not self._theme(theme):
+            return Response({"detail": "تم نامعتبر است"}, status=400)
+        f = request.FILES.get("file")
+        if not f:
+            return Response({"detail": "فایلی انتخاب نشده"}, status=400)
+        ext = os.path.splitext(f.name)[1].lower()
+        if ext not in AUDIO_TYPES:
+            return Response({"detail": "فقط فایل صوتی (mp3، m4a، ogg، wav، webm)"}, status=400)
+        if f.size > SeasonalMusic.MAX_BYTES:
+            return Response({"detail": "حداکثر حجم ۱۵ مگابایت است"}, status=400)
+        m, _ = SeasonalMusic.objects.update_or_create(theme=theme, defaults={
+            "name": f.name[:200], "content_type": AUDIO_TYPES[ext],
+            "size": f.size, "data": f.read(),
+        })
+        audit_log(request.user, m, AuditLog.Action.UPDATE, {"seasonal_music": {"theme": theme, "name": m.name}})
+        return Response({"seasonal_music": seasonal_music_info()})
+
+    def delete(self, request, theme):
+        from apps.core.models import SeasonalMusic
+        SeasonalMusic.objects.filter(theme=theme).delete()
+        return Response({"seasonal_music": seasonal_music_info()})
+
+
 # --------------------------------------------------------------------------
 # Site settings — chart theme picker (read: everyone, write: CEO/admin)
 # --------------------------------------------------------------------------
@@ -565,7 +629,9 @@ class SiteSettingView(APIView):
             "sales_grain": s.sales_grain,
             "sales_grains": [{"key": k, "label": v} for k, v in SiteSetting.SALES_GRAINS],
             "min_week_days": s.min_week_days,
-            "xmas_theme": s.xmas_theme,
+            "seasonal_theme": s.seasonal_theme,
+            "seasonal_themes": [{"key": k, "label": v} for k, v in SiteSetting.SEASONAL_THEMES],
+            "seasonal_music": seasonal_music_info(),
             "version": app_version(),
         })
 
@@ -581,8 +647,11 @@ class SiteSettingView(APIView):
             s.sales_grain = request.data["sales_grain"]
         if "min_week_days" in request.data:
             s.min_week_days = int(request.data["min_week_days"])
-        if "xmas_theme" in request.data:
-            s.xmas_theme = bool(request.data["xmas_theme"])
+        if "seasonal_theme" in request.data:
+            value = request.data["seasonal_theme"]
+            if value not in dict(SiteSetting.SEASONAL_THEMES):
+                return Response({"detail": "تم مناسبتی نامعتبر است"}, status=400)
+            s.seasonal_theme = value
         s.save()
         audit_log(request.user, s, AuditLog.Action.UPDATE, {
             "chart_theme": {"before": before["chart_theme"], "after": s.chart_theme},
@@ -593,5 +662,5 @@ class SiteSettingView(APIView):
             "company_name": s.company_name,
             "sales_grain": s.sales_grain,
             "min_week_days": s.min_week_days,
-            "xmas_theme": s.xmas_theme,
+            "seasonal_theme": s.seasonal_theme,
         })
