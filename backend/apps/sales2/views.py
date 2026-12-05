@@ -19,6 +19,7 @@ from rest_framework.views import APIView
 from apps.core.audit import log as audit_log
 from apps.core.models import AuditLog
 from apps.crm.models import Customer, Product
+from apps.crm.views import SystemAdminOnly
 from apps.finance.models import BankAccount
 from apps.sales.models import DimEmployee, SalesChannel
 from apps.sales2 import services
@@ -706,6 +707,67 @@ class ReceivablesView(APIView):
                 r[k] = str(r[k])
         return Response({"rows": rows, "totals": totals,
                          "grace_hours": int(services.SAYAD_GRACE.total_seconds() // 3600)})
+
+
+def _jsonable(v):
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, dict):
+        return {k: _jsonable(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_jsonable(x) for x in v]
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    return v
+
+
+class ReceivablesSourcesView(APIView):
+    """منشأ مطالبات — the total taken apart; with ?customer=, one customer's records."""
+
+    permission_classes = [Sales2Access]
+
+    def get(self, request):
+        cid = request.query_params.get("customer")
+        if cid:
+            if not str(cid).isdigit():
+                raise ValidationError("مشتری نامعتبر است.")
+            return Response(_jsonable(services.customer_receivable_sources(int(cid))))
+        return Response(_jsonable(services.receivables_sources()))
+
+
+class ReceivablesWipeView(APIView):
+    """
+    پاک‌سازی مطالبات (پنل مدیریت). GET — what each part holds. POST
+    {parts, confirm} — delete those parts; POST {reload: true} — bring the
+    آرپا documents back from CRM. System admins only; see `apps.sales2.wipe`.
+    """
+
+    permission_classes = [SystemAdminOnly]
+
+    def get(self, request):
+        from apps.sales2 import wipe
+
+        return Response(wipe.counts())
+
+    def post(self, request):
+        from apps.sales2 import wipe
+
+        if request.data.get("reload"):
+            lines = wipe.reload()
+            AuditLog.objects.create(user=request.user, action=AuditLog.Action.IMPORT,
+                                    model_label="sales2.Receivables", object_id="reload",
+                                    object_repr="بارگذاری دوباره‌ی مطالبات از آرپا", changes={"report": lines})
+            return Response({"report": lines, **wipe.counts()})
+        if (request.data.get("confirm") or "").strip() != wipe.CONFIRM:
+            return Response({"detail": f"برای تأیید، عبارت «{wipe.CONFIRM}» را دقیق بنویسید."}, status=400)
+        parts = [p for p in (request.data.get("parts") or []) if p in wipe.PARTS]
+        if not parts:
+            return Response({"detail": "دست‌کم یک بخش را انتخاب کنید."}, status=400)
+        removed = wipe.wipe(parts)
+        AuditLog.objects.create(user=request.user, action=AuditLog.Action.DELETE,
+                                model_label="sales2.Receivables", object_id="wipe",
+                                object_repr="پاک‌سازی مطالبات", changes={"parts": parts, "removed": removed})
+        return Response({"removed": removed, **wipe.counts()})
 
 
 def _sales_lines(params):

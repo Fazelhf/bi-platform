@@ -6,6 +6,8 @@ import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import { apiError } from "@/components/crm/formError";
 import LedgerReceivables from "@/components/sales2/LedgerReceivables.vue";
+import ReceivableSources from "@/components/sales2/ReceivableSources.vue";
+import CustomerReceivableSources from "@/components/sales2/CustomerReceivableSources.vue";
 
 /**
  * Two views of مطالبات: «طبق دفتر آرپا» (the default — accounting's own
@@ -30,6 +32,13 @@ const loading = ref(false);
 const error = ref("");
 const q = ref("");
 const onlyOpen = ref(true);
+/** Rows whose «منشأ» drill-down is open. */
+const expanded = ref(new Set<number>());
+function toggle(id: number) {
+  const s = new Set(expanded.value);
+  if (s.has(id)) s.delete(id); else s.add(id);
+  expanded.value = s;
+}
 
 async function load() {
   loading.value = true;
@@ -75,6 +84,8 @@ const TILES = computed(() => [
 
 <template>
   <div class="space-y-4">
+    <ReceivableSources />
+
     <div class="flex gap-1 border-b border-slate-200">
       <button
         v-for="t in ([['ledger', 'طبق دفتر آرپا'], ['sales2', 'اسناد فروش ۲']] as const)" :key="t[0]"
@@ -87,6 +98,7 @@ const TILES = computed(() => [
     <LedgerReceivables v-if="view === 'ledger'" />
 
     <template v-else>
+
     <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
       <div v-for="t in TILES" :key="t.key" class="bg-surface rounded-card shadow-soft p-4">
         <p class="text-xs text-slate-500">{{ t.label }}</p>
@@ -128,13 +140,18 @@ const TILES = computed(() => [
           </tr>
         </thead>
         <tbody>
+          <template v-for="r in rows" :key="r.customer">
           <tr
-            v-for="r in rows" :key="r.customer"
             class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer align-top"
             @click="router.push({ name: 'sales2-customer', params: { id: r.customer } })"
           >
             <td class="px-4 py-2.5">
-              <p class="text-ink font-medium">{{ r.name }}</p>
+              <p class="text-ink font-medium">
+                {{ r.name }}
+                <button class="text-[11px] text-sky-600 hover:underline mr-2" @click.stop="toggle(r.customer)">
+                  {{ expanded.has(r.customer) ? "بستن منشأ" : "منشأ ▾" }}
+                </button>
+              </p>
               <!-- The bill as one bar: green paid, blue registered, amber waiting, red open. -->
               <div class="flex h-1.5 rounded-full overflow-hidden bg-red-200 mt-1.5 w-48">
                 <span class="bg-emerald-500" :style="{ width: share(r, 'cash_rial') }" />
@@ -156,6 +173,10 @@ const TILES = computed(() => [
               {{ fa(r.unpaid_rial) }}
             </td>
           </tr>
+          <tr v-if="expanded.has(r.customer)">
+            <td colspan="7" class="px-4 pb-3"><CustomerReceivableSources :customer="r.customer" /></td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>

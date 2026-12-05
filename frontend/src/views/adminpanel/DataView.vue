@@ -14,11 +14,12 @@ import Drawer from "@/components/admin/Drawer.vue";
 import PageHeader from "@/components/admin/PageHeader.vue";
 import Badge from "@/components/admin/Badge.vue";
 import NavIcon from "@/components/NavIcon.vue";
+import ReceivablesWipePanel from "@/components/admin/ReceivablesWipePanel.vue";
 import type { DataField, DataModelInfo, RecycleEntry } from "@/types/admin";
 
 const admin = useAdminStore();
 
-const tab = ref<"tables" | "recycle">("tables");
+const tab = ref<"tables" | "recycle" | "receivables">("tables");
 const tables = ref<DataModelInfo[]>([]);
 const recyclePending = ref(0);
 const model = ref("");
@@ -270,6 +271,11 @@ async function purgeSelected(ids: number[]) {
               :class="tab === 'recycle' ? 'bg-white/20' : 'bg-slate-200 text-slate-600'"
             >{{ faNum(recyclePending) }}</span>
           </button>
+          <button
+            class="px-3 py-1.5 text-sm rounded-lg transition"
+            :class="tab === 'receivables' ? 'bg-red-600 text-white' : 'text-red-600 hover:bg-red-50'"
+            @click="tab = 'receivables'"
+          >پاک‌سازی مطالبات</button>
         </div>
       </template>
     </PageHeader>
@@ -333,6 +339,9 @@ async function purgeSelected(ids: number[]) {
         </template>
       </DataTable>
     </template>
+
+    <!-- ============ پاک‌سازی مطالبات ============ -->
+    <ReceivablesWipePanel v-else-if="tab === 'receivables'" />
 
     <!-- ============ Recycle bin ============ -->
     <DataTable

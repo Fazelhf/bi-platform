@@ -993,6 +993,183 @@ def receivables(customer_ids=None) -> list[dict]:
     return rows
 
 
+# ---------------------------------------------------------------------------
+# منشأ مطالبات — where the مطالبات figure comes from, piece by piece
+# ---------------------------------------------------------------------------
+#: Origin of a document or receipt, read from its external_ref: what آرپا
+#: brought over carries «arpa:arpa-…» (دفتر اصلی) or «arpa:arpa2-…» (دفتر دوم).
+ORIGIN_LABEL = {"main": "آرپا — دفتر اصلی", "second": "آرپا — دفتر دوم (رول مارکت)", "local": "ثبت در فروش ۲"}
+
+
+def origin_of(external_ref: str | None) -> str:
+    ref = external_ref or ""
+    if ref.startswith("arpa:arpa2-"):
+        return "second"
+    if ref.startswith("arpa:"):
+        return "main"
+    return "local"
+
+
+def arpa_number(external_ref: str | None) -> str:
+    """«arpa:arpa-inv-sale-10650-140598» → «10650» (the برگه number in آرپا)."""
+    parts = (external_ref or "").split("-")
+    return parts[-2] if len(parts) >= 3 and parts[-2].isdigit() else ""
+
+
+def receivables_sources() -> dict:
+    """
+    The مطالبات total of «اسناد فروش ۲» taken apart: each piece that adds to
+    it or takes from it, where that piece came from, and how many records
+    make it up — so a wrong total can be traced to the piece that is wrong.
+    The pieces add up to exactly `receivables()`'s due and unpaid totals.
+    """
+    docs = SalesDocument.objects.filter(status=Status.ISSUED)
+    invoices = docs.filter(kind=Kind.INVOICE)
+    returns = docs.filter(kind=Kind.RETURN)
+
+    def by_origin(qs, amount):
+        out = {k: {"count": 0, "amount": ZERO} for k in ORIGIN_LABEL}
+        for ref, amt in qs.values_list("external_ref", amount):
+            o = out[origin_of(ref)]
+            o["count"] += 1
+            o["amount"] += amt or ZERO
+        return out
+
+    openings = CustomerAccount.objects.exclude(opening_balance_rial=0)
+    op_as_of = sorted({d for d in openings.values_list("opening_as_of", flat=True) if d})
+    lines = [{
+        "key": "opening", "sign": 1, "label": "مانده‌ی اول دوره",
+        "origin": "ورود دستی / اکسل مانده‌ی حساب (حساب اعتباری مشتری)",
+        "count": openings.count(), "amount": _sum(openings, "opening_balance_rial"),
+        "note": ("به تاریخ " + "، ".join("{}/{:02d}/{:02d}".format(*jalali.from_gregorian(d))
+                                      for d in op_as_of)) if op_as_of else "بدون تاریخ",
+    }]
+    for k, v in by_origin(invoices, "total_rial").items():
+        if v["count"]:
+            lines.append({"key": f"invoice_{k}", "sign": 1, "label": "فاکتور فروش",
+                          "origin": ORIGIN_LABEL[k], **v, "note": ""})
+    for k, v in by_origin(returns, "total_rial").items():
+        if v["count"]:
+            lines.append({"key": f"return_{k}", "sign": -1, "label": "برگشت از فروش",
+                          "origin": ORIGIN_LABEL[k], **v, "note": ""})
+
+    paid = paid_receipts()
+    arpa = paid.filter(method=Receipt.Method.ARPA)
+    for k, v in by_origin(arpa, "amount_rial").items():
+        if v["count"]:
+            lines.append({
+                "key": f"settled_{k}", "sign": -1, "label": "تسویه‌شده روی برگه‌ی فاکتور آرپا",
+                "origin": ORIGIN_LABEL[k], **v,
+                "note": "دریافت واقعی نیست: ستون «تسویه‌شده»ی هر فاکتور در خروجی آرپاست. "
+                        "پرداختی که حسابداری به فاکتور گره نزده، اینجا نمی‌آید.",
+            })
+    for method, label in Receipt.Method.choices:
+        if method == Receipt.Method.ARPA:
+            continue
+        qs = paid.filter(method=method)
+        n = qs.count()
+        if n:
+            lines.append({"key": f"receipt_{method}", "sign": -1, "label": f"دریافت — {label}",
+                          "origin": "ثبت در فروش ۲ (دریافت و چک)", "count": n,
+                          "amount": _sum(qs, "amount_rial"), "note": ""})
+    pending = Receipt.objects.filter(finance_status=Receipt.FinanceStatus.PENDING) \
+        .filter(pk__in=settleable_receipts().values("pk"))
+    if pending.exists():
+        lines.append({"key": "pending", "sign": -1, "label": "دریافت در انتظار تأیید مالی",
+                      "origin": "ثبت در فروش ۲ (دریافت و چک)", "count": pending.count(),
+                      "amount": _sum(pending, "amount_rial"), "note": "هنوز تأیید نشده ولی از مانده کم می‌شود"})
+
+    due =sum((l["sign"] * l["amount"] for l in lines
+               if l["key"] == "opening" or l["key"].startswith(("invoice_", "return_"))), ZERO)
+    unpaid = sum((l["sign"] * l["amount"] for l in lines), ZERO)
+
+    # Per month of the فاکتور: how much was billed and how much آرپا marks as
+    # settled on those same sheets. A month whose share falls off a cliff is
+    # where payments stopped being tied to invoices — not where customers
+    # stopped paying.
+    settled_by_inv: dict[int, Decimal] = {}
+    for inv_id, amt in ReceiptAllocation.objects.filter(receipt__in=paid, invoice__in=invoices) \
+            .values_list("invoice_id", "amount_rial"):
+        settled_by_inv[inv_id] = settled_by_inv.get(inv_id, ZERO) + amt
+    months: dict[tuple[int, int], dict] = {}
+    for inv_id, d, total in invoices.values_list("id", "doc_date", "total_rial"):
+        jy, jm, _ = jalali.from_gregorian(d)
+        m = months.setdefault((jy, jm), {"year": jy, "month": jm, "count": 0, "unsettled_count": 0,
+                                         "invoiced": ZERO, "settled": ZERO})
+        s = settled_by_inv.get(inv_id, ZERO)
+        m["count"] += 1
+        m["invoiced"] += total
+        m["settled"] += s
+        if s < total:
+            m["unsettled_count"] += 1
+    by_month = [months[k] for k in sorted(months)]
+
+    # The other two places that print a مطالبات figure, so the three can be
+    # put side by side.
+    dashboard = _sum(invoices, "total_rial") - _sum(returns, "total_rial") - _sum(paid, "amount_rial")
+    from apps.sales2 import ledger
+    from apps.sales2.models import LedgerAccount
+    lrep = ledger.report("all", timezone.localdate())
+    ledger_total = sum((r["balance"] for r in lrep["rows"]), ZERO)
+    customers_total = Customer.objects.filter(
+        pk__in=invoices.values("customer_id")).count()
+    no_receipt = invoices.exclude(customer_id__in=paid.values("customer_id")) \
+        .values("customer_id").distinct().count()
+    return {
+        "lines": lines, "due": due, "unpaid": unpaid, "by_month": by_month,
+        "compare": [
+            {"key": "sales2", "label": "مطالبات — اسناد فروش ۲ (همین جدول)", "amount": unpaid,
+             "note": "مانده‌ی اول دوره + فاکتورها − برگشتی − تسویه‌ها و دریافت‌ها"},
+            {"key": "dashboard", "label": "کارت «مطالبات» در داشبورد فروش ۲", "amount": dashboard,
+             "note": "همان حساب، ولی بدون مانده‌ی اول دوره و بدون کسر دریافت‌های در انتظار تأیید"},
+            {"key": "ledger", "label": "مطالبات طبق دفتر آرپا", "amount": ledger_total,
+             "note": f"فقط {LedgerAccount.objects.filter(imported_at__isnull=False).count()} حساب "
+                     "که دفترشان وارد شده"},
+        ],
+        "counts": {"customers_invoiced": customers_total, "customers_without_any_payment": no_receipt},
+    }
+
+
+def customer_receivable_sources(customer_id: int) -> dict:
+    """One customer's مطالبات, record by record, each with where it came from."""
+    acc = CustomerAccount.objects.filter(customer_id=customer_id).first()
+    items = []
+    if acc and acc.opening_balance_rial:
+        items.append({"kind": "opening", "label": "مانده‌ی اول دوره", "date": acc.opening_as_of,
+                      "number": "", "arpa_no": "", "origin": "حساب اعتباری مشتری",
+                      "amount": acc.opening_balance_rial, "settled": ZERO,
+                      "remaining": acc.opening_balance_rial})
+    paid = paid_receipts()
+    docs = SalesDocument.objects.filter(customer_id=customer_id, status=Status.ISSUED,
+                                        kind__in=(Kind.INVOICE, Kind.RETURN)).order_by("doc_date", "pk")
+    alloc: dict[int, Decimal] = {}
+    for inv_id, amt in ReceiptAllocation.objects.filter(receipt__in=paid, invoice__in=docs) \
+            .values_list("invoice_id", "amount_rial"):
+        alloc[inv_id] = alloc.get(inv_id, ZERO) + amt
+    for d in docs:
+        is_inv = d.kind == Kind.INVOICE
+        settled = alloc.get(d.pk, ZERO) if is_inv else ZERO
+        items.append({
+            "kind": d.kind, "label": "فاکتور فروش" if is_inv else "برگشت از فروش",
+            "date": d.doc_date, "number": d.number, "arpa_no": arpa_number(d.external_ref),
+            "origin": ORIGIN_LABEL[origin_of(d.external_ref)], "doc": d.pk,
+            "amount": d.total_rial if is_inv else -d.total_rial, "settled": settled,
+            "remaining": (d.total_rial - settled) if is_inv else -d.total_rial,
+        })
+    receipts = []
+    for r in Receipt.objects.filter(customer_id=customer_id).order_by("received_on", "pk"):
+        counts = paid.filter(pk=r.pk).exists()
+        receipts.append({
+            "number": r.number, "date": r.received_on, "method": r.get_method_display(),
+            "origin": ORIGIN_LABEL[origin_of(r.external_ref)] if r.method == Receipt.Method.ARPA
+            else "ثبت در فروش ۲", "amount": r.amount_rial, "counts": counts,
+            "status": r.get_finance_status_display() if counts else "حساب نمی‌شود",
+            "note": r.note,
+        })
+    unallocated = sum((r["amount"] for r in receipts if r["counts"]), ZERO) - sum(alloc.values(), ZERO)
+    return {"items": items, "receipts": receipts, "unallocated": unallocated}
+
+
 def set_cheque_status(receipt: Receipt, status: str) -> None:
     if receipt.method != Receipt.Method.CHEQUE:
         raise ValidationError("این دریافت چک نیست.")

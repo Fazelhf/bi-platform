@@ -36,6 +36,8 @@ urlpatterns = [
     path("grades/", views_grades.GradesView.as_view(), name="sales2-grades"),
     path("grades/<int:customer_id>/", views_grades.GradeSetView.as_view(), name="sales2-grade-set"),
     path("receivables/", views.ReceivablesView.as_view(), name="sales2-receivables"),
+    path("receivables/wipe/", views.ReceivablesWipeView.as_view(), name="sales2-receivables-wipe"),
+    path("receivables/sources/", views.ReceivablesSourcesView.as_view(), name="sales2-receivables-sources"),
     path("ledger/receivables/", views_ledger.LedgerReceivablesView.as_view(), name="sales2-ledger-receivables"),
     path("ledger/receivables/export/", views_ledger.LedgerReceivablesExportView.as_view(),
          name="sales2-ledger-receivables-export"),

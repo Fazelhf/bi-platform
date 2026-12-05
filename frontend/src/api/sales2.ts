@@ -376,6 +376,34 @@ export interface ReceivableRow {
   unregistered_deadline: string | null;
 }
 
+/** پاک‌سازی مطالبات (پنل مدیریت) — see apps/sales2/wipe.py. */
+export interface ReceivablesWipeInfo {
+  parts: { key: string; label: string; default: boolean; reload: string; items: { label: string; count: number }[] }[];
+  confirm: string;
+}
+
+/** منشأ مطالبات — the total taken apart (see services.receivables_sources). */
+export interface ReceivableSources {
+  lines: { key: string; sign: 1 | -1; label: string; origin: string; count: number; amount: string; note: string }[];
+  due: string;
+  unpaid: string;
+  by_month: { year: number; month: number; count: number; unsettled_count: number; invoiced: string; settled: string }[];
+  compare: { key: string; label: string; amount: string; note: string }[];
+  counts: { customers_invoiced: number; customers_without_any_payment: number };
+}
+
+export interface CustomerReceivableSources {
+  items: {
+    kind: "opening" | "invoice" | "return"; label: string; date: string | null; number: string;
+    arpa_no: string; origin: string; doc?: number; amount: string; settled: string; remaining: string;
+  }[];
+  receipts: {
+    number: string; date: string | null; method: string; origin: string; amount: string;
+    counts: boolean; status: string; note: string;
+  }[];
+  unallocated: string;
+}
+
 export interface PriceSheetRow {
   id?: number;
   width_mm: number;
@@ -717,6 +745,18 @@ export const sales2Api = {
     (id ? api.patch<Receipt>(`${B}/receipts/${id}/`, data) : api.post<Receipt>(`${B}/receipts/`, data)).then((r) => r.data),
   allocate: (id: number, allocations: "auto" | { invoice: number; amount_rial: string }[]) =>
     api.post<Receipt>(`${B}/receipts/${id}/allocate/`, { allocations }).then((r) => r.data),
+  receivablesWipeInfo: () =>
+    api.get<ReceivablesWipeInfo>(`${B}/receivables/wipe/`).then((r) => r.data),
+  receivablesWipe: (parts: string[], confirm: string) =>
+    api.post<ReceivablesWipeInfo & { removed: Record<string, number> }>(
+      `${B}/receivables/wipe/`, { parts, confirm }).then((r) => r.data),
+  receivablesReload: () =>
+    api.post<ReceivablesWipeInfo & { report: string[] }>(`${B}/receivables/wipe/`, { reload: true })
+      .then((r) => r.data),
+  receivableSources: () =>
+    api.get<ReceivableSources>(`${B}/receivables/sources/`).then((r) => r.data),
+  customerReceivableSources: (customer: number) =>
+    api.get<CustomerReceivableSources>(`${B}/receivables/sources/`, { params: { customer } }).then((r) => r.data),
   receivables: (p: Params = {}) =>
     api.get<{ rows: ReceivableRow[]; totals: Record<string, string>; grace_hours: number }>(
       `${B}/receivables/`, { params: clean(p) }).then((r) => r.data),

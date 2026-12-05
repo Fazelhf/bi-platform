@@ -1193,3 +1193,37 @@ class CommissionWorkbookFillTests(Sales2Base):
         data, ws = self.fill([("1405/08/09", "79 - 36 - ساده", 0, 48)])
         self.assertEqual(data["summary"]["warn"], 1)
         self.assertEqual(ws["S3"].value, round(1061121 * 0.97))
+
+
+class ReceivablesWipeTests(Sales2Base):
+    """پاک‌سازی مطالبات: only آرپا-sourced data goes; reload brings it back."""
+
+    def test_wipe_and_reload(self):
+        from apps.crm.models import SalesInvoice, SalesInvoiceItem
+        from apps.sales2.models import CustomerAccount
+
+        inv = SalesInvoice.objects.create(code="w1", number="1", customer=self.customer,
+                                          issued_at=date(2026, 4, 5), amount_rial=2000,
+                                          total_rial=2000, settled_rial=500, unsettled_rial=1500)
+        SalesInvoiceItem.objects.create(invoice=inv, product=self.roll, product_name="رول ۵۷",
+                                        quantity=2, unit_price_rial=1000, amount_rial=2000)
+        self.assertEqual(self.client.post(f"{URL}/receivables/wipe/", {"reload": True}, format="json").status_code, 200)
+        self.assertTrue(SalesDocument.objects.filter(external_ref="arpa:w1").exists())
+        own = self.make(kind="proforma", issue=False)
+        CustomerAccount.objects.update_or_create(customer=self.customer, defaults={"opening_balance_rial": 900})
+
+        url = f"{URL}/receivables/wipe/"
+        self.assertEqual(self.client.post(url, {"parts": ["arpa"], "confirm": "نه"}, format="json").status_code, 400)
+        r = self.client.post(url, {"parts": ["arpa", "openings"], "confirm": "پاک شود"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertFalse(SalesDocument.objects.filter(external_ref__startswith="arpa:").exists())
+        self.assertFalse(Receipt.objects.exists())
+        self.assertTrue(SalesDocument.objects.filter(pk=own["id"]).exists())  # proforma stays
+        self.assertEqual(CustomerAccount.objects.get(customer=self.customer).opening_balance_rial, 0)
+
+        self.client.post(url, {"reload": True}, format="json")
+        self.assertEqual(Receipt.objects.get().amount_rial, 500)
+
+    def test_admins_only(self):
+        self.client.force_authenticate(_user("s", role="manager", department="sales_team"))
+        self.assertEqual(self.client.get(f"{URL}/receivables/wipe/").status_code, 403)
