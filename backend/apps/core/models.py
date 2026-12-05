@@ -339,6 +339,9 @@ class SiteSetting(TimeStampedModel):
     # Slices shorter than this merge into the neighbouring week, so a month
     # never produces a one-day "week".
     min_week_days = models.PositiveSmallIntegerField(default=3)
+    # Christmas / New Year dress for everyone. Off by default; a person's own
+    # ❄ button still overrides it on their device.
+    xmas_theme = models.BooleanField(default=False, help_text="تم کریسمس برای همه")
 
     @classmethod
     def get(cls):

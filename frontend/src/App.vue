@@ -6,6 +6,8 @@ import UiHost from "@/components/UiHost.vue";
 import PwaBanner from "@/components/PwaBanner.vue";
 // The guide robot's overlay; the «راهنما» button in each shell starts it.
 import TourHost from "@/components/tour/TourHost.vue";
+// Christmas / New Year dress: snow, stars, the sleigh, a greeting.
+import ChristmasLayer from "@/components/holiday/ChristmasLayer.vue";
 </script>
 
 <template>
@@ -13,4 +15,5 @@ import TourHost from "@/components/tour/TourHost.vue";
   <UiHost />
   <PwaBanner />
   <TourHost />
+  <ChristmasLayer />
 </template>

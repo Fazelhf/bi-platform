@@ -60,11 +60,27 @@ function applySkin(key: SkinKey) {
   syncThemeColor();
 }
 
+/** Christmas / New Year dress: velvet, snow, the sleigh. Off by default.
+ *  The CEO can turn it on for everyone (site setting `xmas_theme`, cached
+ *  here so the first paint already knows); a person's own ❄ button wins
+ *  over that on their device. */
+function initialXmas(): boolean {
+  const mine = store.get("xmas");
+  if (mine === "0" || mine === "1") return mine === "1";
+  return store.get("xmasSite") === "1";
+}
+function applyXmas(on: boolean) {
+  document.documentElement.classList.toggle("xmas", on);
+  syncThemeColor();
+}
+
 export const useUiStore = defineStore("ui", {
   state: () => ({
     chartTheme: (store.get("chartTheme") || "modern") as string,
     dark: initialDark(),
     skin: initialSkin(),
+    xmas: initialXmas(),
+    xmasSite: store.get("xmasSite") === "1",
     companyName: "شرکت کاغذ حساس نمابر مهر",
     /** «1.<last merged PR>» — what is live on the server, not in this bundle. */
     version: "",
@@ -82,6 +98,25 @@ export const useUiStore = defineStore("ui", {
     initAppearance() {
       applyDark(this.dark);
       applySkin(this.skin);
+      applyXmas(this.xmas);
+    },
+    /** The ❄ button: this device only. */
+    setXmas(on: boolean) {
+      store.set("xmas", on ? "1" : "0");
+      this.applyXmasState(on);
+    },
+    applyXmasState(on: boolean) {
+      if (on === this.xmas) return;
+      this.xmas = on;
+      applyXmas(on);
+      bumpChartTheme();
+    },
+    /** CEO switch in تنظیمات سایت: on or off for everyone without a choice of their own. */
+    async setXmasSite(on: boolean) {
+      this.xmasSite = on;
+      store.set("xmasSite", on ? "1" : "0");
+      await api.patch("/executive/site-settings/", { xmas_theme: on });
+      if (store.get("xmas") === null) this.applyXmasState(on);
     },
     toggleDark() {
       this.dark = !this.dark;
@@ -108,6 +143,9 @@ export const useUiStore = defineStore("ui", {
         this.companyName = data.company_name;
         this.version = data.version ?? "";
         store.set("chartTheme", data.chart_theme);
+        this.xmasSite = !!data.xmas_theme;
+        store.set("xmasSite", this.xmasSite ? "1" : "0");
+        if (store.get("xmas") === null) this.applyXmasState(this.xmasSite);
       } catch {
         /* not signed in yet — keep the cached value */
       } finally {

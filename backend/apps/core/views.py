@@ -565,6 +565,7 @@ class SiteSettingView(APIView):
             "sales_grain": s.sales_grain,
             "sales_grains": [{"key": k, "label": v} for k, v in SiteSetting.SALES_GRAINS],
             "min_week_days": s.min_week_days,
+            "xmas_theme": s.xmas_theme,
             "version": app_version(),
         })
 
@@ -580,6 +581,8 @@ class SiteSettingView(APIView):
             s.sales_grain = request.data["sales_grain"]
         if "min_week_days" in request.data:
             s.min_week_days = int(request.data["min_week_days"])
+        if "xmas_theme" in request.data:
+            s.xmas_theme = bool(request.data["xmas_theme"])
         s.save()
         audit_log(request.user, s, AuditLog.Action.UPDATE, {
             "chart_theme": {"before": before["chart_theme"], "after": s.chart_theme},
@@ -590,4 +593,5 @@ class SiteSettingView(APIView):
             "company_name": s.company_name,
             "sales_grain": s.sales_grain,
             "min_week_days": s.min_week_days,
+            "xmas_theme": s.xmas_theme,
         })

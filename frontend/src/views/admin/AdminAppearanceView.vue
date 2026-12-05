@@ -26,10 +26,40 @@ const demo = [
 ];
 
 onMounted(() => ui.fetch());
+
+async function toggleXmas() {
+  const on = !ui.xmasSite;
+  await ui.setXmasSite(on);
+  saving.value = on ? "تم کریسمس برای همه روشن شد 🎄" : "تم کریسمس برای همه خاموش شد";
+}
 </script>
 
 <template>
   <div class="space-y-4">
+    <!-- Christmas / New Year dress for the whole company. -->
+    <div class="rounded-card bg-surface shadow-soft p-4 flex items-center gap-4">
+      <div class="text-3xl leading-none">🎄</div>
+      <div class="flex-1 min-w-0">
+        <div class="font-bold text-ink">تم کریسمس و سال نو</div>
+        <p class="text-xs text-slate-400 mt-0.5">
+          مخمل قرمز، بارش برف، ریسه، ستاره و سورتمه‌ی بابانوئل برای <b>همه‌ی کاربران</b>.
+          هر نفر با دکمه‌ی ❄ پایین صفحه می‌تواند آن را برای خودش روشن یا خاموش کند.
+        </p>
+      </div>
+      <button
+        role="switch"
+        :aria-checked="ui.xmasSite"
+        class="relative w-12 h-7 rounded-full transition shrink-0"
+        :class="ui.xmasSite ? 'bg-accent-500' : 'bg-slate-300'"
+        @click="toggleXmas"
+      >
+        <span
+          class="absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-all"
+          :class="ui.xmasSite ? 'right-6' : 'right-1'"
+        ></span>
+      </button>
+    </div>
+
     <div>
       <h2 class="text-lg font-bold text-ink">طرح گرافیکی چارت‌ها</h2>
       <p class="text-xs text-slate-400 mt-0.5">

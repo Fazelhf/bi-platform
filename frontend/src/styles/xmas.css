@@ -1,0 +1,194 @@
+/* ================================================================== */
+/* Christmas / New Year dress — `xmas` class on <html> (ui store).     */
+/* Laid over whichever skin is picked: the page turns to red velvet,   */
+/* the sidebar and top bar become velvet with a white fur trim, and    */
+/* ChristmasLayer.vue adds the snow, stars and sleigh. The cards that  */
+/* carry numbers stay as they are, so nothing festive sits behind data.*/
+/* ================================================================== */
+
+html.xmas {
+  /* Christmas red for brand buttons and links, holly green stays accent. */
+  --c-brand-500: 200 30 45;
+  --c-brand-600: 172 20 36;
+  --c-brand-700: 140 14 28;
+  --c-scrollbar: 190 60 70;
+  --xmas-velvet: 128 12 26;
+  --xmas-velvet-deep: 74 4 14;
+  --xmas-gold: 234 190 92;
+}
+html.xmas.dark {
+  --xmas-velvet: 98 8 20;
+  --xmas-velvet-deep: 44 2 8;
+}
+
+/* Velvet: a deep crimson base, soft light catching the pile in folds, and a
+   fine noise for the nap. All fixed, so it doesn't swim as you scroll. */
+html.xmas body {
+  background-color: rgb(var(--xmas-velvet-deep));
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    radial-gradient(60rem 40rem at 20% 0%, rgb(220 40 60 / 0.55), transparent 65%),
+    radial-gradient(50rem 36rem at 90% 30%, rgb(190 24 44 / 0.45), transparent 60%),
+    radial-gradient(70rem 40rem at 50% 110%, rgb(160 14 34 / 0.6), transparent 65%),
+    linear-gradient(160deg, rgb(var(--xmas-velvet)) 0%, rgb(var(--xmas-velvet-deep)) 100%);
+  background-attachment: fixed;
+  background-size: 180px 180px, auto, auto, auto, auto;
+  animation: none;
+}
+
+/* ---- Sidebar and top bar: velvet with white text, gold active item ---- */
+html.xmas body .app-sidebar,
+html.xmas body .app-navbar {
+  --c-surface: var(--xmas-velvet);
+  --c-ink: 255 255 255;
+  --c-ink-soft: 255 236 238;
+  --c-panel: 255 255 255;
+  --c-slate-50: 150 20 36;
+  --c-slate-100: 160 28 44;
+  --c-slate-200: 176 46 62;
+  --c-slate-300: 226 160 168;
+  --c-slate-400: 244 200 205;
+  --c-slate-500: 255 226 229;
+  --c-slate-600: 255 236 238;
+  --c-slate-700: 255 244 245;
+  background-color: rgb(var(--xmas-velvet));
+  background-image:
+    radial-gradient(120% 80% at 30% 0%, rgb(255 90 100 / 0.28), transparent 60%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .25 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  color: #fff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* The active item is the one white, like the fur trim: velvet text on it. */
+html.xmas body .app-sidebar .bg-panel {
+  background: #fff;
+  color: rgb(var(--xmas-velvet)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--xmas-gold) / 0.8);
+}
+html.xmas body .app-sidebar .text-red-500 { color: #fff; }
+/* Gold stitch down the sidebar's inner edge. */
+html.xmas body .app-sidebar {
+  box-shadow: inset 2px 0 0 rgb(var(--xmas-gold) / 0.55), 0 10px 40px -10px rgb(0 0 0 / 0.5);
+}
+
+/* White fur trim along the bottom of the top bar — scalloped tufts. */
+html.xmas body .app-navbar {
+  position: relative;
+  overflow: visible;
+  margin-bottom: 10px;
+  box-shadow: 0 10px 30px -12px rgb(0 0 0 / 0.5);
+}
+html.xmas body .app-navbar::after {
+  content: "";
+  position: absolute;
+  inset-inline: 10px;
+  bottom: -11px;
+  height: 16px;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 8px 8px, #fff 6.5px, transparent 7.5px) 0 0 / 14px 16px repeat-x,
+    linear-gradient(#fff, #f3f3f3);
+  background-size: 14px 16px, 100% 10px;
+  background-position: 0 0, 0 3px;
+  background-repeat: repeat-x, no-repeat;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.2));
+  pointer-events: none;
+}
+
+/* Cards get a whisper of warmth at the edge — the data stays untouched. */
+html.xmas .shadow-soft:not(.app-sidebar):not(.app-navbar) {
+  box-shadow: 0 10px 30px -12px rgb(0 0 0 / 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.xmas .xmas-sleigh,
+  html.xmas .xmas-star { animation: none !important; }
+}
+
+/* ---- Holly green, frost, hover glow ------------------------------------ */
+html.xmas {
+  --c-accent-500: 22 128 61;
+  --c-accent-600: 18 104 50;
+}
+/* Frost: a cold rim of light along each card's top edge, and a faint icy
+   ring. Hover adds a warm gold glow — no transforms, so nothing inside a
+   card (fixed menus, sticky cells) changes containing block. */
+html.xmas .rounded-card:not(.app-navbar) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    inset 0 6px 14px -10px rgb(186 230 253 / 0.9),
+    0 0 0 1px rgb(234 190 92 / 0.18),
+    0 10px 30px -12px rgb(0 0 0 / 0.45);
+  transition: box-shadow 0.25s ease;
+}
+html.xmas .rounded-card:not(.app-navbar):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    inset 0 6px 14px -10px rgb(186 230 253 / 0.9),
+    0 0 0 1px rgb(234 190 92 / 0.55),
+    0 14px 34px -12px rgb(234 190 92 / 0.45);
+}
+
+/* Footer and anything else written straight onto the velvet. */
+html.xmas footer.text-center { color: rgb(255 228 230 / 0.85); }
+html.xmas footer.text-center .text-slate-500 { color: rgb(var(--xmas-gold)); }
+
+/* Sidebar items: a holly-green wash on hover. */
+html.xmas body .app-sidebar nav button:hover:not(.bg-panel) {
+  background: rgb(22 101 52 / 0.55);
+}
+
+/* ---- Santa hats: on the company logo and on your avatar ----------------- */
+html.xmas body .app-sidebar > div:first-child,
+html.xmas body [data-tour="profile"] { position: relative; }
+html.xmas body .app-sidebar > div:first-child::before,
+html.xmas body [data-tour="profile"]::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  width: 30px;
+  height: 26px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 52'%3E%3Cpath d='M6 40 C10 18 24 4 40 6 C50 8 54 18 52 30 L46 26 C44 18 38 16 34 20 L44 40 Z' fill='%23d61f2f'/%3E%3Cpath d='M24 10 C30 8 36 8 40 10' stroke='%23ff6b78' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3Crect x='2' y='38' width='46' height='11' rx='5.5' fill='%23fff'/%3E%3Ccircle cx='52' cy='32' r='6' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.3));
+  transform-origin: 30% 90%;
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+html.xmas body .app-sidebar > div:first-child::before { top: 2px; inset-inline-end: auto; right: 6px; transform: rotate(18deg); }
+html.xmas body [data-tour="profile"]::before { top: -15px; right: -8px; transform: rotate(18deg); }
+html.xmas body .app-sidebar > div:first-child:hover::before,
+html.xmas body [data-tour="profile"]:hover::before { transform: rotate(4deg) translateY(-2px); }
+
+/* ---- Text written straight onto the velvet ----------------------------- */
+/* In <main>, ink and muted greys turn light so page titles and section
+   headings read on red. Anything with its own surface (cards, inputs,
+   buttons, tables) takes the skin's real colours back. The --xc-* copies
+   are resolved on <html>, so they hold whatever the skin and mode set. */
+html.xmas {
+  --xc-ink: var(--c-ink);
+  --xc-ink-soft: var(--c-ink-soft);
+  --xc-s300: var(--c-slate-300);
+  --xc-s400: var(--c-slate-400);
+  --xc-s500: var(--c-slate-500);
+  --xc-s600: var(--c-slate-600);
+}
+html.xmas main {
+  --c-ink: 255 255 255;
+  --c-ink-soft: 255 236 238;
+  --c-slate-300: 236 170 176;
+  --c-slate-400: 248 210 214;
+  --c-slate-500: 255 226 229;
+  --c-slate-600: 255 236 238;
+  color: rgb(var(--c-ink));
+}
+html.xmas main :is(.bg-surface, .bg-white, .rounded-card, button, select, input, textarea, table, [role="dialog"]) {
+  --c-ink: var(--xc-ink);
+  --c-ink-soft: var(--xc-ink-soft);
+  --c-slate-300: var(--xc-s300);
+  --c-slate-400: var(--xc-s400);
+  --c-slate-500: var(--xc-s500);
+  --c-slate-600: var(--xc-s600);
+  color: rgb(var(--c-ink));
+}
+/* The always-dark hero cards keep their own white text. */
+html.xmas body main :is(.bg-panel, .text-white) { color: #fff; }

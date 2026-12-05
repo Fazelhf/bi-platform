@@ -5,6 +5,7 @@
 @import "./styles/ios26.css";
 @import "./styles/entry-table.css";
 @import "./styles/mobile.css";
+@import "./styles/xmas.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
