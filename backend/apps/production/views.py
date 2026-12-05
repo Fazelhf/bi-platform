@@ -345,6 +345,7 @@ class ProductionDashboardView(APIView):
                 downtime_breakdown_hours=Sum("downtime_breakdown_hours"),
                 downtime_sizechange_hours=Sum("downtime_sizechange_hours"),
                 downtime_nowork_hours=Sum("downtime_nowork_hours"),
+                repair_count=Sum("repair_count"),
             )
             .order_by("machine__sort_order")
         )

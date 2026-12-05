@@ -15,7 +15,7 @@ import DashboardSkeleton from "@/components/DashboardSkeleton.vue";
 import ExportActions from "@/components/ExportActions.vue";
 import { kpiValue, num, rial } from "@/utils/format";
 import { downtimePct, wastePct, weightedEquivalentOf } from "@/utils/production";
-import SectionBoard from "@/components/boards/SectionBoard.vue";
+import ProductionTable from "@/components/production/ProductionTable.vue";
 import ProductionDaily from "@/components/production/ProductionDaily.vue";
 
 const periods = ref<Period[]>([]);
@@ -464,6 +464,6 @@ function fmtCell(v: string | null, unit: string) {
       </div>
     </template>
     <!-- گزارش این بخش، روی همین صفحه -->
-    <SectionBoard section="production" :period="selectedPeriod" />
+    <ProductionTable v-if="view === 'month' && data && !loading" :data="data" :period="selectedPeriod" />
   </div>
 </template>

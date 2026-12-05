@@ -360,6 +360,7 @@ export interface ProductionDashboard {
     downtime_sizechange_hours?: number;
     downtime_nowork_hours?: number;
     total_downtime_hours?: number;
+    repair_count?: number;
   }[];
   /** Day against night across the whole input form. */
   shift_summary: {

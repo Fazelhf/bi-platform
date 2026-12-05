@@ -12,6 +12,7 @@ export interface ProductionDaily {
     workday: boolean; off: string; entered: boolean; missing: boolean;
     output: number; journal: number; pos: number; receipt: number; active_shifts: number;
     downtime: number; downtime_pct?: number; waste_pct: number; day_shift: number; night_shift: number;
+    waste_kg: number; weighted_equivalent: number;
   }[];
   summary: {
     output: number; workdays: number; entered_workdays: number; missing: number;
