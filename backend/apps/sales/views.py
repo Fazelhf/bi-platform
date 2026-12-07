@@ -1668,6 +1668,63 @@ def _daily_block(period, channel: str, own=None) -> dict:
     }
 
 
+class SalesArpaCheckView(APIView):
+    """
+    One salesperson in one period, as آرپا has them: their customers and, day
+    by day, what was entered on the sheet against the invoices issued.
+    See apps.sales.services.arpa_check.
+    """
+
+    @extend_schema(parameters=[OpenApiParameter("employee", int, required=True),
+                              OpenApiParameter("period", int, required=True),
+                              OpenApiParameter("channel", str)], responses=dict)
+    def get(self, request):
+        from apps.accounts.modules import has
+        from apps.sales.services.arpa_check import check
+
+        # Under test: only for the accounts it has been opened for
+        # («تنظیمات سایت › دسترسی‌ها»), not for everyone who reads the channel.
+        if not has(request.user, "arpa_check"):
+            raise PermissionDenied("تطبیق با آرپا برای حساب شما فعال نشده است.")
+        period = _period_param(request.query_params.get("period"))
+        channel = _valid_channel(request.query_params.get("channel") or "team")
+        assert_channel_visible(request.user, channel)
+        employee = self._employee(request.query_params.get("employee"), channel)
+        # A کارشناس sees their own invoices and no one else's.
+        own = own_employee(request.user)
+        if own is not None and own.id != employee.id:
+            raise PermissionDenied("فقط فروش خودتان را می‌توانید ببینید.")
+        return Response(check(employee, period, channel))
+
+    @staticmethod
+    def _employee(raw, channel: str) -> DimEmployee:
+        """
+        By id, or by the name a chart bar carries (the board groups by the
+        person's label). A name two people share is refused, not guessed —
+        unless only one of them is on this channel's sheet.
+        """
+        bad = ValidationError({"employee": "کارشناس انتخاب نشده یا معتبر نیست."})
+        raw = str(raw or "").strip()
+        if not raw:
+            raise bad
+        if raw.isdigit():
+            found = DimEmployee.objects.filter(pk=int(raw)).first()
+            if found:
+                return found
+        named = list(DimEmployee.objects.filter(full_name_fa=raw))
+        if len(named) > 1:
+            on_channel = [
+                e for e in named
+                if FactSalesMonthly.objects.filter(employee=e, channel=channel).exists()
+            ]
+            if len(on_channel) == 1:
+                return on_channel[0]
+            raise ValidationError({"employee": f"بیش از یک کارشناس با نام «{raw}» هست."})
+        if not named:
+            raise bad
+        return named[0]
+
+
 class SalesDashboardDetailView(APIView):
     """Per-salesperson and per-team series for the sales chart dashboards."""
 

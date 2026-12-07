@@ -3,6 +3,8 @@ import { computed, ref, watch } from "vue";
 import { drillInto, type DrillResult, type WidgetConfig } from "@/api/dashboards";
 import { MONTH_NAMES, toGregorian } from "@/utils/jalali";
 import { byUnit } from "./format";
+import ArpaPersonPanel from "@/components/sales/ArpaPersonPanel.vue";
+import { useAuthStore } from "@/stores/auth";
 
 /**
  * The rows behind one bar.
@@ -28,6 +30,30 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ (e: "close"): void }>();
+
+/**
+ * A salesperson's bar on a sales chart: the same person آرپا's invoices name
+ * as «بازاریاب», so the drawer can also show who they sold to and whether
+ * each day entered matches the invoices (ArpaPersonPanel). That view opens
+ * first; the entered rows stay one tab away.
+ */
+// The bar's key is the person's name (the board groups by label); the
+// server resolves it, refusing a name two people share.
+// Under test, so only for accounts it was opened for in «دسترسی‌ها» — an
+// explicit true, not hasModule's «no setting = open».
+const auth = useAuthStore();
+const arpaEmployee = computed(() => {
+  if (auth.me?.modules?.arpa_check !== true) return null;
+  const c = props.config;
+  if (c.dataset !== "sales" || c.dimension !== "employee") return null;
+  return String(props.dataKey ?? "").trim() || null;
+});
+const arpaChannel = computed(() => {
+  const f = (props.config.filters ?? []).find((x) => x.dim === "channel" && x.op === "eq");
+  return typeof f?.value === "string" ? f.value : "team";
+});
+const pane = ref<"arpa" | "rows">(arpaEmployee.value ? "arpa" : "rows");
+watch(arpaEmployee, (id) => { pane.value = id ? "arpa" : "rows"; });
 
 const result = ref<DrillResult | null>(null);
 const loading = ref(true);
@@ -138,7 +164,15 @@ const rowNoun = computed(() =>
             <button class="text-slate-400 hover:text-ink text-2xl leading-none px-1" aria-label="بستن"
                     @click="emit('close')">×</button>
           </div>
-          <div v-if="view?.shared.length" class="flex flex-wrap gap-1.5 mt-2.5">
+          <div v-if="arpaEmployee && period" class="flex gap-1 mt-3">
+            <button class="px-3 py-1.5 rounded-xl text-xs"
+                    :class="pane === 'arpa' ? 'bg-panel text-white' : 'bg-surface border border-slate-200 hover:bg-slate-50'"
+                    @click="pane = 'arpa'">مشتری‌ها و تطبیق با آرپا</button>
+            <button class="px-3 py-1.5 rounded-xl text-xs"
+                    :class="pane === 'rows' ? 'bg-panel text-white' : 'bg-surface border border-slate-200 hover:bg-slate-50'"
+                    @click="pane = 'rows'">ردیف‌های ثبت‌شده</button>
+          </div>
+          <div v-if="pane === 'rows' && view?.shared.length" class="flex flex-wrap gap-1.5 mt-2.5">
             <span v-for="s in view.shared" :key="s.label"
                   class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px]">
               <span class="text-slate-400">{{ s.label }}:</span>
@@ -148,7 +182,11 @@ const rowNoun = computed(() =>
         </header>
 
         <div class="flex-1 overflow-auto">
-          <div v-if="loading" class="p-5 space-y-2">
+          <ArpaPersonPanel
+            v-if="pane === 'arpa' && arpaEmployee && period"
+            :employee="arpaEmployee" :period="period" :channel="arpaChannel"
+          />
+          <div v-else-if="loading" class="p-5 space-y-2">
             <div class="grid grid-cols-3 gap-3 mb-4">
               <div v-for="i in 3" :key="i" class="h-16 bg-slate-100 rounded-xl animate-pulse"></div>
             </div>
@@ -221,7 +259,7 @@ const rowNoun = computed(() =>
           </template>
         </div>
 
-        <footer v-if="result && view" class="px-5 py-2.5 border-t border-slate-100 text-[11px] text-slate-400 shrink-0 leading-5">
+        <footer v-if="pane === 'rows' && result && view" class="px-5 py-2.5 border-t border-slate-100 text-[11px] text-slate-400 shrink-0 leading-5">
           {{ fa(result.rows.length) }} {{ rowNoun }}<span v-if="result.total > result.rows.length"> از {{ fa(result.total) }}</span>
           <span v-if="view.hidden.length"> · {{ view.hidden.join("، ") }} در این بازه عددی نداشت و نمایش داده نشد.</span>
           <span v-if="result.truncated"> — برای دیدن همه، ویجت را از نوع «جدول» بسازید.</span>

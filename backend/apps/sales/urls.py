@@ -25,6 +25,8 @@ urlpatterns = [
     path("approvals/decide/", views.SalesApprovalDecideView.as_view(), name="sales-approvals-decide"),
     path("targets/", views.SalesTargetView.as_view(), name="sales-targets"),
     path("dashboard/detail/", views.SalesDashboardDetailView.as_view(), name="sales-dashboard-detail"),
+    # One salesperson's sales from آرپا: by customer, and day by day vs the sheet.
+    path("arpa-check/", views.SalesArpaCheckView.as_view(), name="sales-arpa-check"),
     # Range reporting: a quarter/half-year/custom span vs the span before it.
     path("period-report/", views.SalesPeriodReportView.as_view(), name="sales-period-report"),
     path("period-presets/", views.SalesPeriodPresetView.as_view(), name="sales-period-presets"),

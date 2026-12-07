@@ -139,6 +139,13 @@ MODULES: list[Module] = [
     Module("sales_receipts", "تأیید دریافت‌های فروش", "بخش‌های محرمانه (آزمایشی)",
            lambda u: _admin_panel(u) or (_authed(u) and u.department == "finance"),
            api=("/api/sales2/finance/",)),
+    # Under test: a salesperson's آرپا customers and the day-by-day check of
+    # the sheet against the invoices, in the sales chart's drill-down. Off for
+    # everyone but the system administrator until the CEO opens it for someone.
+    Module("arpa_check", "تطبیق فروش کارشناس با آرپا", "بخش‌های محرمانه (آزمایشی)",
+           lambda u: _authed(u) and (u.is_superuser or u.role == "admin"),
+           api=("/api/sales/arpa-check/",),
+           hint="آزمایشی: با زدن روی میله‌ی هر کارشناس، مشتری‌ها و مغایرت روزانه با آرپا را نشان می‌دهد."),
     Module("teamyar", "استقرار تیمیار", "مدیریت", _teamyar, api=("/api/teamyar/",)),
     Module("admin", "پنل مدیریت", "مدیریت", _admin_panel, api=("/api/admin/",)),
 ]

@@ -1,6 +1,36 @@
 import api from "./client";
 import type { DashboardSummary, MonthProgress, Period, SalesMonthly } from "@/types";
 
+/** Amounts arrive as Rial strings (Decimal) or numbers. */
+type Money = string | number;
+
+export type ArpaDayStatus = "match" | "diff" | "no_invoice" | "not_entered";
+
+export interface ArpaCheck {
+  employee: { id: number; name: string };
+  period: { id: number; label: string; start: string; end: string };
+  channel: string;
+  grain: string;
+  tolerance_pct: number;
+  totals: {
+    arpa: Money; entered: Money; diff: Money; agree: boolean;
+    invoices: number; returns: number; customers: number;
+  };
+  counts: Partial<Record<ArpaDayStatus, number>>;
+  customers: {
+    key: string; customer_id: number | null; name: string;
+    invoices: number; returns: number; amount: Money; last: string;
+  }[];
+  days: {
+    period_id: number; kind: string; date: string; end: string; label: string;
+    entered: Money; arpa: Money; diff: Money; status: ArpaDayStatus; approved: boolean;
+    invoices: {
+      number: string; date: string; kind: string; customer: string;
+      amount: Money; book: string; maybe_duplicate: boolean;
+    }[];
+  }[];
+}
+
 export const salesApi = {
   async periods(): Promise<Period[]> {
     const { data } = await api.get("/sales/periods/");
@@ -23,6 +53,14 @@ export const salesApi = {
     section: { channel?: string; department?: string } = {},
   ): Promise<MonthProgress> {
     const { data } = await api.get(`/sales/periods/${monthId}/weeks/`, { params: section });
+    return data;
+  },
+
+  /** One salesperson's آرپا invoices: by customer, and day by day vs the sheet. */
+  async arpaCheck(employee: number | string, periodId: number, channel = "team"): Promise<ArpaCheck> {
+    const { data } = await api.get("/sales/arpa-check/", {
+      params: { employee, period: periodId, channel },
+    });
     return data;
   },
 
