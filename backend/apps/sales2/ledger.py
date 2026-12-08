@@ -46,13 +46,20 @@ from django.utils import timezone
 
 from apps.core import jalali
 from apps.crm.matching import fold
-from apps.sales2.models import ZERO, LedgerAccount, LedgerBook, LedgerEntry
+from apps.sales2.models import OFFICIAL_ACCOUNT, ZERO, LedgerAccount, LedgerBook, LedgerEntry
 
 Kind = LedgerEntry.Kind
 Method = LedgerEntry.Method
 
 BOOK_LABEL = dict(LedgerBook.choices)
 BOOK_SHORT = {LedgerBook.MAIN: "اصلی", LedgerBook.SECOND: "دوم"}
+
+#: The two books as finance names them: «رسمی» is دفتر اصلی (پیشگامان),
+#: every حساب of it; «غیر رسمی» is رول مارکت. `all` adds them per customer.
+SECTION_LABEL = {
+    LedgerBook.MAIN: "رسمی (دفتر اصلی)",
+    LedgerBook.SECOND: "غیر رسمی (رول مارکت)",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +291,273 @@ def save(parsed: Parsed, customer, book: str, user=None, filename: str = "",
     return acc
 
 
+# ---------------------------------------------------------------------------
+# The whole book: آرپا's «بدهکاران تجاری» export, every party in one file
+# ---------------------------------------------------------------------------
+#: header text (folded) → field, tried in order per header cell.
+BOOK_HEADERS = (
+    ("party_code", ("کد شخص", "کد تفصیل")),
+    ("party_name", ("نام شخص", "نام تفصیل")),
+    ("account_code", ("کد حساب",)),
+    ("account_name", ("نام حساب",)),
+    ("doc_no", ("شماره سند",)),
+    ("date", ("تاریخ",)),
+    ("debit", ("بدهکار",)),
+    ("credit", ("بستانکار",)),
+    ("balance", ("مانده",)),
+    ("description", ("شرح",)),
+)
+OPENING_RE = re.compile(r"افتتاحیه|قبل از دوره")
+
+
+@dataclass
+class BookAccount:
+    account_code: str
+    account_name: str
+    party_code: str
+    party_name: str
+    opening: Decimal = ZERO
+    opening_date: date | None = None
+    rows: list[Row] = field(default_factory=list)
+
+    @property
+    def balance(self) -> Decimal:
+        return self.opening + sum((r.debit - r.credit for r in self.rows), ZERO)
+
+
+@dataclass
+class BookParsed:
+    accounts: dict[tuple[str, str], BookAccount]
+    rows: int
+    debit: Decimal
+    credit: Decimal
+    #: آرپا's «مانده» after the last row — the whole account's balance.
+    file_balance: Decimal | None
+    computed_balance: Decimal
+    #: first file row (1-based, after the header) whose running total
+    #: disagrees with آرپا's «مانده»; None when every row agrees.
+    first_bad_row: int | None
+    first_date: date | None
+    last_date: date | None
+
+    @property
+    def reconciled(self) -> bool:
+        return self.first_bad_row is None
+
+
+def parse_book(data: bytes, filename: str = "") -> BookParsed:
+    """
+    Read a book's «بدهکاران تجاری» export (SYLK as آرپا saves it, or xlsx):
+    one row per voucher line, every party, with کد شخص and کد حساب. Rows are
+    split by (کد حساب, کد شخص); «افتتاحیه» rows become each account's opening.
+
+    The file's «مانده» is the running total of the whole حساب, not of a
+    party, so it is checked once over the file — every row must agree.
+    آرپا prints it without sign, so only its size is compared.
+    """
+    from apps.crm.arpa_file import ArpaFileError, read_sheet
+
+    try:
+        raw = read_sheet(data, filename)
+    except ArpaFileError as e:
+        raise LedgerFileError(str(e)) from e
+    head, cols = None, {}
+    for h, header in enumerate(raw[:15]):
+        names = [fold(c) for c in header]
+        found: dict[str, int] = {}
+        for i, name in enumerate(names):
+            for key, needles in BOOK_HEADERS:
+                if key not in found and any(n in name for n in needles):
+                    found[key] = i
+                    break
+        if {"party_code", "date", "debit", "credit"} <= found.keys():
+            head, cols = h, found
+            break
+    if head is None:
+        raise LedgerFileError(
+            "ستون‌های «کد شخص»، «تاریخ سند»، «مبلغ بدهکار» و «مبلغ بستانکار» پیدا نشد؛ "
+            "از آرپا گزارش «بدهکاران تجاری» (همه‌ی اشخاص) را با خروجی اکسل بگیرید."
+        )
+
+    def get(r, key):
+        i = cols.get(key)
+        return r[i] if i is not None and i < len(r) else None
+
+    accounts: dict[tuple[str, str], BookAccount] = {}
+    running = ZERO
+    first_bad = None
+    file_balance = None
+    total_debit = total_credit = ZERO
+    n = 0
+    dates = []
+    for line, r in enumerate(raw[head + 1:], 1):
+        when = parse_jalali(get(r, "date"))
+        code = _text(get(r, "party_code"))
+        if when is None or not code:
+            continue
+        debit, credit = _money(get(r, "debit")), _money(get(r, "credit"))
+        n += 1
+        total_debit += debit
+        total_credit += credit
+        dates.append(when)
+        running += debit - credit
+        shown = get(r, "balance")
+        if shown not in (None, ""):
+            file_balance = _money(shown)
+            if first_bad is None and abs(file_balance) != abs(running):
+                first_bad = line
+        acc_code = _text(get(r, "account_code"))
+        key = (acc_code, code)
+        acc = accounts.get(key)
+        if acc is None:
+            acc = accounts[key] = BookAccount(acc_code, _text(get(r, "account_name")), code,
+                                              _text(get(r, "party_name")))
+        desc = _text(get(r, "description"))
+        if OPENING_RE.search(desc):
+            acc.opening += debit - credit
+            acc.opening_date = acc.opening_date or when
+            continue
+        if debit == 0 and credit == 0:
+            continue
+        kind, method, inv, count = classify(desc, debit, credit)
+        acc.rows.append(Row(
+            row_no=len(acc.rows) + 1, doc_no=_text(get(r, "doc_no")), fixed_no="", date=when,
+            debit=debit, credit=credit, balance=None, description=desc[:500], ticked=False,
+            kind=kind, method=method, invoice_no=inv, cheque_count=count,
+        ))
+    if not n:
+        raise LedgerFileError("ردیفی با تاریخ، کد شخص و مبلغ در فایل نیست.")
+    if file_balance is not None and abs(file_balance) == abs(running):
+        file_balance = running  # آرپا drops the sign; the running total has it
+    return BookParsed(
+        accounts=accounts, rows=n, debit=total_debit, credit=total_credit, file_balance=file_balance,
+        computed_balance=running, first_bad_row=first_bad,
+        first_date=min(dates), last_date=max(dates),
+    )
+
+
+def _similar(a: str, b: str) -> bool:
+    return bool(a and b) and (a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)))
+
+
+def _share_words(a: str, b: str) -> bool:
+    """Most words of the shorter name are in the other («رضا اسدی» ≠ «همایون اسدی»)."""
+    if _similar(a, b):
+        return True
+    wa, wb = ({w for w in x.split() if len(w) >= 3} for x in (a, b))
+    short = min(wa, wb, key=len)
+    return bool(short) and len(wa & wb) / len(short) >= 0.6
+
+
+def _link_customers(book: str, accs: list[LedgerAccount]) -> None:
+    """
+    Point each unlinked account at its CRM customer. CRM holds دفتر اصلی's
+    codes, but not always rightly (116001 is «رول مارکت» in آرپا and
+    «امید رایتی» in CRM), so a code counts only when most words of the
+    names agree; رول مارکت numbers its parties itself, so there the names must
+    agree. Failing that, the name alone must pick one customer.
+    """
+    from apps.crm.matching import name_key
+    from apps.crm.models import Customer, CustomerExternalRef, ExternalSource
+
+    todo = [a for a in accs if a.customer_id is None]
+    if not todo:
+        return
+    by_code = dict(CustomerExternalRef.objects.filter(source=ExternalSource.ARPA)
+                   .values_list("external_id", "customer_id"))
+    keys: dict[int, str] = {}
+    by_name: dict[str, list[int]] = {}
+    for cid, name in Customer.objects.values_list("id", "name_fa"):
+        k = name_key(name)
+        keys[cid] = k
+        by_name.setdefault(k, []).append(cid)
+    for a in todo:
+        key = name_key(a.party_name)
+        cid = by_code.get(a.party_code)
+        same = _share_words if book == LedgerBook.MAIN else _similar
+        if cid is not None and same(key, keys.get(cid, "")):
+            a.customer_id = cid
+        else:
+            hits = by_name.get(key, []) if key else []
+            if len(hits) == 1:
+                a.customer_id = hits[0]
+        if a.customer_id:
+            a.save(update_fields=["customer"])
+
+
+@dataclass
+class BookImport:
+    book: str
+    parsed: BookParsed
+    accounts: int = 0
+    created: int = 0
+    emptied: int = 0
+    replaced_old: int = 0
+    linked: int = 0
+
+
+@transaction.atomic
+def save_book(parsed: BookParsed, book: str, user=None, filename: str = "") -> BookImport:
+    """
+    Replace `book` with the file: every (کد حساب, کد شخص) gets the file's
+    rows; an account the file no longer has is emptied (its note and ignore
+    flag stay). The older per-customer uploads of the book are dropped, their
+    notes carried to the party's new account.
+    """
+    now = timezone.now()
+    who = user if getattr(user, "is_authenticated", False) else None
+    result = BookImport(book=book, parsed=parsed)
+    existing = {(a.account_code, a.party_code): a
+                for a in LedgerAccount.objects.filter(book=book).exclude(account_code="")}
+    touched = []
+    for key, src in parsed.accounts.items():
+        acc = existing.pop(key, None)
+        if acc is None:
+            acc = LedgerAccount(book=book, account_code=src.account_code, party_code=src.party_code[:32])
+            result.created += 1
+        acc.party_name = src.party_name[:200]
+        acc.opening_rial = src.opening
+        acc.first_date = src.opening_date or min((r.date for r in src.rows), default=None)
+        acc.last_date = max((r.date for r in src.rows), default=src.opening_date)
+        acc.source_file, acc.imported_at, acc.imported_by = filename[:200], now, who
+        acc.save()
+        acc.entries.all().delete()
+        LedgerEntry.objects.bulk_create([
+            LedgerEntry(
+                account=acc, row_no=r.row_no, doc_no=r.doc_no[:20], date=r.date,
+                debit_rial=r.debit, credit_rial=r.credit, description=r.description,
+                kind=r.kind, method=r.method, invoice_no=r.invoice_no[:20], cheque_count=r.cheque_count,
+            )
+            for r in src.rows
+        ])
+        touched.append(acc)
+    for acc in existing.values():
+        acc.entries.all().delete()
+        acc.opening_rial, acc.first_date, acc.last_date = ZERO, None, None
+        acc.source_file, acc.imported_at, acc.imported_by = filename[:200], now, who
+        acc.save()
+        result.emptied += 1
+    result.accounts = len(touched)
+
+    _link_customers(book, touched)
+    result.linked = sum(1 for a in touched if a.customer_id)
+
+    # The per-customer uploads this replaces: keep what finance typed.
+    for old in LedgerAccount.objects.filter(book=book, account_code=""):
+        heir = next((a for a in touched if old.party_code and a.party_code == old.party_code), None) \
+            or next((a for a in touched if old.customer_id and a.customer_id == old.customer_id), None)
+        if heir is not None:
+            for f in ("note", "marketer"):
+                if getattr(old, f) and not getattr(heir, f):
+                    setattr(heir, f, getattr(old, f))
+            if old.manual_balance_rial is not None and heir.manual_balance_rial is None:
+                heir.manual_balance_rial, heir.manual_as_of = old.manual_balance_rial, old.manual_as_of
+            heir.save()
+        old.delete()
+        result.replaced_old += 1
+    return result
+
+
 def arpa_code(customer) -> str:
     from apps.crm.models import CustomerExternalRef, ExternalSource
 
@@ -507,6 +781,10 @@ def analyse(account: LedgerAccount, as_of: date | None = None, entries=None) -> 
 
     prepayment = sum((c.left for c in credits), ZERO)
     balance = account.opening_rial + sum((e.debit_rial - e.credit_rial for e in entries), ZERO)
+    if account.account_code and file_balance is None:
+        # A whole-book import: آرپا's «مانده» runs over the whole حساب and
+        # is checked when the file is read; the party's balance is its rows.
+        file_balance = balance
     owed = sum((i.remaining for i in order), ZERO)
     if owed - prepayment != balance:  # pragma: no cover — an invariant, not a branch
         issues.append(Issue("error", "جمع اقلام باز با مانده‌ی حساب نمی‌خواند."))
@@ -540,6 +818,7 @@ def sales_invoices(customer_ids) -> dict[tuple[int, str], dict]:
     from apps.crm.models import SalesInvoice
 
     out = {}
+    customer_ids = [c for c in customer_ids if c]
     for inv in SalesInvoice.objects.filter(customer_id__in=customer_ids, kind=SalesInvoice.Kind.SALE) \
             .select_related("owner").order_by("issued_at"):
         out[(inv.customer_id, str(inv.number).strip())] = {
@@ -582,14 +861,20 @@ def jdate(d: date | None) -> str:
     return f"{y}/{m:02d}/{dd:02d}"
 
 
-def accounts(book: str):
+def accounts(book: str, ignored: bool | None = False):
+    """
+    The accounts of `main` (رسمی), `second` (غیر رسمی) or `all`. Ignored
+    parties are left out unless asked for.
+    """
     qs = LedgerAccount.objects.select_related("customer__owner").prefetch_related("entries")
     if book in (LedgerBook.MAIN, LedgerBook.SECOND):
         qs = qs.filter(book=book)
+    if ignored is not None:
+        qs = qs.filter(ignored=ignored)
     return qs
 
 
-def report(book: str, as_of: date, months: int = 11) -> dict:
+def report(book: str, as_of: date, months: int = 11, ignored: bool | None = False) -> dict:
     """
     One row per account (or per customer, for «all»): the workbook's columns
     — کد تفصیل، نام، تاریخ (oldest open), the month buckets, پیش دریافت,
@@ -598,15 +883,24 @@ def report(book: str, as_of: date, months: int = 11) -> dict:
     """
     cols = month_columns(as_of, months)
     rows: dict = {}
-    for acc in accounts(book):
+    for acc in accounts(book, ignored):
         a = analyse(acc, as_of)
-        key = acc.customer_id if book == "all" else acc.pk
+        # One row per party: دفتر اصلی keeps some parties under both
+        # 12/008/001 and 12/008/002, and «all» joins the books per customer.
+        if book == "all" and acc.customer_id:
+            key = ("c", acc.customer_id)
+        elif acc.account_code:
+            key = ("p", acc.book, acc.party_code)
+        else:
+            key = ("a", acc.pk)
         row = rows.get(key)
         if row is None:
-            owner = acc.customer.owner.full_name_fa if acc.customer.owner_id else ""
+            owner = acc.customer.owner.full_name_fa if acc.customer_id and acc.customer.owner_id else ""
             row = rows[key] = {
-                "id": acc.pk, "customer": acc.customer_id, "name": acc.customer.name_fa,
+                "id": acc.pk, "customer": acc.customer_id, "name": acc.name,
                 "book": acc.book if book != "all" else "all",
+                "account_codes": [],
+                "ignored": acc.ignored, "ignored_note": acc.ignored_note,
                 "code": acc.party_code, "codes": {}, "accounts": [],
                 "buckets": {c["key"]: ZERO for c in cols},
                 "prepayment": ZERO, "balance": ZERO, "file_balance": ZERO,
@@ -617,17 +911,22 @@ def report(book: str, as_of: date, months: int = 11) -> dict:
                 "issues": [], "reconciled": True, "has_ledger": False,
             }
         row["accounts"].append(acc.pk)
-        row["codes"][acc.book] = acc.party_code
+        if acc.account_code and acc.account_code not in row["account_codes"]:
+            row["account_codes"].append(acc.account_code)
+        row["codes"].setdefault(acc.book, acc.party_code)
         if not row["code"]:
             row["code"] = acc.party_code
         if acc.note and acc.note not in row["note"]:
             row["note"] = f"{row['note']} · {acc.note}" if row["note"] else acc.note
         for it in a.open_items:
-            row["buckets"][bucket_of(it.date, cols)] += it.remaining
+            # What was owed before the period (آرپا's «افتتاحیه») is from
+            # before it, whatever date آرپا books it on: «ماه های قبل».
+            bucket = "before" if it.kind == Kind.OPENING else bucket_of(it.date, cols)
+            row["buckets"][bucket] += it.remaining
         row["prepayment"] += a.prepayment
         row["balance"] += a.balance
         row["file_balance"] += a.file_balance or ZERO
-        row["by_book"][acc.book] = a.balance
+        row["by_book"][acc.book] = row["by_book"].get(acc.book, ZERO) + a.balance
         row["open_items"] += len(a.open_items)
         if a.oldest_open and (row["oldest_open"] is None or a.oldest_open < row["oldest_open"]):
             row["oldest_open"] = a.oldest_open
@@ -648,18 +947,43 @@ def report(book: str, as_of: date, months: int = 11) -> dict:
 # ---------------------------------------------------------------------------
 # Excel
 # ---------------------------------------------------------------------------
-def _styles():
+#: One colour per sheet, carried by its tab, title band, header and totals.
+SHEET_COLOR = {
+    LedgerBook.MAIN: "1F4E79",      # رسمی — deep blue
+    LedgerBook.SECOND: "B4541A",    # غیر رسمی — burnt orange
+    "all": "5B2C6F",                # تجمیع — plum
+    "ignored": "6B7280",            # کنار گذاشته — slate
+    "invoices": "1B6E54",           # ریز فاکتورها — green
+    "receipts": "0F6C81",           # ریز دریافت‌ها — teal
+    "control": "9F1D1D",            # کنترل — dark red
+    "summary": "1F4E79",
+}
+FONT = "Tahoma"
+
+
+def _tint(hex_color: str, amount: float) -> str:
+    """`hex_color` mixed with white: 0 = the colour, 1 = white."""
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+    return "".join(f"{round(c + (255 - c) * amount):02X}" for c in (r, g, b))
+
+
+def _styles(color: str = "1F4E79"):
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-    thin = Side(style="thin", color="BFBFBF")
+    thin = Side(style="thin", color="D5DBE3")
     return {
-        "head_fill": PatternFill("solid", fgColor="1F3864"),
-        "head_font": Font(bold=True, color="FFFFFF", size=11),
-        "title_font": Font(bold=True, size=14),
-        "total_fill": PatternFill("solid", fgColor="D9E1F2"),
-        "bad_fill": PatternFill("solid", fgColor="FDE9E7"),
-        "ok_fill": PatternFill("solid", fgColor="E2F0D9"),
-        "bold": Font(bold=True),
+        "head_fill": PatternFill("solid", fgColor=color),
+        "head_font": Font(name=FONT, bold=True, color="FFFFFF", size=10),
+        "title_fill": PatternFill("solid", fgColor=_tint(color, 0.85)),
+        "title_font": Font(name=FONT, bold=True, size=14, color=color),
+        "total_fill": PatternFill("solid", fgColor=_tint(color, 0.7)),
+        "band_fill": PatternFill("solid", fgColor=_tint(color, 0.94)),
+        "bad_fill": PatternFill("solid", fgColor="FDE2E1"),
+        "ok_fill": PatternFill("solid", fgColor="DDF3E4"),
+        "warn_fill": PatternFill("solid", fgColor="FFF1CC"),
+        "font": Font(name=FONT, size=10),
+        "muted": Font(name=FONT, size=10, color="6B7280"),
+        "bold": Font(name=FONT, bold=True, size=10, color=_tint(color, 0) if color else "000000"),
         "border": Border(left=thin, right=thin, top=thin, bottom=thin),
         "center": Alignment(horizontal="center", vertical="center", wrap_text=True),
         "right": Alignment(horizontal="right", vertical="center"),
@@ -671,26 +995,45 @@ RIAL = "#,##0;[Red]-#,##0"
 BALANCE = '#,##0 "بد";[Color10]#,##0 "بس";0'
 
 
-def _table(ws, headers, body, money_cols=(), widths=None, start=1, total_label=None, sum_cols=(), balance_cols=()):
-    """Header + rows, styled; optional totals row with real SUM formulas."""
+def _table(ws, headers, body, money_cols=(), widths=None, start=1, total_label=None, sum_cols=(), balance_cols=(),
+           color: str = "1F4E79", filters: bool = True):
+    """
+    Header + rows, styled in the sheet's colour: Tahoma throughout, banded
+    rows, a filter on the header, the tab coloured; optional totals row with
+    real SUM formulas.
+    """
     from openpyxl.utils import get_column_letter
 
-    st = _styles()
+    st = _styles(color)
+    ws.sheet_properties.tabColor = color
+    ws.sheet_view.showGridLines = False
+    ws.row_dimensions[start].height = 30
     for c, h in enumerate(headers, 1):
         cell = ws.cell(row=start, column=c, value=h)
         cell.fill, cell.font, cell.border, cell.alignment = st["head_fill"], st["head_font"], st["border"], st["center"]
     for r, values in enumerate(body, start + 1):
+        band = (r - start) % 2 == 0
+        ws.row_dimensions[r].height = 19
         for c, v in enumerate(values, 1):
             cell = ws.cell(row=r, column=c, value=v)
-            cell.border = st["border"]
+            cell.border, cell.font = st["border"], st["font"]
+            cell.alignment = st["right"]
+            if band:
+                cell.fill = st["band_fill"]
             if c - 1 in money_cols or c - 1 in balance_cols:
                 # Centred under its header, so the column reads straight down.
                 cell.number_format = BALANCE if c - 1 in balance_cols else RIAL
                 cell.alignment = st["center"]
     end = start + len(body)
+    if filters and body:
+        ws.auto_filter.ref = f"A{start}:{get_column_letter(len(headers))}{end}"
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
     if total_label is not None and body:
         tr = end + 1
         ws.cell(row=tr, column=1, value=total_label)
+        ws.row_dimensions[tr].height = 24
         for c in range(1, len(headers) + 1):
             cell = ws.cell(row=tr, column=c)
             cell.fill, cell.font, cell.border = st["total_fill"], st["bold"], st["border"]
@@ -719,15 +1062,22 @@ def _n(v) -> int | None:
     return v or None
 
 
-def _collections_sheet(ws, data: dict, title: str):
-    """The «گزارش وصولی» sheet itself, column for column, with live formulas."""
+def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
+    """
+    The «گزارش وصولی» sheet itself, column for column, with live formulas —
+    and coloured to be read: the month columns shade from red (ماه های قبل)
+    through amber (older than three months), a bar in «مانده بدهکاران», and
+    every place finance's figure differs, or is missing, marked.
+    """
+    from openpyxl.formatting.rule import DataBarRule, FormulaRule
+    from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    st = _styles()
+    st = _styles(color)
     cols = data["columns"]
     headers = (["ردیف", "کد تفصیل", "نام طرف حساب", "تاریخ "] + [c["label"] for c in cols]
                + ["پیش دریافت", "مانده بدهکاران", "جمع", "توضیحات", "بازاریاب",
-                  "مانده طبق آرپا", "کنترل با آرپا", "طبق گزارش دستی", "اختلاف با گزارش دستی",
+                  "مانده طبق آرپا", "کنترل با آرپا", "طبق گزارش حسابداری", "اختلاف با حسابداری",
                   "آخرین ردیف دفتر", "فاکتور باز"])
     first_bucket = 5
     last_bucket = first_bucket + len(cols) - 1
@@ -760,25 +1110,66 @@ def _collections_sheet(ws, data: dict, title: str):
     for k in (c_arpa - 1, c_manual - 1, c_diff - 1):
         widths[k] = 17
     end = _table(ws, headers, body, money_cols=money, widths=widths, start=2, total_label="مجموع",
-                 sum_cols=money | balances, balance_cols=balances)
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=c_sum)
+                 sum_cols=money | balances, balance_cols=balances, color=color)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     t = ws.cell(row=1, column=1, value=title)
-    t.font, t.alignment = st["title_font"], st["center"]
-    ws.row_dimensions[1].height = 26
-    ws.row_dimensions[2].height = 32
+    t.font, t.alignment, t.fill = st["title_font"], st["center"], st["title_fill"]
+    ws.row_dimensions[1].height = 34
+    ws.row_dimensions[2].height = 34
     ws.freeze_panes = ws.cell(row=3, column=4)
+
+    # Month columns by age: the header and every open amount in it.
+    RED, AMBER = "B42318", "B54708"
+    old_cut = last_bucket - 3          # the three latest months are «recent»
+    for k in range(first_bucket, last_bucket + 1):
+        tone = RED if k == first_bucket else (AMBER if k <= old_cut else None)
+        if tone is None:
+            continue
+        ws.cell(row=2, column=k).fill = PatternFill("solid", fgColor=tone)
+        soft = PatternFill("solid", fgColor=_tint(tone, 0.86))
+        for row in range(3, end + 1):
+            cell = ws.cell(row=row, column=k)
+            if cell.value:
+                cell.fill = soft
+                cell.font = Font(name=FONT, size=10, color=tone)
+    ws.cell(row=2, column=c_pre).fill = PatternFill("solid", fgColor="1B6E54")
+    for col in (c_bal, c_sum):
+        ws.cell(row=2, column=col).fill = PatternFill("solid", fgColor="111827")
+    for row in range(3, end + 1):
+        for col in (c_bal, c_sum):
+            ws.cell(row=row, column=col).font = Font(name=FONT, size=10, bold=True)
+    if data["rows"]:
+        rng = f"{L(c_bal)}3:{L(c_bal)}{end}"
+        ws.conditional_formatting.add(rng, DataBarRule(start_type="num", start_value=0, end_type="max",
+                                                       color=_tint(color, 0.45), showValue=True))
+        # Finance's figure differs …
+        ws.conditional_formatting.add(
+            f"{L(c_diff)}3:{L(c_diff)}{end}",
+            FormulaRule(formula=[f"AND({L(c_diff)}3<>\"\",ABS({L(c_diff)}3)>=1)"],
+                        fill=PatternFill("solid", fgColor="FDE2E1"), font=Font(name=FONT, color="B42318", bold=True)))
+        # … or finance does not list a party that owes.
+        ws.conditional_formatting.add(
+            f"{L(c_manual)}3:{L(c_manual)}{end}",
+            FormulaRule(formula=[f"AND(ISBLANK({L(c_manual)}3),N({L(c_bal)}3)<>0)"],
+                        fill=PatternFill("solid", fgColor="FFF1CC")))
     for i, r in enumerate(data["rows"], 1):
         if r["has_ledger"]:
-            ws.cell(row=i + 2, column=c_check).fill = st["ok_fill"] if r["reconciled"] else st["bad_fill"]
-    if data["rows"]:
-        ws.auto_filter.ref = f"A2:{L(len(headers))}{end}"
+            cell = ws.cell(row=i + 2, column=c_check)
+            cell.fill = st["ok_fill"] if r["reconciled"] else st["bad_fill"]
+            cell.alignment = st["center"]
+    # The legend under the totals.
+    note = ws.cell(row=end + 3, column=3, value=(
+        "رنگ‌ها: ستون قرمز = ماه‌های قبل · ستون‌های کهربایی = بیش از سه ماه · "
+        "زرد در «طبق گزارش حسابداری» = مانده دارد ولی در گزارش حسابداری نیامده · "
+        "قرمز در «اختلاف» = با گزارش حسابداری نمی‌خواند"))
+    note.font = st["muted"]
 
 
 def _detail_rows(analyses: list[Analysis], inv_info: dict, as_of: date):
     inv_rows, rec_rows, issue_rows = [], [], []
     for a in analyses:
         acc = a.account
-        who = [BOOK_SHORT[acc.book], acc.party_code, acc.customer.name_fa]
+        who = [BOOK_SHORT[acc.book] + (f" {acc.account_code}" if acc.account_code else ""), acc.party_code, acc.name]
         names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == Kind.OPENING else f"ردیف {i.row_no}"))
                  for i in a.items}
         for it in a.items:
@@ -815,6 +1206,23 @@ def _detail_rows(analyses: list[Analysis], inv_info: dict, as_of: date):
     return inv_rows, rec_rows, issue_rows
 
 
+def _mark_status(ws, inv_rows):
+    """«وضعیت» of each فاکتور in colour: باز red, جزئی amber, تسویه green; overdue days red."""
+    from openpyxl.styles import Font
+
+    st = _styles()
+    status_col = INV_HEADERS.index("وضعیت") + 1
+    overdue_col = INV_HEADERS.index("روز گذشته از سررسید") + 1
+    fills = {"باز": (st["bad_fill"], "B42318"), "جزئی": (st["warn_fill"], "B54708"), "تسویه": (st["ok_fill"], "1B6E54")}
+    for i, row in enumerate(inv_rows, 2):
+        hit = fills.get(row[status_col - 1])
+        if hit:
+            cell = ws.cell(row=i, column=status_col)
+            cell.fill, cell.font, cell.alignment = hit[0], Font(name=FONT, size=10, bold=True, color=hit[1]), st["center"]
+        if row[overdue_col - 1]:
+            ws.cell(row=i, column=overdue_col).font = Font(name=FONT, size=10, bold=True, color="B42318")
+
+
 INV_HEADERS = ["دفتر", "کد تفصیل", "مشتری", "نوع", "شماره فاکتور", "تاریخ", "شماره سند", "مبلغ",
                "برگشت از فروش", "دریافت‌شده", "مانده", "وضعیت", "تاریخ تسویه", "روز تا تسویه",
                "روز باز", "سررسید (آرپا)", "روز گذشته از سررسید", "بازاریاب فاکتور", "ریز دریافت‌ها", "شرح"]
@@ -840,8 +1248,9 @@ def collections_workbook(book: str, as_of: date, months: int = 11) -> bytes:
     books = [LedgerBook.MAIN, LedgerBook.SECOND] if book == "all" else [book]
     for b in books:
         data = report(b, as_of, months)
-        ws = wb.create_sheet(BOOK_LABEL[b][:30])
-        _collections_sheet(ws, data, f"گزارش وصولی منتهی به تاریخ {jdate(as_of)} — {BOOK_LABEL[b]}")
+        ws = wb.create_sheet(SECTION_LABEL[b][:30])
+        _collections_sheet(ws, data, f"گزارش وصولی منتهی به تاریخ {jdate(as_of)} — {SECTION_LABEL[b]}",
+                           color=SHEET_COLOR[b])
     if book == "all":
         data = report("all", as_of, months)
         ws = wb.create_sheet("تجمیع دو دفتر")
@@ -849,18 +1258,29 @@ def collections_workbook(book: str, as_of: date, months: int = 11) -> bytes:
                  _n(r["by_book"].get(LedgerBook.MAIN)), _n(r["by_book"].get(LedgerBook.SECOND)),
                  f"=N(E{i + 1})+N(F{i + 1})", jdate(r["oldest_open"]), r["marketer"]]
                 for i, r in enumerate(data["rows"], 1)]
-        _table(ws, ["ردیف", "کد تفصیل اصلی", "کد تفصیل دوم", "نام طرف حساب", "مانده دفتر اصلی",
-                    "مانده دفتر دوم", "جمع", "قدیمی‌ترین فاکتور باز", "بازاریاب"], body,
-               balance_cols={4, 5, 6}, widths={3: 34}, total_label="مجموع", sum_cols={4, 5, 6})
+        _table(ws, ["ردیف", "کد تفصیل اصلی", "کد تفصیل دوم", "نام طرف حساب", "مانده رسمی",
+                    "مانده غیر رسمی", "جمع", "قدیمی‌ترین فاکتور باز", "بازاریاب"], body,
+               balance_cols={4, 5, 6}, widths={3: 34}, total_label="مجموع", sum_cols={4, 5, 6},
+               color=SHEET_COLOR["all"])
+    ignored = [analyse(acc, as_of) for b in books for acc in accounts(b, ignored=True)]
+    if ignored:
+        body = [[i, SECTION_LABEL[a.account.book], a.account.account_code, a.account.party_code,
+                 a.account.name, _n(a.balance), a.account.ignored_note]
+                for i, a in enumerate(sorted(ignored, key=lambda a: -abs(a.balance)), 1)]
+        _table(wb.create_sheet("کنار گذاشته"), ["ردیف", "بخش", "کد حساب", "کد تفصیل", "نام طرف حساب",
+                                               "مانده", "چرا"], body,
+               balance_cols={5}, widths={1: 24, 4: 34, 6: 40}, total_label="مجموع", sum_cols={5},
+               color=SHEET_COLOR["ignored"])
     analyses = [analyse(acc, as_of) for b in books for acc in accounts(b) if acc.imported_at]
     inv_info = sales_invoices({a.account.customer_id for a in analyses})
     inv_rows, rec_rows, issue_rows = _detail_rows(analyses, inv_info, as_of)
     _table(wb.create_sheet("ریز فاکتورها"), INV_HEADERS, inv_rows, money_cols=INV_MONEY,
-           widths={2: 30, 18: 60, 19: 50}, total_label="مجموع", sum_cols=INV_MONEY)
+           widths={2: 30, 18: 60, 19: 50}, total_label="مجموع", sum_cols=INV_MONEY, color=SHEET_COLOR["invoices"])
+    _mark_status(wb["ریز فاکتورها"], inv_rows)
     _table(wb.create_sheet("ریز دریافت‌ها"), REC_HEADERS, rec_rows, money_cols=REC_MONEY,
-           widths={2: 30, 11: 50, 13: 60}, total_label="مجموع", sum_cols=REC_MONEY)
+           widths={2: 30, 11: 50, 13: 60}, total_label="مجموع", sum_cols=REC_MONEY, color=SHEET_COLOR["receipts"])
     _table(wb.create_sheet("کنترل"), ISSUE_HEADERS, issue_rows or [["", "", "", "—", None, "همه‌ی دفترها با آرپا می‌خوانند."]],
-           widths={2: 30, 5: 90})
+           widths={2: 30, 5: 90}, color=SHEET_COLOR["control"])
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -879,6 +1299,7 @@ def customer_workbook(customer, as_of: date) -> bytes:
     analyses = [analyse(acc, as_of) for acc in accs]
     ws["A1"] = f"صورت مطالبات {customer.name_fa} — منتهی به {jdate(as_of)}"
     ws["A1"].font = st["title_font"]
+    ws.row_dimensions[1].height = 30
     body = []
     for a in analyses:
         acc = a.account
@@ -891,13 +1312,15 @@ def customer_workbook(customer, as_of: date) -> bytes:
     _table(ws, ["دفتر", "کد تفصیل", "از تاریخ", "تا تاریخ", "موجودی قبل از دوره", "جمع بدهکار",
                 "جمع بستانکار", "مانده", "مانده طبق آرپا", "کنترل", "پیش دریافت", "فاکتور باز",
                 "قدیمی‌ترین فاکتور باز", "توضیحات"], body, money_cols={5, 6, 10}, balance_cols={4, 7, 8},
-           start=3, total_label="جمع" if len(body) > 1 else None, sum_cols={4, 5, 6, 7, 8, 10})
+           start=3, total_label="جمع" if len(body) > 1 else None, sum_cols={4, 5, 6, 7, 8, 10},
+           color=SHEET_COLOR["summary"], filters=False)
     ws.freeze_panes = None
     inv_rows, rec_rows, issue_rows = _detail_rows(analyses, sales_invoices({customer.pk}), as_of)
     _table(wb.create_sheet("فاکتورها"), INV_HEADERS, inv_rows, money_cols=INV_MONEY,
-           widths={2: 26, 18: 70, 19: 50}, total_label="مجموع", sum_cols=INV_MONEY)
+           widths={2: 26, 18: 70, 19: 50}, total_label="مجموع", sum_cols=INV_MONEY, color=SHEET_COLOR["invoices"])
+    _mark_status(wb["فاکتورها"], inv_rows)
     _table(wb.create_sheet("دریافت‌ها"), REC_HEADERS, rec_rows, money_cols=REC_MONEY,
-           widths={2: 26, 11: 50, 13: 70}, total_label="مجموع", sum_cols=REC_MONEY)
+           widths={2: 26, 11: 50, 13: 70}, total_label="مجموع", sum_cols=REC_MONEY, color=SHEET_COLOR["receipts"])
     for a in analyses:
         def side(v):
             return "بد" if v > 0 else ("بس" if v < 0 else "--")
@@ -912,12 +1335,13 @@ def customer_workbook(customer, as_of: date) -> bytes:
                          abs(int(fb)) if fb is not None else None,
                          "✓" if fb in (None, bal) else "✗",
                          e.get_kind_display(), e.invoice_no, e.description])
-        ws2 = wb.create_sheet(f"دفتر {BOOK_SHORT[a.account.book]}")
+        code = a.account.account_code[-3:] if a.account.account_code else ""
+        ws2 = wb.create_sheet(f"دفتر {BOOK_SHORT[a.account.book]} {code}".strip())
         _table(ws2, ["دفتر", "ردیف", "شماره سند", "شماره ثابت", "تاریخ", "بدهکار", "بستانکار",
                      "مانده (محاسبه)", "تشخیص", "مانده طبق آرپا", "کنترل", "نوع", "فاکتور", "شرح"], body,
-               money_cols={5, 6, 7, 9}, widths={13: 80})
+               money_cols={5, 6, 7, 9}, widths={13: 80}, color=SHEET_COLOR[a.account.book])
     if issue_rows:
-        _table(wb.create_sheet("کنترل"), ISSUE_HEADERS, issue_rows, widths={2: 26, 5: 90})
+        _table(wb.create_sheet("کنترل"), ISSUE_HEADERS, issue_rows, widths={2: 26, 5: 90}, color=SHEET_COLOR["control"])
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -927,36 +1351,89 @@ def customer_workbook(customer, as_of: date) -> bytes:
 # The hand-kept «گزارش وصولی» — notes, marketers and figures to compare with
 # ---------------------------------------------------------------------------
 @dataclass
-class CollectionsImport:
+class CollectionsSheet:
     sheet: str
-    as_of: date | None
+    book: str
     matched: int = 0
     created: int = 0
     unmatched: list = field(default_factory=list)   # (code, name, balance)
 
 
+@dataclass
+class CollectionsImport:
+    as_of: date | None
+    sheets: list[CollectionsSheet] = field(default_factory=list)
+
+    @property
+    def sheet(self) -> str:
+        return " · ".join(s.sheet for s in self.sheets)
+
+    @property
+    def matched(self) -> int:
+        return sum(s.matched for s in self.sheets)
+
+    @property
+    def created(self) -> int:
+        return sum(s.created for s in self.sheets)
+
+    @property
+    def unmatched(self) -> list:
+        return [u for s in self.sheets for u in s.unmatched]
+
+
+def _sheet_key(ws) -> int:
+    """«14050917 رسمی» → 14050917; «1405089 غیر رسمی» (a day typed short) → 14050809."""
+    digits = re.sub(r"\D", "", fold(ws.title))
+    if len(digits) == 7 and digits.startswith("140"):
+        digits = digits[:6] + "0" + digits[6]
+    return int(digits) if len(digits) == 8 else 0
+
+
+def _sheet_book(title: str, default: str) -> str:
+    t = fold(title)
+    if "غیر رسمی" in t or "غيررسمی" in t.replace(" ", ""):
+        return LedgerBook.SECOND
+    if "رسمی" in t:
+        return LedgerBook.MAIN
+    return default
+
+
 def import_collections(fileobj, book: str) -> CollectionsImport:
     """
     Take «توضیحات», «بازاریاب» and «مانده بدهکاران» from finance's own
-    workbook (its newest sheet), so the notes carry over and every row can be
-    compared with what the ledger says. Customers are matched by کد تفصیل
-    (آرپا's code in CRM), then by name; nothing is created in CRM.
+    workbook, so the notes carry over and every row can be compared with
+    what the ledger says. The newest date's sheets are read; since 1405/08
+    finance keeps two per date, «رسمی» (دفتر اصلی) and «غیر رسمی» (رول
+    مارکت), and each goes to its own book; an older single sheet goes to
+    `book`.
+
+    A row is matched to the book's account by کد تفصیل, then by name. Where
+    the book was never imported whole, the older way applies: the CRM
+    customer by آرپا code or name, and an account made for it.
     """
     from openpyxl import load_workbook
-
-    from apps.crm.matching import name_key
-    from apps.crm.models import Customer, CustomerExternalRef, ExternalSource
 
     try:
         wb = load_workbook(fileobj, data_only=True)
     except Exception as exc:  # noqa: BLE001
         raise LedgerFileError("فایل اکسل خوانده نشد.") from exc
 
-    def sheet_key(ws):
-        digits = re.sub(r"\D", "", fold(ws.title))
-        return int(digits) if len(digits) == 8 else 0
+    newest = max(_sheet_key(w) for w in wb.worksheets)
+    sheets = [w for w in wb.worksheets if _sheet_key(w) == newest] if newest else [wb.worksheets[-1]]
+    result = CollectionsImport(as_of=None)
+    with transaction.atomic():
+        for ws in sheets:
+            target = _sheet_book(ws.title, book)
+            res, as_of = _import_collections_sheet(ws, target)
+            result.sheets.append(res)
+            result.as_of = result.as_of or as_of
+    return result
 
-    ws = max(wb.worksheets, key=lambda w: (sheet_key(w), wb.worksheets.index(w)))
+
+def _import_collections_sheet(ws, book: str) -> tuple[CollectionsSheet, date | None]:
+    from apps.crm.matching import name_key
+    from apps.crm.models import Customer, CustomerExternalRef, ExternalSource
+
     rows = list(ws.iter_rows(values_only=True))
     head_i, cols = None, {}
     for i, r in enumerate(rows[:10]):
@@ -970,37 +1447,66 @@ def import_collections(fileobj, book: str) -> CollectionsImport:
                     cols["name"] = j
                 elif "مانده بدهکار" in n:
                     cols["balance"] = j
+                elif n == "جمع":
+                    cols["total"] = j
                 elif "توضیح" in n:
                     cols["note"] = j
                 elif "بازاریاب" in n:
                     cols["marketer"] = j
             break
     if head_i is None or "name" not in cols:
-        raise LedgerFileError("ستون «نام طرف حساب» در برگه‌ی آخر پیدا نشد.")
+        raise LedgerFileError(f"ستون «نام طرف حساب» در برگه‌ی «{ws.title}» پیدا نشد.")
+    # «غیر رسمی» has no «مانده بدهکاران»: its «جمع» is the balance.
+    cols.setdefault("balance", cols.get("total"))
     title = " ".join(fold(c) for c in rows[0] if c) if head_i > 0 else ""
     as_of = parse_jalali(title)
-    if as_of is None and sheet_key(ws):
-        k = str(sheet_key(ws))
+    if as_of is None and _sheet_key(ws):
+        k = str(_sheet_key(ws))
         as_of = jalali.to_gregorian(int(k[:4]), int(k[4:6]), int(k[6:]))
-    result = CollectionsImport(sheet=ws.title, as_of=as_of)
+    result = CollectionsSheet(sheet=ws.title.strip(), book=book)
 
-    by_code = dict(CustomerExternalRef.objects.filter(source=ExternalSource.ARPA)
-                   .values_list("external_id", "customer_id"))
-    by_name: dict[str, list[int]] = {}
-    for cid, name in Customer.objects.values_list("id", "name_fa"):
-        by_name.setdefault(name_key(name), []).append(cid)
+    section = list(accounts(book, ignored=None).exclude(account_code=""))
+    whole_book = bool(section)
+    acc_by_code: dict[str, list[LedgerAccount]] = {}
+    acc_by_name: dict[str, list[LedgerAccount]] = {}
+    for a in section:
+        acc_by_code.setdefault(a.party_code, []).append(a)
+        acc_by_name.setdefault(name_key(a.name), []).append(a)
+        acc_by_name.setdefault(name_key(a.party_name), []).append(a)
+    if not whole_book:
+        by_code = dict(CustomerExternalRef.objects.filter(source=ExternalSource.ARPA)
+                       .values_list("external_id", "customer_id"))
+        by_name: dict[str, list[int]] = {}
+        for cid, name in Customer.objects.values_list("id", "name_fa"):
+            by_name.setdefault(name_key(name), []).append(cid)
 
     def cell(r, k):
         j = cols.get(k)
         return r[j] if j is not None and j < len(r) else None
 
-    with transaction.atomic():
-        for r in rows[head_i + 1:]:
-            name = _text(cell(r, "name"))
-            if not name or name.startswith("مجموع"):
-                continue
-            code = _text(cell(r, "code"))
-            balance = cell(r, "balance")
+    seen: set[int] = set()
+    for r in rows[head_i + 1:]:
+        name = _text(cell(r, "name"))
+        if not name or name.startswith("مجموع"):
+            continue
+        code = _text(cell(r, "code"))
+        balance = cell(r, "balance")
+        acc = None
+        if whole_book:
+            hits = acc_by_code.get(code, [])
+            if not hits:
+                key = name_key(name)
+                hits = list({a.pk: a for a in acc_by_name.get(key, [])}.values())
+                for close in (_similar, _share_words):
+                    if hits or len(key) < 4:
+                        break
+                    # «نوین طب میرزایی» for آرپا's «نوین طب زمان میرزایی».
+                    hits = list({a.pk: a for k, accs in acc_by_name.items() if close(key, k)
+                                 for a in accs}.values())
+            # «رسمی» is 12/008/002; a party may also hold an older account.
+            hits.sort(key=lambda a: a.account_code != OFFICIAL_ACCOUNT)
+            acc = hits[0] if len(hits) == 1 or (hits and hits[0].account_code == OFFICIAL_ACCOUNT) else None
+        else:
             cid = by_code.get(code)
             if cid is None:
                 key = name_key(name)
@@ -1009,21 +1515,29 @@ def import_collections(fileobj, book: str) -> CollectionsImport:
                     # The workbook writes «اجاقلو» for «آقای اجاقلو (زنجان)».
                     hits = [i for k, ids in by_name.items() if key in k for i in ids]
                 cid = hits[0] if len(hits) == 1 else None
-            if cid is None:
-                result.unmatched.append((code, name, int(_money(balance)) if balance not in (None, "") else None))
-                continue
-            acc, created = LedgerAccount.objects.get_or_create(book=book, customer_id=cid)
-            note, marketer = _text(cell(r, "note")), _text(cell(r, "marketer"))
-            if note and note != "0":
-                acc.note = note[:400]
-            if marketer:
-                acc.marketer = marketer[:100]
-            if code and not acc.party_code:
-                acc.party_code = code[:32]
-            if isinstance(balance, (int, float, Decimal)):
-                acc.manual_balance_rial = _money(balance)
-                acc.manual_as_of = as_of
-            acc.save()
-            result.matched += 1
-            result.created += int(created)
-    return result
+            if cid is not None:
+                acc, created = LedgerAccount.objects.get_or_create(book=book, customer_id=cid, account_code="")
+                result.created += int(created)
+        if acc is None:
+            result.unmatched.append((code, name, int(_money(balance)) if balance not in (None, "") else None))
+            continue
+        note, marketer = _text(cell(r, "note")), _text(cell(r, "marketer"))
+        if note and note != "0":
+            acc.note = note[:400]
+        if marketer:
+            acc.marketer = marketer[:100]
+        if code and not acc.party_code:
+            acc.party_code = code[:32]
+        if isinstance(balance, (int, float, Decimal)):
+            # Two rows for one party (finance split it): their sum.
+            prior = acc.manual_balance_rial if acc.pk in seen and acc.manual_as_of == as_of else ZERO
+            acc.manual_balance_rial = prior + _money(balance)
+            acc.manual_as_of = as_of
+        acc.save()
+        seen.add(acc.pk)
+        result.matched += 1
+    if whole_book:
+        # Not in this sheet: finance did not chase it on that date.
+        LedgerAccount.objects.filter(pk__in=[a.pk for a in section if a.pk not in seen]) \
+            .update(manual_balance_rial=None, manual_as_of=as_of)
+    return result, as_of

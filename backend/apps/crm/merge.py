@@ -101,9 +101,11 @@ def _move_accounts(primary: Customer, duplicate: Customer, moved: dict) -> None:
     """
     from apps.sales2.models import CustomerAccount, LedgerAccount
 
-    mine = set(LedgerAccount.objects.filter(customer=primary).values_list("book", flat=True))
+    # Accounts from a whole-book import are آرپا's parties, one per کد شخص,
+    # so they never clash; only the older per-customer uploads can.
+    mine = set(LedgerAccount.objects.filter(customer=primary, account_code="").values_list("book", flat=True))
     theirs = list(LedgerAccount.objects.filter(customer=duplicate))
-    clash = [a.get_book_display() for a in theirs if a.book in mine]
+    clash = [a.get_book_display() for a in theirs if not a.account_code and a.book in mine]
     if clash:
         raise MergeError(
             "هر دو مشتری در «" + "، ".join(clash) + "» حساب دفتری دارند؛ "

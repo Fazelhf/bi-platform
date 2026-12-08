@@ -3,8 +3,15 @@
 
     ledger/receivables/            the collections report (one book, or both)
     ledger/receivables/export/     the same as «گزارش وصولی».xlsx
-    ledger/preview/                read a «دفتر حساب» file, write nothing
-    ledger/import/                 replace a customer's ledger in a book
+    ledger/book-import/            a book's whole «بدهکاران تجاری» export (preview=1 writes nothing)
+    ledger/accounts/ignore/        put parties on (or take them off) the ignore list
+    ledger/changes/                key changes of the last days, and which can still be undone
+    ledger/changes/<id>/undo/      put back what a change replaced (72 hours)
+
+Reading is for whoever may open فروش ۲; every write, and undo, only for
+finance's people and the system admin (`LedgerManage`).
+    ledger/preview/                read a «دفتر حساب» file, write nothing (older, per customer)
+    ledger/import/                 replace a customer's ledger in a book (older, per customer)
     ledger/collections-import/     notes, marketers and figures from finance's workbook
     ledger/accounts/<id>/          one account settled: فاکتورها, دریافت‌ها, rows, checks
     ledger/customers/<id>/export/  one customer, both books, as a workbook
@@ -24,9 +31,9 @@ from rest_framework.views import APIView
 from apps.core.audit import log as audit_log
 from apps.core.models import AuditLog
 from apps.crm.models import Customer
-from apps.sales2 import ledger
-from apps.sales2.models import LedgerAccount, LedgerBook
-from apps.sales2.permissions import Sales2Access
+from apps.sales2 import ledger, ledger_history as history
+from apps.sales2.models import LedgerAccount, LedgerBook, LedgerChange
+from apps.sales2.permissions import LedgerManage, can_manage_ledger
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 BOOKS = (LedgerBook.MAIN, LedgerBook.SECOND)
@@ -67,7 +74,8 @@ def _iso(d) -> str | None:
 def _row_json(r: dict) -> dict:
     return {
         **{k: r[k] for k in ("id", "customer", "name", "book", "code", "codes", "accounts", "note",
-                             "marketer", "entries", "open_items", "issues", "reconciled", "has_ledger")},
+                             "marketer", "entries", "open_items", "issues", "reconciled", "has_ledger",
+                             "account_codes", "ignored", "ignored_note")},
         "buckets": {k: _s(v) for k, v in r["buckets"].items()},
         "by_book": {k: _s(v) for k, v in r["by_book"].items()},
         "prepayment": _s(r["prepayment"]), "balance": _s(r["balance"]),
@@ -77,19 +85,43 @@ def _row_json(r: dict) -> dict:
     }
 
 
+def _sources() -> list[dict]:
+    """Per book: which آرپا file is in, when it was brought in, and how far it runs."""
+    from django.db.models import Max
+
+    out = []
+    for b in BOOKS:
+        qs = LedgerAccount.objects.filter(book=b, imported_at__isnull=False)
+        latest = qs.order_by("-imported_at").first()
+        agg = qs.aggregate(last=Max("last_date"))
+        out.append({
+            "book": b, "label": ledger.SECTION_LABEL[b],
+            "file": latest.source_file if latest else "", "imported_at": latest.imported_at if latest else None,
+            "last_date": _iso(agg["last"]), "accounts": qs.count(),
+        })
+    return out
+
+
 class LedgerReceivablesView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def get(self, request):
         book = _book(request.query_params.get("book"), allow_all=True)
         as_of = _as_of(request)
-        data = ledger.report(book, as_of, _months(request))
+        show_ignored = request.query_params.get("ignored") == "1"
+        data = ledger.report(book, as_of, _months(request), ignored=show_ignored)
         rows = data["rows"]
+        ignored_qs = ledger.accounts(book, ignored=True)
+        ignored = {"count": ignored_qs.count(),
+                   "balance": _s(sum((ledger.analyse(a, as_of).balance for a in ignored_qs), Decimal(0)))}
+        finance_as_of = max(filter(None, (r["manual_as_of"] for r in rows)), default=None)
         q = request.query_params.get("q", "").strip()
         if q:
             rows = [r for r in rows if q in r["name"] or q == (r["code"] or "")]
         if request.query_params.get("open") == "1":
             rows = [r for r in rows if r["balance"] != 0 or not r["has_ledger"]]
+        if request.query_params.get("not_in_finance") == "1":
+            rows = [r for r in rows if r["manual_balance"] is None]
         keys = [c["key"] for c in data["columns"]]
         totals = {
             "buckets": {k: _s(sum((r["buckets"][k] for r in rows), Decimal(0))) for k in keys},
@@ -105,13 +137,18 @@ class LedgerReceivablesView(APIView):
                 "accounts": len(rows),
                 "with_ledger": sum(1 for r in rows if r["has_ledger"]),
                 "unreconciled": sum(1 for r in rows if r["has_ledger"] and not r["reconciled"]),
+                "not_in_finance": sum(1 for r in rows if r["manual_balance"] is None and r["balance"] != 0)
+                if finance_as_of else 0,
             },
-            "books": [{"key": k, "label": v} for k, v in LedgerBook.choices],
+            "ignored": ignored, "finance_as_of": _iso(finance_as_of),
+            "sources": _sources(),
+            "can_manage": can_manage_ledger(request.user),
+            "books": [{"key": k, "label": v} for k, v in ledger.SECTION_LABEL.items()],
         })
 
 
 class LedgerReceivablesExportView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def get(self, request):
         book = _book(request.query_params.get("book"), allow_all=True)
@@ -152,7 +189,7 @@ def _read(request) -> tuple[ledger.Parsed, str]:
 class LedgerPreviewView(APIView):
     """What the file holds and who it is probably for; writes nothing."""
 
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def post(self, request):
         parsed, name = _read(request)
@@ -171,7 +208,7 @@ class LedgerPreviewView(APIView):
 class LedgerImportView(APIView):
     """Replace one customer's ledger in one book with the file's."""
 
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def post(self, request):
         parsed, name = _read(request)
@@ -195,26 +232,116 @@ class LedgerImportView(APIView):
 class LedgerCollectionsImportView(APIView):
     """Bring «توضیحات»، «بازاریاب» and the hand-typed balances from «گزارش وصولی»."""
 
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def post(self, request):
         upload = request.FILES.get("file")
         if not upload:
             raise ValidationError({"file": "فایل «گزارش وصولی» را انتخاب کنید."})
         book = _book(request.data.get("book"))
+        before = history.collections_snapshot()
         try:
             res = ledger.import_collections(upload, book)
         except ledger.LedgerFileError as e:
             raise ValidationError({"file": str(e)})
+        history.record(LedgerChange.Kind.COLLECTIONS_IMPORT,
+                       f"«{upload.name}» — برگه‌ی {res.sheet}، {res.matched} ردیف (منتهی به {ledger.jdate(res.as_of)})",
+                       request.user, "", before)
         return Response({
             "sheet": res.sheet, "as_of": _iso(res.as_of), "matched": res.matched, "created": res.created,
             "unmatched": [{"code": c, "name": n, "balance": b} for c, n, b in res.unmatched],
+            "sheets": [{"sheet": x.sheet, "book": x.book, "matched": x.matched,
+                        "unmatched": [{"code": c, "name": n, "balance": b} for c, n, b in x.unmatched]}
+                       for x in res.sheets],
         })
+
+
+def _book_parsed_json(p: ledger.BookParsed) -> dict:
+    from collections import Counter
+
+    by_code: Counter = Counter()
+    bal_by_code: dict = {}
+    for (code, _), a in p.accounts.items():
+        by_code[code] += 1
+        bal_by_code[code] = bal_by_code.get(code, Decimal(0)) + a.balance
+    names = {code: a.account_name for (code, _), a in p.accounts.items()}
+    return {
+        "rows": p.rows, "parties": len(p.accounts),
+        "first_date": _iso(p.first_date), "last_date": _iso(p.last_date),
+        "debit": _s(p.debit), "credit": _s(p.credit),
+        "file_balance": _s(p.file_balance), "computed_balance": _s(p.computed_balance),
+        "reconciled": p.reconciled, "first_bad_row": p.first_bad_row,
+        "accounts": [{"code": c, "name": names[c], "parties": n, "balance": _s(bal_by_code[c])}
+                     for c, n in sorted(by_code.items())],
+    }
+
+
+class LedgerBookImportView(APIView):
+    """
+    A book's whole «بدهکاران تجاری» export (آرپا ‹ خروجی اکسل, .slk): every
+    party's rows at once. With preview=1 the file is read and nothing saved.
+    """
+
+    permission_classes = [LedgerManage]
+
+    def post(self, request):
+        upload = request.FILES.get("file")
+        if not upload:
+            raise ValidationError({"file": "خروجی «بدهکاران تجاری» آرپا را انتخاب کنید."})
+        book = _book(request.data.get("book"))
+        try:
+            parsed = ledger.parse_book(upload.read(), upload.name)
+        except ledger.LedgerFileError as e:
+            raise ValidationError({"file": str(e)})
+        out = {"file": upload.name, "book": book, "parsed": _book_parsed_json(parsed)}
+        if str(request.data.get("preview") or "") in ("1", "true"):
+            out["replaces"] = LedgerAccount.objects.filter(book=book, imported_at__isnull=False).count()
+            return Response(out)
+        before = history.book_snapshot(book)
+        res = ledger.save_book(parsed, book, request.user, upload.name)
+        history.record(LedgerChange.Kind.BOOK_IMPORT,
+                       f"{ledger.SECTION_LABEL[book]}: «{upload.name}» — {parsed.rows} ردیف، {res.accounts} طرف حساب "
+                       f"(تا {ledger.jdate(parsed.last_date)})", request.user, book, before)
+        anchor = LedgerAccount.objects.filter(book=book).order_by("pk").first()
+        if anchor is not None:
+            audit_log(request.user, anchor, AuditLog.Action.IMPORT,
+                      {"ledger_book_import": {"before": None,
+                                              "after": f"{ledger.BOOK_LABEL[book]} · {upload.name}: {parsed.rows} ردیف"}})
+        out.update({"accounts": res.accounts, "created": res.created, "emptied": res.emptied,
+                    "replaced_old": res.replaced_old, "linked": res.linked})
+        return Response(out)
+
+
+class LedgerIgnoreView(APIView):
+    """Put parties on the ignore list, or take them off: {ids, ignored, note}."""
+
+    permission_classes = [LedgerManage]
+
+    def post(self, request):
+        ids = [int(i) for i in request.data.get("ids") or [] if str(i).isdigit()]
+        if not ids:
+            raise ValidationError({"ids": "حسابی انتخاب نشده."})
+        flag = str(request.data.get("ignored", True)).lower() in ("1", "true")
+        note = str(request.data.get("note") or "").strip()[:200]
+        accs = list(LedgerAccount.objects.filter(pk__in=ids).exclude(ignored=flag))
+        if accs:
+            names = "، ".join(sorted({a.name for a in accs}))
+            history.record(LedgerChange.Kind.IGNORE if flag else LedgerChange.Kind.RESTORE,
+                           f"{names}" + (f" — {note}" if note else ""), request.user, accs[0].book,
+                           history.flags_snapshot(accs))
+        changed = 0
+        for acc in accs:
+            acc.ignored, acc.ignored_note = flag, note if flag else ""
+            acc.save(update_fields=["ignored", "ignored_note", "updated_at"])
+            audit_log(request.user, acc, AuditLog.Action.UPDATE,
+                      {"ignored": {"before": not flag, "after": flag}})
+            changed += 1
+        return Response({"changed": changed, "ignored": flag})
 
 
 def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
     acc = a.account
-    info = ledger.sales_invoices([acc.customer_id]) if acc.book == LedgerBook.MAIN else {}
+    info = ledger.sales_invoices([acc.customer_id]) if acc.book == LedgerBook.MAIN and acc.customer_id else {}
     names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == "opening" else f"ردیف {i.row_no}"))
              for i in a.items}
     items = []
@@ -237,7 +364,9 @@ def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
     return {
         "account": {
             "id": acc.pk, "book": acc.book, "book_label": acc.get_book_display(), "customer": acc.customer_id,
-            "name": acc.customer.name_fa, "party_code": acc.party_code, "note": acc.note, "marketer": acc.marketer,
+            "name": acc.name, "party_code": acc.party_code, "party_name": acc.party_name,
+            "account_code": acc.account_code, "ignored": acc.ignored, "ignored_note": acc.ignored_note,
+            "note": acc.note, "marketer": acc.marketer,
             "source_file": acc.source_file, "imported_at": acc.imported_at,
             "first_date": _iso(acc.first_date), "last_date": _iso(acc.last_date), "opening": _s(acc.opening_rial),
             "manual_balance": _s(acc.manual_balance_rial), "manual_as_of": _iso(acc.manual_as_of),
@@ -263,7 +392,7 @@ def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
 
 
 class LedgerAccountView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def get(self, request, pk):
         acc = get_object_or_404(LedgerAccount.objects.select_related("customer"), pk=pk)
@@ -272,24 +401,36 @@ class LedgerAccountView(APIView):
 
     def patch(self, request, pk):
         acc = get_object_or_404(LedgerAccount, pk=pk)
-        before = {f: getattr(acc, f) for f in ("note", "marketer", "party_code")}
-        for f, n in (("note", 400), ("marketer", 100), ("party_code", 32)):
+        before = {f: getattr(acc, f) for f in ("note", "marketer", "party_code", "ignored", "ignored_note")}
+        snap_flags = history.flags_snapshot([acc])
+        snap_edit = history.edit_snapshot(acc, ("note", "marketer", "party_code"))
+        for f, n in (("note", 400), ("marketer", 100), ("party_code", 32), ("ignored_note", 200)):
             if f in request.data:
                 setattr(acc, f, str(request.data.get(f) or "").strip()[:n])
+        if "ignored" in request.data:
+            acc.ignored = str(request.data.get("ignored")).lower() in ("1", "true")
         acc.save()
+        if before["ignored"] != acc.ignored:
+            history.record(LedgerChange.Kind.IGNORE if acc.ignored else LedgerChange.Kind.RESTORE,
+                           acc.name, request.user, acc.book, snap_flags)
+        if any(before[f] != getattr(acc, f) for f in ("note", "marketer", "party_code")):
+            history.record(LedgerChange.Kind.EDIT, f"{acc.name}: {acc.note or '—'}", request.user, acc.book, snap_edit)
         audit_log(request.user, acc, AuditLog.Action.UPDATE,
                   {f: {"before": before[f], "after": getattr(acc, f)} for f in before if before[f] != getattr(acc, f)})
-        return Response({"id": acc.pk, "note": acc.note, "marketer": acc.marketer, "party_code": acc.party_code})
+        return Response({"id": acc.pk, "note": acc.note, "marketer": acc.marketer, "party_code": acc.party_code,
+                         "ignored": acc.ignored, "ignored_note": acc.ignored_note})
 
     def delete(self, request, pk):
-        acc = get_object_or_404(LedgerAccount, pk=pk)
+        acc = get_object_or_404(LedgerAccount.objects.prefetch_related("entries"), pk=pk)
+        history.record(LedgerChange.Kind.DELETE, f"{acc.get_book_display()} · {acc.name}", request.user, acc.book,
+                       {"accounts": history.dump_accounts([acc])})
         audit_log(request.user, acc, AuditLog.Action.DELETE, {"entries": {"before": acc.entries.count(), "after": 0}})
         acc.delete()
         return Response(status=204)
 
 
 class LedgerCustomerExportView(APIView):
-    permission_classes = [Sales2Access]
+    permission_classes = [LedgerManage]
 
     def get(self, request, pk):
         customer = get_object_or_404(Customer, pk=pk)
@@ -297,3 +438,53 @@ class LedgerCustomerExportView(APIView):
         resp = HttpResponse(ledger.customer_workbook(customer, as_of), content_type=XLSX)
         resp["Content-Disposition"] = f'attachment; filename="statement-{pk}-{ledger.jdate(as_of).replace("/", "")}.xlsx"'
         return resp
+
+
+class LedgerChangesView(APIView):
+    """The last 30 days of key changes, newest first; which can still be undone and until when."""
+
+    permission_classes = [LedgerManage]
+
+    def get(self, request):
+        from datetime import timedelta
+
+        history.prune()
+        now = timezone.now()
+        rows = LedgerChange.objects.filter(created_at__gte=now - timedelta(days=30)) \
+            .select_related("user", "undone_by")[:200]
+        manage = can_manage_ledger(request.user)
+
+        def who(u):
+            return (u.display_name_fa or u.get_username()) if u else ""
+
+        return Response({
+            "window_hours": int(LedgerChange.UNDO_WINDOW.total_seconds() // 3600),
+            "can_manage": manage,
+            "changes": [{
+                "id": c.pk, "kind": c.kind, "kind_label": c.get_kind_display(), "book": c.book,
+                "book_label": ledger.SECTION_LABEL.get(c.book, "") if c.book else "",
+                "summary": c.summary, "created_at": c.created_at, "user": who(c.user),
+                "undone_at": c.undone_at, "undone_by": who(c.undone_by),
+                "undo_until": c.created_at + LedgerChange.UNDO_WINDOW,
+                "undoable": manage and history.undoable(c, now),
+                "blocked_by": (lambda b: b and b.pk)(history.blocking(c)) if c.undone_at is None else None,
+            } for c in rows],
+        })
+
+
+class LedgerUndoView(APIView):
+    """Put back what one change replaced."""
+
+    permission_classes = [LedgerManage]
+
+    def post(self, request, pk):
+        change = get_object_or_404(LedgerChange, pk=pk)
+        try:
+            message = history.undo(change, request.user)
+        except history.UndoError as e:
+            raise ValidationError({"detail": str(e)})
+        anchor = LedgerAccount.objects.order_by("pk").first()
+        if anchor is not None:
+            audit_log(request.user, anchor, AuditLog.Action.UPDATE,
+                      {"ledger_undo": {"before": f"{change.get_kind_display()}: {change.summary}", "after": "برگشت"}})
+        return Response({"id": change.pk, "message": message})

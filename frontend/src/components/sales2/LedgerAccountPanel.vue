@@ -10,7 +10,7 @@ import { faDigits, isoToJalali } from "@/utils/jalali";
  * every دریافت with the فاکتورها it went to, the ledger itself with آرپا's
  * «مانده» beside the computed one, and every place they disagree.
  */
-const props = defineProps<{ accounts: number[]; customer: number; asOf: string }>();
+const props = defineProps<{ accounts: number[]; customer: number | null; asOf: string; canManage?: boolean }>();
 const emit = defineEmits<{ (e: "close"): void; (e: "changed"): void }>();
 
 const FA = new Intl.NumberFormat("fa-IR");
@@ -88,6 +88,7 @@ async function remove() {
 
 async function exportCustomer() {
   try {
+    if (!props.customer) return;
     const blob = await sales2Api.ledgerCustomerExport(props.customer, props.asOf);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -132,8 +133,8 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
             @click="pickAccount(i)"
           >{{ x.account.book_label }}</button>
         </div>
-        <button class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700" @click="exportCustomer">صورت مطالبات (اکسل)</button>
-        <button class="rounded-xl px-3 py-2 text-sm text-red-500 hover:bg-red-50" @click="remove">حذف</button>
+        <button v-if="customer" class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700" @click="exportCustomer">صورت مطالبات (اکسل)</button>
+        <button v-if="canManage" class="rounded-xl px-3 py-2 text-sm text-red-500 hover:bg-red-50" @click="remove">حذف</button>
         <button class="rounded-xl px-2 py-2 text-slate-400 hover:bg-slate-100" title="بستن" @click="emit('close')">✕</button>
       </div>
 
@@ -162,7 +163,7 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-end gap-2">
+      <div v-if="canManage" class="flex flex-wrap items-end gap-2">
         <label class="flex-1 min-w-[220px] text-xs text-slate-500">توضیحات
           <input v-model="note" class="mt-1 w-full bg-slate-100 rounded-lg px-3 py-2 text-sm text-ink outline-none" />
         </label>

@@ -35,3 +35,33 @@ class Sales2Access(BasePermission):
 
     def has_permission(self, request, view):
         return can_use_sales2(request.user)
+
+
+def can_manage_ledger(user) -> bool:
+    """
+    Who may change مطالبات طبق دفتر آرپا: bring in آرپا's files and finance's
+    workbook, put parties on the ignore list, delete an account, write its
+    notes — and undo any of it. Finance's own people and the system admin;
+    everyone else who may open فروش ۲ only reads.
+    """
+    from apps.accounts.models import Role
+
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return bool(
+        user.is_superuser or user.role == Role.ADMIN
+        or (user.department == "finance" and user.role != Role.VIEWER)
+    )
+
+
+class LedgerManage(BasePermission):
+    """Reading needs فروش ۲; every write to the ledger also needs finance or admin."""
+
+    message = "کنار گذاشتن، حذف و ورود فایل مطالبات فقط برای کارشناسان مالی و مدیر سامانه است."
+
+    def has_permission(self, request, view):
+        if not can_use_sales2(request.user):
+            return False
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        return can_manage_ledger(request.user)

@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
-import { sales2Api, type LedgerBook, type LedgerIssue, type LedgerParsed } from "@/api/sales2";
-import CustomerSearch from "./CustomerSearch.vue";
+import { ref } from "vue";
+import { sales2Api, type LedgerBook, type LedgerBookImportResult } from "@/api/sales2";
 import { apiError } from "@/components/crm/formError";
 import { toast } from "@/composables/useUi";
 import { faDigits, isoToJalali } from "@/utils/jalali";
@@ -9,98 +8,79 @@ import { faDigits, isoToJalali } from "@/utils/jalali";
 /**
  * Bringing files in.
  *
- * «دفتر حساب»: آرپا exports one customer per file, so several can be dropped
- * at once; each is read first (nothing saved), its customer guessed from the
- * file name («اجاقلو.xlsx»), and saved only when a person has confirmed the
- * customer and the book. Saving replaces that customer's ledger in that book.
+ * «بدهکاران تجاری»: one آرپا export per book (رسمی = پیشگامان, غیر رسمی =
+ * رول مارکت) holding every party. Each file is read first and its totals
+ * shown — rows, parties, and whether آرپا's running «مانده» agrees on every
+ * row — and saved only when a person confirms. Saving replaces that book.
  *
- * «گزارش وصولی»: finance's own workbook — its newest sheet gives each
- * customer's توضیحات، بازاریاب and the hand-typed مانده, kept beside the
- * computed one so any difference shows.
+ * «گزارش وصولی»: finance's own workbook — its newest date's «رسمی» and
+ * «غیر رسمی» sheets give each party's توضیحات، بازاریاب and the hand-typed
+ * مانده, kept beside the computed one so any difference shows.
  */
-const props = defineProps<{ book: LedgerBook }>();
 const emit = defineEmits<{ (e: "imported"): void }>();
 
 const FA = new Intl.NumberFormat("fa-IR");
 const fa = (v: number | string | null | undefined) => FA.format(Math.round(Number(v ?? 0)));
+const bal = (v: number | string | null | undefined) => {
+  const n = Math.round(Number(v ?? 0));
+  return n ? `${FA.format(Math.abs(n))} ${n > 0 ? "بد" : "بس"}` : "۰";
+};
 const jd = (iso: string | null) => {
   const j = iso ? isoToJalali(iso) : null;
   return j ? faDigits(`${j.jy}/${String(j.jm).padStart(2, "0")}/${String(j.jd).padStart(2, "0")}`) : "—";
 };
 
-interface Pending {
-  file: File;
-  book: LedgerBook;
-  customer: number | null;
-  customerLabel: string;
-  parsed: LedgerParsed | null;
-  suggestions: { id: number; name: string }[];
-  error: string;
+const BOOKS: { key: LedgerBook; label: string; hint: string }[] = [
+  { key: "main", label: "رسمی — دفتر اصلی", hint: "فایل پیشگامان" },
+  { key: "second", label: "غیر رسمی — رول مارکت", hint: "فایل رول مارکت" },
+];
+
+interface Slot {
+  file: File | null;
+  preview: LedgerBookImportResult | null;
+  done: LedgerBookImportResult | null;
   busy: boolean;
-  done: { balance: string; reconciled: boolean; issues: LedgerIssue[] } | null;
+  error: string;
+}
+const slots = ref<Record<LedgerBook, Slot>>({
+  main: { file: null, preview: null, done: null, busy: false, error: "" },
+  second: { file: null, preview: null, done: null, busy: false, error: "" },
+});
+
+async function pick(book: LedgerBook, e: Event) {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  (e.target as HTMLInputElement).value = "";
+  if (!file) return;
+  const s = slots.value[book];
+  Object.assign(s, { file, preview: null, done: null, error: "", busy: true });
+  try {
+    s.preview = await sales2Api.ledgerBookImport(file, book, true);
+  } catch (err) {
+    s.error = apiError(err);
+  } finally {
+    s.busy = false;
+  }
 }
 
-const mode = ref<"ledger" | "collections">("ledger");
-const pending = ref<Pending[]>([]);
-const ledgerInput = ref<HTMLInputElement | null>(null);
-const collectionsBook = ref<LedgerBook>(props.book);
-watch(() => props.book, (b) => { collectionsBook.value = b; });
+async function save(book: LedgerBook) {
+  const s = slots.value[book];
+  if (!s.file || !s.preview) return;
+  s.busy = true;
+  s.error = "";
+  try {
+    s.done = await sales2Api.ledgerBookImport(s.file, book);
+    toast.success(`${BOOKS.find((b) => b.key === book)?.label}: ${fa(s.done.parsed.rows)} ردیف، ${fa(s.done.accounts)} طرف حساب وارد شد`);
+    emit("imported");
+  } catch (err) {
+    s.error = apiError(err);
+  } finally {
+    s.busy = false;
+  }
+}
+
 const collectionsResult = ref<Awaited<ReturnType<typeof sales2Api.ledgerCollectionsImport>> | null>(null);
 const collectionsBusy = ref(false);
 const collectionsError = ref("");
-
-async function addFiles(e: Event) {
-  const files = Array.from((e.target as HTMLInputElement).files ?? []);
-  (e.target as HTMLInputElement).value = "";
-  for (const file of files) {
-    const p: Pending = {
-      file, book: props.book, customer: null, customerLabel: "", parsed: null, suggestions: [],
-      error: "", busy: true, done: null,
-    };
-    pending.value.push(p);
-    const item = pending.value[pending.value.length - 1];
-    try {
-      const res = await sales2Api.ledgerPreview(file, item.book);
-      item.parsed = res.parsed;
-      item.suggestions = res.suggestions;
-      if (res.suggestions.length === 1) {
-        item.customer = res.suggestions[0].id;
-        item.customerLabel = res.suggestions[0].name;
-      }
-    } catch (err) {
-      item.error = apiError(err);
-    } finally {
-      item.busy = false;
-    }
-  }
-}
-
-function choose(p: Pending, s: { id: number; name: string }) {
-  p.customer = s.id;
-  p.customerLabel = s.name;
-}
-
-async function save(p: Pending) {
-  if (!p.customer || !p.parsed) return;
-  p.busy = true;
-  p.error = "";
-  try {
-    const res = await sales2Api.ledgerImport(p.file, p.book, p.customer);
-    p.done = { balance: res.balance, reconciled: res.reconciled, issues: res.issues };
-    toast.success(`دفتر «${res.name}» وارد شد: ${fa(res.parsed.rows)} ردیف، مانده ${fa(res.balance)}`);
-    emit("imported");
-  } catch (err) {
-    p.error = apiError(err);
-  } finally {
-    p.busy = false;
-  }
-}
-
-async function saveAll() {
-  for (const p of pending.value) {
-    if (!p.done && p.customer && p.parsed && !p.busy) await save(p);
-  }
-}
 
 async function importCollections(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
@@ -109,7 +89,7 @@ async function importCollections(e: Event) {
   collectionsBusy.value = true;
   collectionsError.value = "";
   try {
-    collectionsResult.value = await sales2Api.ledgerCollectionsImport(file, collectionsBook.value);
+    collectionsResult.value = await sales2Api.ledgerCollectionsImport(file, "main");
     emit("imported");
   } catch (err) {
     collectionsError.value = apiError(err);
@@ -117,107 +97,91 @@ async function importCollections(e: Event) {
     collectionsBusy.value = false;
   }
 }
+
+const bookLabel = (b: LedgerBook) => (b === "main" ? "رسمی" : "غیر رسمی");
 </script>
 
 <template>
-  <div class="bg-surface rounded-card shadow-soft p-4 space-y-4">
-    <div class="flex flex-wrap gap-2">
-      <button
-        class="rounded-xl px-3 py-1.5 text-sm"
-        :class="mode === 'ledger' ? 'bg-panel text-white' : 'bg-slate-100 text-slate-600'"
-        @click="mode = 'ledger'"
-      >دفتر حساب مشتری (آرپا)</button>
-      <button
-        class="rounded-xl px-3 py-1.5 text-sm"
-        :class="mode === 'collections' ? 'bg-panel text-white' : 'bg-slate-100 text-slate-600'"
-        @click="mode = 'collections'"
-      >گزارش وصولی دستی</button>
-    </div>
-
-    <!-- ---- دفتر حساب ---- -->
-    <template v-if="mode === 'ledger'">
+  <div class="bg-surface rounded-card shadow-soft p-4 space-y-5">
+    <!-- ---- بدهکاران تجاری ---- -->
+    <section class="space-y-3">
+      <h3 class="font-bold text-ink text-sm">۱. بدهکاران تجاری از آرپا</h3>
       <p class="text-xs text-slate-500 leading-6">
-        در آرپا «دفتر حساب» هر طرف حساب را با ستون‌های شماره سند، تاریخ سند، مبلغ بدهکار، مبلغ بستانکار، مانده، وضعیت و شرح ردیف سند
-        خروجی اکسل بگیرید. چند فایل را با هم می‌شود انتخاب کرد؛ مشتری از نام فایل حدس زده می‌شود. ورود دوباره، دفتر قبلی همان مشتری در همان دفتر را جایگزین می‌کند.
+        در هر دفتر آرپا گزارش «بدهکاران تجاری» (همه‌ی اشخاص) را خروجی اکسل بگیرید و همان فایل ‎.slk‎ را اینجا بدهید.
+        ورود دوباره، کل آن دفتر را با فایل تازه جایگزین می‌کند. توضیحات و فهرست کنار گذاشته‌ها می‌ماند.
       </p>
-      <div class="flex flex-wrap items-center gap-2">
-        <input ref="ledgerInput" type="file" accept=".xlsx,.xlsm" multiple class="hidden" @change="addFiles" />
-        <button class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700" @click="ledgerInput?.click()">انتخاب فایل‌ها…</button>
-        <button
-          v-if="pending.some((p) => !p.done && p.customer && p.parsed)"
-          class="rounded-xl px-4 py-2 text-sm bg-panel text-white" @click="saveAll"
-        >ثبت همه</button>
-        <button v-if="pending.length" class="text-xs text-slate-400" @click="pending = []">پاک کردن فهرست</button>
-      </div>
-
-      <div v-for="(p, i) in pending" :key="i" class="border border-slate-100 rounded-xl p-3 space-y-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="font-medium text-ink text-sm">{{ p.file.name }}</span>
-          <span v-if="p.busy" class="text-xs text-slate-400">در حال خواندن…</span>
-          <span v-if="p.done" class="text-xs" :class="p.done.reconciled ? 'text-emerald-600' : 'text-red-600'">
-            {{ p.done.reconciled ? "✓ ثبت شد و با مانده‌ی آرپا می‌خواند" : "ثبت شد ولی با مانده‌ی آرپا نمی‌خواند" }}
-            · مانده {{ fa(p.done.balance) }}
-          </span>
-        </div>
-        <p v-if="p.error" class="bg-red-50 text-red-600 text-xs rounded-lg px-2 py-1">{{ p.error }}</p>
-        <div v-if="p.parsed" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-          <span>{{ fa(p.parsed.rows) }} ردیف · از {{ jd(p.parsed.first_date) }} تا {{ jd(p.parsed.last_date) }}</span>
-          <span>فاکتور {{ fa(p.parsed.invoices) }} · دریافت {{ fa(p.parsed.receipts) }}<template v-if="p.parsed.returns"> · برگشت {{ fa(p.parsed.returns) }}</template><template v-if="p.parsed.other"> · سایر {{ fa(p.parsed.other) }}</template></span>
-          <span>قبل از دوره {{ fa(p.parsed.opening) }} · بدهکار {{ fa(p.parsed.debit) }} · بستانکار {{ fa(p.parsed.credit) }}</span>
-          <span class="text-ink">مانده آرپا {{ fa(p.parsed.file_balance) }}</span>
-        </div>
-        <div v-if="p.parsed && !p.done" class="flex flex-wrap items-start gap-2">
-          <select v-model="p.book" class="bg-slate-100 rounded-lg px-2 py-2 text-sm text-ink">
-            <option value="main">دفتر اصلی</option>
-            <option value="second">دفتر دوم (رول مارکت)</option>
-          </select>
-          <div class="flex-1 min-w-[220px]">
-            <CustomerSearch v-model="p.customer" :label="p.customerLabel" @picked="(c) => (p.customerLabel = c?.name_fa ?? '')" />
-            <div v-if="p.suggestions.length > 1 && !p.customer" class="flex flex-wrap gap-1 mt-1">
-              <button
-                v-for="s in p.suggestions" :key="s.id"
-                class="text-xs rounded-lg bg-sky-50 text-sky-700 px-2 py-1" @click="choose(p, s)"
-              >{{ s.name }}</button>
-            </div>
+      <div class="grid md:grid-cols-2 gap-3">
+        <div v-for="b in BOOKS" :key="b.key" class="border border-slate-100 rounded-xl p-3 space-y-2">
+          <div class="flex items-center gap-2">
+            <span class="font-medium text-ink text-sm">{{ b.label }}</span>
+            <span class="text-xs text-slate-400">{{ b.hint }}</span>
+            <span class="flex-1" />
+            <label class="rounded-xl px-3 py-1.5 text-sm bg-slate-100 text-slate-700 cursor-pointer">
+              {{ slots[b.key].busy ? "در حال خواندن…" : slots[b.key].file ? "فایل دیگر…" : "انتخاب فایل…" }}
+              <input type="file" accept=".slk,.xlsx" class="hidden" :disabled="slots[b.key].busy" @change="pick(b.key, $event)" />
+            </label>
           </div>
-          <button
-            class="rounded-xl px-4 py-2 text-sm bg-panel text-white" :disabled="!p.customer || p.busy"
-            @click="save(p)"
-          >ثبت</button>
+          <p v-if="slots[b.key].file" class="text-xs text-slate-500">{{ slots[b.key].file!.name }}</p>
+          <p v-if="slots[b.key].error" class="bg-red-50 text-red-600 text-xs rounded-lg px-2 py-1">{{ slots[b.key].error }}</p>
+          <template v-if="slots[b.key].preview">
+            <div class="text-xs text-slate-600 space-y-1">
+              <p>
+                {{ fa(slots[b.key].preview!.parsed.rows) }} ردیف · {{ fa(slots[b.key].preview!.parsed.parties) }} طرف حساب ·
+                از {{ jd(slots[b.key].preview!.parsed.first_date) }} تا {{ jd(slots[b.key].preview!.parsed.last_date) }}
+              </p>
+              <p v-for="a in slots[b.key].preview!.parsed.accounts" :key="a.code">
+                <span class="ltr-nums">{{ faDigits(a.code) }}</span> {{ a.name }}: {{ fa(a.parties) }} طرف حساب، مانده {{ bal(a.balance) }}
+              </p>
+              <p :class="slots[b.key].preview!.parsed.reconciled ? 'text-emerald-600' : 'text-red-600'">
+                <template v-if="slots[b.key].preview!.parsed.reconciled">
+                  ✓ مانده‌ی آرپا در همه‌ی ردیف‌ها می‌خواند: {{ bal(slots[b.key].preview!.parsed.file_balance) }}
+                </template>
+                <template v-else>
+                  ✗ از ردیف {{ fa(slots[b.key].preview!.parsed.first_bad_row) }} جمع ردیف‌ها با «مانده»ی آرپا نمی‌خواند؛ فایل کامل نیست.
+                </template>
+              </p>
+            </div>
+            <div v-if="!slots[b.key].done" class="flex items-center gap-2">
+              <button
+                class="rounded-xl px-4 py-2 text-sm bg-panel text-white" :disabled="slots[b.key].busy"
+                @click="save(b.key)"
+              >ثبت و جایگزینی دفتر</button>
+              <span v-if="slots[b.key].preview!.replaces" class="text-xs text-amber-600">
+                جای {{ fa(slots[b.key].preview!.replaces) }} حساب فعلی این دفتر را می‌گیرد
+              </span>
+            </div>
+            <p v-else class="text-xs text-emerald-600">
+              ✓ ثبت شد: {{ fa(slots[b.key].done!.accounts) }} طرف حساب ({{ fa(slots[b.key].done!.created) }} تازه)،
+              {{ fa(slots[b.key].done!.linked) }} به مشتری CRM وصل شد<template v-if="slots[b.key].done!.emptied">،
+              {{ fa(slots[b.key].done!.emptied) }} حساب دیگر در فایل نبود و صفر شد</template>.
+            </p>
+          </template>
         </div>
-        <ul v-if="p.done?.issues.length" class="text-xs space-y-0.5">
-          <li v-for="(x, j) in p.done.issues" :key="j" :class="x.level === 'error' ? 'text-red-600' : x.level === 'warn' ? 'text-amber-600' : 'text-slate-500'">
-            {{ x.message }}
-          </li>
-        </ul>
       </div>
-    </template>
+    </section>
 
     <!-- ---- گزارش وصولی ---- -->
-    <template v-else>
+    <section class="space-y-3 border-t border-slate-100 pt-4">
+      <h3 class="font-bold text-ink text-sm">۲. گزارش وصولی حسابداری (برای مقایسه)</h3>
       <p class="text-xs text-slate-500 leading-6">
-        فایل «گزارش وصولی» که تا امروز دستی پر می‌شد: از جدیدترین برگه، توضیحات و بازاریاب هر مشتری می‌آید و مانده‌ی دستی کنار مانده‌ی محاسبه‌شده می‌نشیند تا اختلاف دیده شود.
-        مشتری با کد تفصیل آرپا و بعد با نام پیدا می‌شود؛ مشتری تازه‌ای ساخته نمی‌شود.
+        فایل هفتگی حسابداری: از برگه‌های جدیدترین تاریخ، «رسمی» به دفتر اصلی و «غیر رسمی» به رول مارکت می‌رود.
+        توضیحات و بازاریاب می‌آید و مانده‌ی حسابداری کنار مانده‌ی آرپا می‌نشیند تا اختلاف دیده شود.
       </p>
-      <div class="flex flex-wrap items-center gap-2">
-        <select v-model="collectionsBook" class="bg-slate-100 rounded-lg px-2 py-2 text-sm text-ink">
-          <option value="main">دفتر اصلی</option>
-          <option value="second">دفتر دوم (رول مارکت)</option>
-        </select>
-        <label class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700 cursor-pointer">
-          {{ collectionsBusy ? "در حال خواندن…" : "انتخاب فایل گزارش وصولی…" }}
-          <input type="file" accept=".xlsx,.xlsm" class="hidden" :disabled="collectionsBusy" @change="importCollections" />
-        </label>
-      </div>
+      <label class="inline-block rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700 cursor-pointer">
+        {{ collectionsBusy ? "در حال خواندن…" : "انتخاب فایل گزارش وصولی…" }}
+        <input type="file" accept=".xlsx,.xlsm" class="hidden" :disabled="collectionsBusy" @change="importCollections" />
+      </label>
       <p v-if="collectionsError" class="bg-red-50 text-red-600 text-xs rounded-lg px-2 py-1">{{ collectionsError }}</p>
       <div v-if="collectionsResult" class="text-sm space-y-2">
-        <p class="text-ink">
-          برگه‌ی {{ faDigits(collectionsResult.sheet) }} (منتهی به {{ jd(collectionsResult.as_of) }}):
-          {{ fa(collectionsResult.matched) }} مشتری پیدا شد<template v-if="collectionsResult.unmatched.length">، {{ fa(collectionsResult.unmatched.length) }} پیدا نشد</template>.
-        </p>
+        <p class="text-ink">منتهی به {{ jd(collectionsResult.as_of) }}:</p>
+        <ul class="text-xs text-slate-600 space-y-0.5">
+          <li v-for="x in collectionsResult.sheets" :key="x.sheet">
+            برگه‌ی «{{ faDigits(x.sheet) }}» → {{ bookLabel(x.book) }}: {{ fa(x.matched) }} ردیف پیدا شد<template v-if="x.unmatched.length">، {{ fa(x.unmatched.length) }} پیدا نشد</template>
+          </li>
+        </ul>
         <div v-if="collectionsResult.unmatched.length" class="max-h-56 overflow-y-auto border border-slate-100 rounded-xl">
           <table class="w-full text-xs">
-            <tr class="bg-slate-50 text-slate-500"><th class="text-right px-2 py-1.5">کد</th><th class="text-right px-2">نام</th><th class="text-right px-2">مانده دستی</th></tr>
+            <tr class="bg-slate-50 text-slate-500"><th class="text-right px-2 py-1.5">کد</th><th class="text-right px-2">نام</th><th class="text-right px-2">مانده حسابداری</th></tr>
             <tr v-for="u in collectionsResult.unmatched" :key="u.code + u.name" class="border-t border-slate-100">
               <td class="px-2 py-1 ltr-nums">{{ faDigits(u.code) }}</td><td class="px-2">{{ u.name }}</td>
               <td class="px-2 ltr-nums">{{ u.balance === null ? "" : fa(u.balance) }}</td>
@@ -225,9 +189,9 @@ async function importCollections(e: Event) {
           </table>
         </div>
         <p v-if="collectionsResult.unmatched.length" class="text-xs text-slate-500">
-          این‌ها در CRM با این کد یا نام نیستند؛ با ورود دفتر حسابشان و انتخاب دستی مشتری اضافه می‌شوند.
+          این‌ها با این کد یا نام در فایل آرپای آن دفتر نیستند.
         </p>
       </div>
-    </template>
+    </section>
   </div>
 </template>

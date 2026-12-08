@@ -7,58 +7,88 @@ import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import { apiError } from "@/components/crm/formError";
+import { prompt, toast } from "@/composables/useUi";
 import { faDigits, isoToJalali, todayIso } from "@/utils/jalali";
 import LedgerImportPanel from "./LedgerImportPanel.vue";
 import LedgerAccountPanel from "./LedgerAccountPanel.vue";
+import LedgerHistoryPanel from "./LedgerHistoryPanel.vue";
+import {
+  MIN_STEPS, NO_FILTERS, activeCount, applyFilters, financeDiff, loadView, saveView, sortRows, totalsOf,
+  type LedgerFilters, type SortDir, type SortKey,
+} from "./ledgerView";
 
 /**
  * مطالبات طبق دفتر آرپا — «گزارش وصولی», computed instead of typed.
  *
- * Each customer's آرپا ledger is uploaded once (and again whenever it moves);
- * every دریافت settles the فاکتور its description names, and what is left
- * of each فاکتور is put in the column of its month. دفتر اصلی and دفتر دوم
- * (رول مارکت) are separate books with separate balances; «هر دو» adds them.
- * Every row says whether the computed balance agrees with آرپا's own «مانده».
+ * Each book's «بدهکاران تجاری» export from آرپا is brought in whole; every
+ * دریافت settles the فاکتور its description names, and what is left of each
+ * فاکتور is put in the column of its month. «رسمی» (دفتر اصلی / پیشگامان)
+ * and «غیر رسمی» (رول مارکت) are separate books; «هر دو» adds them.
+ *
+ * Looking: every column sorts on a click; the filter bar narrows by side,
+ * size, age, finance's report, marketer, CRM link and account 001, and the
+ * totals follow what is on screen. The view is remembered on this browser.
+ *
+ * Changing — imports, the ignore list, deleting — is for finance and the
+ * system admin only (`can_manage`), and each change can be undone for 72
+ * hours from «تاریخچه و بازگردانی».
  */
 const FA = new Intl.NumberFormat("fa-IR");
 const fa = (v: number | string | null | undefined) => FA.format(Math.round(Number(v ?? 0)));
-const blank = (v: string | null | undefined) => (Number(v ?? 0) ? fa(v) : "");
+const blank = (v: number | string | null | undefined) => (Number(v ?? 0) ? fa(v) : "");
 /** A balance as آرپا prints it: the amount, and «بد» (بدهکار) or «بس» (بستانکار). */
 const bal = (v: number | string | null | undefined) => {
   const n = Math.round(Number(v ?? 0));
   return n ? `${FA.format(Math.abs(n))} ${n > 0 ? "بد" : "بس"}` : "۰";
 };
-const balBlank = (v: string | null | undefined) => (Number(v ?? 0) ? bal(v) : "");
+const balBlank = (v: number | string | null | undefined) => (Number(v ?? 0) ? bal(v) : "");
+/** A tile figure: in میلیارد once it is that large; the exact amount goes in the tooltip. */
+const short = (v: number | string | null | undefined, signed = false) => {
+  const n = Math.round(Number(v ?? 0));
+  const side = signed && n ? (n > 0 ? " بد" : " بس") : "";
+  const a = signed ? Math.abs(n) : n;
+  if (Math.abs(a) < 1e9) return FA.format(a) + side;
+  return new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 1 }).format(a / 1e9) + " میلیارد" + side;
+};
 const jd = (iso: string | null | undefined) => {
   const j = iso ? isoToJalali(iso) : null;
   return j ? faDigits(`${j.jy}/${String(j.jm).padStart(2, "0")}/${String(j.jd).padStart(2, "0")}`) : "—";
 };
 
 const BOOKS: { key: LedgerBookFilter; label: string }[] = [
-  { key: "main", label: "دفتر اصلی" },
-  { key: "second", label: "دفتر دوم (رول مارکت)" },
-  { key: "all", label: "هر دو دفتر" },
+  { key: "main", label: "رسمی (دفتر اصلی)" },
+  { key: "second", label: "غیر رسمی (رول مارکت)" },
+  { key: "all", label: "هر دو" },
 ];
 
+// ---- what the server is asked for ------------------------------------------
+const saved = loadView();
 const book = ref<LedgerBookFilter>("main");
 const asOf = ref(todayIso());
-const months = ref(11);
+const months = ref(saved.months ?? 11);
 const q = ref("");
 const onlyOpen = ref(true);
+/** The ignore list itself, to bring a party back. */
+const showIgnored = ref(false);
 const data = ref<LedgerReport | null>(null);
 const loading = ref(true);
 const error = ref("");
-const showImport = ref(false);
+const panel = ref<"" | "import" | "history">("");
 const selected = ref<LedgerRow | null>(null);
 const exporting = ref(false);
+const canManage = computed(() => !!data.value?.can_manage);
 
 async function load() {
   loading.value = true;
   error.value = "";
   try {
+    const first = data.value === null;
     data.value = await sales2Api.ledgerReceivables({
       book: book.value, as_of: asOf.value, months: months.value, q: q.value.trim(), open: onlyOpen.value ? 1 : "",
+      ignored: showIgnored.value ? 1 : "",
     });
+    // Nothing brought in yet: the import is the only thing to do.
+    if (first && data.value.can_manage && !data.value.sources.some((s) => s.imported_at)) panel.value = "import";
   } catch (e) {
     error.value = apiError(e);
   } finally {
@@ -68,8 +98,68 @@ async function load() {
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 watch(q, () => { clearTimeout(timer); timer = setTimeout(load, 300); });
-watch([book, asOf, months, onlyOpen], () => { selected.value = null; load(); });
+watch([book, asOf, months, onlyOpen, showIgnored], () => { selected.value = null; load(); });
 onMounted(load);
+
+// ---- how it is looked at -----------------------------------------------------
+const filters = ref<LedgerFilters>({ ...NO_FILTERS, ...(saved.filters ?? {}) });
+const sortKey = ref<SortKey>(saved.sortKey ?? "balance");
+const sortDir = ref<SortDir>(saved.sortDir ?? "desc");
+const showFilters = ref(activeCount(filters.value) > 0);
+watch([filters, sortKey, sortDir, months], () => saveView({
+  filters: filters.value, sortKey: sortKey.value, sortDir: sortDir.value, months: months.value,
+}), { deep: true });
+
+const marketers = computed(() => {
+  const set = new Set((data.value?.rows ?? []).map((r) => (r.marketer || "").trim()).filter(Boolean));
+  return [...set].sort((a, b) => a.localeCompare(b, "fa"));
+});
+const rows = computed(() => {
+  if (!data.value) return [];
+  const kept = applyFilters(data.value.rows, filters.value, data.value.columns, data.value.finance_as_of);
+  return sortRows(kept, sortKey.value, sortDir.value);
+});
+const totals = computed(() => totalsOf(rows.value, data.value?.columns ?? []));
+const nActive = computed(() => activeCount(filters.value));
+
+function sortBy(key: SortKey) {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === "desc" ? "asc" : "desc";
+  } else {
+    sortKey.value = key;
+    // Names and codes read best A→Z; amounts and dates biggest/newest first.
+    sortDir.value = key === "name" || key === "code" ? "asc" : "desc";
+  }
+}
+const arrow = (key: SortKey) => (sortKey.value === key ? (sortDir.value === "desc" ? "▼" : "▲") : "");
+
+function resetFilters() {
+  filters.value = { ...NO_FILTERS };
+}
+
+/** Quick views: one click sets the filters and the order that answer a question. */
+const PRESETS: { label: string; hint: string; apply: () => void }[] = [
+  {
+    label: "بدهکاران بزرگ", hint: "بدهکار، بیش از ۱ میلیارد، بزرگ‌ترین اول",
+    apply: () => { filters.value = { ...NO_FILTERS, side: "debit", min: 1e9 }; sortKey.value = "balance"; sortDir.value = "desc"; },
+  },
+  {
+    label: "معوق بیش از سه ماه", hint: "مانده‌ای قدیمی‌تر از سه ماه اخیر دارند",
+    apply: () => { filters.value = { ...NO_FILTERS, age: "old" }; sortKey.value = "oldest_open"; sortDir.value = "asc"; },
+  },
+  {
+    label: "اختلاف با حسابداری", hint: "مانده‌ی آرپا با گزارش وصولی حسابداری نمی‌خواند",
+    apply: () => { filters.value = { ...NO_FILTERS, finance: "diff" }; sortKey.value = "diff"; sortDir.value = "desc"; },
+  },
+  {
+    label: "در گزارش حسابداری نیست", hint: "مانده دارند ولی حسابداری نیاورده",
+    apply: () => { filters.value = { ...NO_FILTERS, finance: "missing" }; sortKey.value = "balance"; sortDir.value = "desc"; },
+  },
+  {
+    label: "پیش‌دریافت‌ها", hint: "بستانکار: بیش از بدهی پرداخت کرده‌اند",
+    apply: () => { filters.value = { ...NO_FILTERS, side: "credit" }; sortKey.value = "balance"; sortDir.value = "asc"; },
+  },
+];
 
 async function exportXlsx() {
   exporting.value = true;
@@ -89,28 +179,57 @@ async function exportXlsx() {
   }
 }
 
-/** Accounts behind the selected row: one, or one per book under «هر دو». */
-const panelAccounts = computed(() => selected.value?.accounts ?? []);
-
 const tiles = computed(() => {
-  const t = data.value?.totals;
-  const c = data.value?.counts;
-  if (!t || !c) return [];
-  const cols = data.value!.columns;
-  // Older than three months: «ماه‌های قبل» plus every column before the last three.
-  const old = cols.slice(0, Math.max(0, cols.length - 3)).reduce((s, col) => s + Number(t.buckets[col.key] ?? 0), 0);
-  return [
-    { label: "مانده", value: bal(t.balance), cls: "text-ink" },
-    { label: "بیش از سه ماه", value: fa(old), cls: "text-red-600" },
-    { label: "پیش دریافت", value: fa(t.prepayment), cls: "text-emerald-600" },
-    { label: "دفتر وارد شده", value: `${FA.format(c.with_ledger)} از ${FA.format(c.accounts)}`, cls: "text-sky-600" },
-    { label: "ناهماهنگ با آرپا", value: FA.format(c.unreconciled), cls: c.unreconciled ? "text-red-600" : "text-slate-400" },
+  const d = data.value;
+  if (!d) return [];
+  const t = totals.value;
+  type Tile = {
+    label: string; value: string; cls: string; sub?: string; hint?: string; active?: boolean; toggle?: () => void;
+  };
+  const out: Tile[] = [
+    {
+      label: showIgnored.value ? "مانده‌ی کنار گذاشته‌ها" : "مانده مطالبات", value: short(t.balance, true),
+      cls: "text-ink", hint: `${bal(t.balance)} ریال`, sub: `${FA.format(rows.value.length)} طرف حساب`,
+    },
+    { label: "بیش از سه ماه", value: short(t.old), cls: "text-red-600", hint: `${fa(t.old)} ریال — ماه‌های قبل و هر ستونی پیش از سه ماه اخیر`, sub: "ریال" },
+    { label: "پیش دریافت", value: short(t.prepayment), cls: "text-emerald-600", hint: `${fa(t.prepayment)} ریال`, sub: "ریال" },
   ];
+  if (d.finance_as_of) {
+    const active = filters.value.finance === "missing";
+    out.push({
+      label: "در گزارش حسابداری نیست", value: `${FA.format(d.counts.not_in_finance)} حساب`,
+      cls: d.counts.not_in_finance ? "text-amber-600" : "text-slate-400", sub: `گزارش ${jd(d.finance_as_of)}`,
+      hint: `مانده دارند ولی در گزارش وصولی ${jd(d.finance_as_of)} نیامده‌اند — بزنید تا فقط همین‌ها بیایند`,
+      active, toggle: () => { filters.value = { ...filters.value, finance: active ? "all" : "missing" }; showIgnored.value = false; },
+    });
+  }
+  out.push({
+    label: "کنار گذاشته", value: `${FA.format(d.ignored.count)} حساب`, sub: short(d.ignored.balance, true),
+    cls: "text-slate-500", hint: `${bal(d.ignored.balance)} ریال — شرکت‌های گروه، اپکس، … بزنید تا فهرستشان بیاید`,
+    active: showIgnored.value, toggle: () => { showIgnored.value = !showIgnored.value; },
+  });
+  return out;
 });
 
-function diff(r: LedgerRow): number | null {
-  if (r.manual_balance === null || !r.has_ledger) return null;
-  return Number(r.balance) - Number(r.manual_balance);
+async function toggleIgnore(r: LedgerRow) {
+  let note = "";
+  if (!r.ignored) {
+    const why = await prompt({
+      title: `کنار گذاشتن «${r.name}»`,
+      message: "چرا مطالبه نیست؟ (اختیاری — مثلاً «شرکت گروه»). تا ۷۲ ساعت از «تاریخچه و بازگردانی» برمی‌گردد.",
+      placeholder: "دلیل",
+    });
+    if (why === null) return;
+    note = why.trim();
+  }
+  try {
+    await sales2Api.ledgerIgnore(r.accounts, !r.ignored, note);
+    toast.success(r.ignored ? `«${r.name}» به مطالبات برگشت` : `«${r.name}» کنار گذاشته شد`);
+    if (selected.value?.id === r.id) selected.value = null;
+    load();
+  } catch (e) {
+    error.value = apiError(e);
+  }
 }
 
 function pick(r: LedgerRow) {
@@ -118,13 +237,32 @@ function pick(r: LedgerRow) {
   if (selected.value) requestAnimationFrame(() => document.getElementById("ledger-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }));
 }
 
-function imported() {
-  load();
-}
+const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
 </script>
 
 <template>
   <div class="space-y-4">
+    <!-- What the figures stand on: each book's آرپا file and finance's sheet -->
+    <header class="flex flex-wrap items-end gap-x-6 gap-y-2 px-1">
+      <p class="text-xs text-slate-500">از دفتر آرپا؛ هر دریافت با فاکتوری که در شرحش آمده تسویه می‌شود و باقی با قدیمی‌ترین فاکتور باز.</p>
+      <span class="flex-1" />
+      <div v-if="data" class="flex flex-wrap gap-2 text-xs">
+        <span
+          v-for="s in data.sources" :key="s.book"
+          class="rounded-lg px-2.5 py-1"
+          :class="s.imported_at ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-700'"
+          :title="s.file"
+        >
+          {{ s.label }}:
+          <template v-if="s.imported_at">تا {{ jd(s.last_date) }} · {{ FA.format(s.accounts) }} حساب</template>
+          <template v-else>وارد نشده</template>
+        </span>
+        <span v-if="data.finance_as_of" class="rounded-lg px-2.5 py-1 bg-sky-50 text-sky-700">
+          گزارش حسابداری: {{ jd(data.finance_as_of) }}
+        </span>
+      </div>
+    </header>
+
     <!-- Book · date · actions -->
     <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-2">
       <div class="flex rounded-xl bg-slate-100 p-1">
@@ -146,39 +284,141 @@ function imported() {
         </select>
       </label>
       <span class="flex-1" />
-      <button class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700" @click="showImport = !showImport">
-        {{ showImport ? "بستن ورود فایل" : "ورود دفتر حساب / گزارش وصولی" }}
-      </button>
+      <button
+        v-if="canManage" class="rounded-xl px-3 py-2 text-sm"
+        :class="panel === 'import' ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-700'"
+        @click="panel = panel === 'import' ? '' : 'import'"
+      >ورود فایل‌ها</button>
+      <button
+        class="rounded-xl px-3 py-2 text-sm"
+        :class="panel === 'history' ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-700'"
+        title="ورود فایل، کنار گذاشتن، حذف — هر کدام تا ۷۲ ساعت برگشت‌پذیر"
+        @click="panel = panel === 'history' ? '' : 'history'"
+      >↺ تاریخچه و بازگردانی</button>
       <button class="rounded-xl px-4 py-2 text-sm bg-panel text-white" :disabled="exporting" @click="exportXlsx">
-        {{ exporting ? "در حال ساخت…" : "خروجی اکسل گزارش وصولی" }}
+        {{ exporting ? "در حال ساخت…" : "خروجی اکسل" }}
       </button>
     </div>
 
-    <LedgerImportPanel v-if="showImport" :book="book === 'all' ? 'main' : book" @imported="imported" />
+    <LedgerImportPanel v-if="panel === 'import' && canManage" @imported="load" />
+    <LedgerHistoryPanel v-if="panel === 'history'" @close="panel = ''" @changed="load" />
 
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-      <div v-for="t in tiles" :key="t.label" class="bg-surface rounded-card shadow-soft p-4">
-        <p class="text-xs text-slate-500">{{ t.label }}</p>
-        <p class="text-lg font-bold ltr-nums mt-1" :class="t.cls">{{ t.value }}</p>
-      </div>
+      <component
+        :is="t.toggle ? 'button' : 'div'" v-for="t in tiles" :key="t.label" :title="t.hint"
+        class="bg-surface rounded-card shadow-soft p-4 text-right transition"
+        :class="[t.toggle ? 'hover:shadow-md cursor-pointer' : '', t.active ? 'ring-2 ring-sky-400' : '']"
+        @click="t.toggle?.()"
+      >
+        <p class="text-xs text-slate-500 flex items-center gap-1">
+          {{ t.label }}
+          <span v-if="t.toggle" class="text-[10px] text-sky-600">{{ t.active ? "✓ فیلتر" : "فیلتر" }}</span>
+        </p>
+        <p class="text-lg font-bold ltr-nums mt-1 whitespace-nowrap" :class="t.cls">{{ t.value }}</p>
+        <p v-if="t.sub" class="text-[11px] text-slate-400 mt-0.5">{{ t.sub }}</p>
+      </component>
     </div>
+    <p v-if="showIgnored" class="bg-slate-100 text-slate-600 text-xs rounded-xl px-3 py-2">
+      فهرست کنار گذاشته‌ها: این حساب‌ها مطالبه نیستند و در جمع و خروجی گزارش وصولی نمی‌آیند (در برگه‌ی «کنار گذاشته» اکسل هستند).
+      <template v-if="canManage">با «برگردان» به مطالبات برمی‌گردند.</template>
+    </p>
 
-    <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-3">
-      <input
-        v-model="q" placeholder="نام مشتری یا کد تفصیل…"
-        class="bg-slate-100 rounded-xl px-3 py-2 text-sm text-ink outline-none flex-1 min-w-[180px]"
-      />
-      <label class="flex items-center gap-2 text-sm text-slate-600">
-        <input v-model="onlyOpen" type="checkbox" /> فقط مانده‌دار
-      </label>
-      <span class="text-xs text-slate-400">
-        {{ FA.format(data?.rows.length ?? 0) }} طرف حساب · مبالغ به ریال · هر دریافت به فاکتوری که در شرحش آمده، و باقی به قدیمی‌ترین فاکتور باز
-      </span>
+    <!-- Search · quick views · filters -->
+    <div class="bg-surface rounded-card shadow-soft p-3 space-y-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <input
+          v-model="q" placeholder="نام طرف حساب یا کد تفصیل…"
+          class="bg-slate-100 rounded-xl px-3 py-2 text-sm text-ink outline-none flex-1 min-w-[200px]"
+        />
+        <label class="flex items-center gap-2 text-sm text-slate-600">
+          <input v-model="onlyOpen" type="checkbox" /> فقط مانده‌دار
+        </label>
+        <button
+          class="rounded-xl px-3 py-2 text-sm flex items-center gap-1"
+          :class="showFilters || nActive ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-700'"
+          @click="showFilters = !showFilters"
+        >
+          ⚲ فیلترها
+          <span v-if="nActive" class="rounded-full bg-sky-600 text-white text-[10px] px-1.5">{{ FA.format(nActive) }}</span>
+        </button>
+        <button v-if="nActive" class="text-xs text-slate-500 hover:text-red-600" @click="resetFilters">پاک کردن فیلترها ✕</button>
+      </div>
+
+      <div class="flex flex-wrap gap-1.5">
+        <span class="text-xs text-slate-400 self-center ml-1">نمای سریع:</span>
+        <button
+          v-for="p in PRESETS" :key="p.label" :title="p.hint"
+          class="rounded-full border border-slate-200 px-3 py-1 text-xs text-slate-600 hover:border-sky-400 hover:text-sky-700"
+          @click="p.apply()"
+        >{{ p.label }}</button>
+      </div>
+
+      <div v-if="showFilters" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 border-t border-slate-100 pt-3">
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">نوع مانده</span>
+          <select v-model="filters.side" :class="SELECT" class="w-full">
+            <option value="all">همه</option>
+            <option value="debit">بدهکار (بد)</option>
+            <option value="credit">بستانکار (بس)</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">حداقل مانده</span>
+          <select v-model.number="filters.min" :class="SELECT" class="w-full">
+            <option v-for="m in MIN_STEPS" :key="m" :value="m">{{ m ? `${short(m)} ریال` : "بدون حد" }}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">قدمت بدهی</span>
+          <select v-model="filters.age" :class="SELECT" class="w-full">
+            <option value="all">همه</option>
+            <option value="before">دارای «ماه‌های قبل»</option>
+            <option value="old">بیش از سه ماه</option>
+            <option value="recent">فقط سه ماه اخیر</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">با گزارش حسابداری</span>
+          <select v-model="filters.finance" :class="SELECT" class="w-full" :disabled="!data?.finance_as_of">
+            <option value="all">همه</option>
+            <option value="same">برابر</option>
+            <option value="diff">اختلاف‌دار</option>
+            <option value="missing">در گزارش نیست</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">بازاریاب</span>
+          <select v-model="filters.marketer" :class="SELECT" class="w-full">
+            <option value="">همه</option>
+            <option value="—">بدون بازاریاب</option>
+            <option v-for="m in marketers" :key="m" :value="m">{{ m }}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">مشتری CRM</span>
+          <select v-model="filters.crm" :class="SELECT" class="w-full">
+            <option value="all">همه</option>
+            <option value="linked">وصل به مشتری</option>
+            <option value="unlinked">مشتری CRM نیست</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">حساب ۰۰۱ دفتر اصلی</span>
+          <span class="flex items-center gap-2 bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink">
+            <input v-model="filters.only001" type="checkbox" /> فقط دارای ۰۰۱
+          </span>
+        </label>
+      </div>
+
+      <p class="text-xs text-slate-400">
+        {{ FA.format(rows.length) }} از {{ FA.format(data?.rows.length ?? 0) }} طرف حساب · مبالغ به ریال ·
+        برای مرتب‌سازی روی عنوان ستون بزنید · برای ریز فاکتورها و دریافت‌ها روی ردیف
+      </p>
     </div>
 
     <LedgerAccountPanel
       v-if="selected" id="ledger-panel" :key="selected.id + book + asOf"
-      :accounts="panelAccounts" :customer="selected.customer" :as-of="asOf"
+      :accounts="selected.accounts" :customer="selected.customer" :as-of="asOf" :can-manage="canManage"
       @close="selected = null" @changed="load"
     />
 
@@ -186,46 +426,70 @@ function imported() {
     <div v-if="loading && !data" class="space-y-2"><Skeleton v-for="i in 6" :key="i" class="h-10 rounded-xl" /></div>
     <EmptyState
       v-else-if="data && !data.rows.length"
-      title="هنوز دفتری وارد نشده"
-      hint="خروجی «دفتر حساب» هر مشتری را از آرپا بگیرید و از «ورود دفتر حساب» بارگذاری کنید؛ گزارش وصولی دستی هم توضیحات و بازاریاب را می‌آورد."
+      :title="showIgnored ? 'کسی کنار گذاشته نشده' : 'هنوز دفتری وارد نشده'"
+      :hint="showIgnored ? '' : 'از هر دفتر آرپا گزارش «بدهکاران تجاری» را خروجی بگیرید و از «ورود فایل‌ها» بدهید؛ گزارش وصولی حسابداری هم توضیحات و بازاریاب را می‌آورد.'"
+    />
+    <EmptyState
+      v-else-if="data && !rows.length"
+      title="با این فیلترها چیزی نماند"
+      hint="یکی از فیلترها را بردارید یا «پاک کردن فیلترها» را بزنید."
     />
 
-    <div v-else-if="data" class="bg-surface rounded-card shadow-soft overflow-x-auto" :class="loading ? 'opacity-60' : ''">
+    <div v-else-if="data" class="bg-surface rounded-card shadow-soft overflow-auto max-h-[75vh]" :class="loading ? 'opacity-60' : ''">
       <table class="w-full text-xs whitespace-nowrap">
-        <thead>
-          <tr class="text-slate-500 bg-slate-50">
+        <thead class="sticky top-0 z-20">
+          <tr class="text-slate-500 bg-slate-50 select-none">
             <th class="text-center font-medium px-2 py-3 sticky right-0 bg-slate-50 z-10">ردیف</th>
-            <th class="text-center font-medium px-2">کد تفصیل</th>
-            <th class="text-right font-medium px-2 sticky right-8 bg-slate-50 z-10 min-w-[180px]">نام طرف حساب</th>
-            <th class="text-center font-medium px-2">تاریخ</th>
-            <th v-for="c in data.columns" :key="c.key" class="text-center font-medium px-2">{{ c.label }}</th>
-            <th class="text-center font-medium px-2">پیش دریافت</th>
-            <th class="text-center font-medium px-2 text-ink">مانده (بد / بس)</th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('code')">کد تفصیل {{ arrow("code") }}</th>
+            <th class="text-right font-medium px-2 sticky right-8 bg-slate-50 z-10 min-w-[180px] cursor-pointer hover:text-ink" @click="sortBy('name')">
+              نام طرف حساب {{ arrow("name") }}
+            </th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" title="قدیمی‌ترین فاکتور باز" @click="sortBy('oldest_open')">
+              تاریخ {{ arrow("oldest_open") }}
+            </th>
+            <th
+              v-for="(c, k) in data.columns" :key="c.key"
+              class="text-center font-medium px-2 cursor-pointer hover:text-ink"
+              :class="k === 0 ? 'text-red-600' : k < data.columns.length - 3 ? 'text-amber-700' : ''"
+              @click="sortBy(`b:${c.key}`)"
+            >{{ c.label }} {{ arrow(`b:${c.key}`) }}</th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('prepayment')">پیش دریافت {{ arrow("prepayment") }}</th>
+            <th class="text-center font-medium px-2 text-ink cursor-pointer" @click="sortBy('balance')">مانده (بد / بس) {{ arrow("balance") }}</th>
             <template v-if="book === 'all'">
-              <th class="text-center font-medium px-2">اصلی</th>
-              <th class="text-center font-medium px-2">دوم</th>
+              <th class="text-center font-medium px-2">رسمی</th>
+              <th class="text-center font-medium px-2">غیر رسمی</th>
             </template>
             <th class="text-center font-medium px-2">آرپا</th>
-            <th class="text-center font-medium px-2">گزارش دستی</th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('manual')">گزارش حسابداری {{ arrow("manual") }}</th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('diff')">اختلاف {{ arrow("diff") }}</th>
             <th class="text-right font-medium px-2">توضیحات</th>
             <th class="text-center font-medium px-2">بازاریاب</th>
-            <th class="text-center font-medium px-2">آخرین ردیف</th>
+            <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('last_date')">آخرین ردیف {{ arrow("last_date") }}</th>
+            <th v-if="canManage" class="px-2" />
           </tr>
         </thead>
         <tbody>
           <tr
-            v-for="(r, i) in data.rows" :key="r.id"
+            v-for="(r, i) in rows" :key="r.id"
             class="border-t border-slate-100 hover:bg-slate-50 cursor-pointer"
             :class="selected?.id === r.id ? 'bg-sky-50' : ''"
             @click="pick(r)"
           >
             <td class="px-2 py-2 text-slate-400 sticky right-0 bg-surface">{{ FA.format(i + 1) }}</td>
             <td class="px-2 text-center ltr-nums text-slate-500">{{ r.code ? faDigits(r.code) : "" }}</td>
-            <td class="px-2 sticky right-8 bg-surface font-medium text-ink max-w-[240px] truncate" :title="r.name">{{ r.name }}</td>
-            <td class="px-2 text-center ltr-nums text-slate-500">{{ r.oldest_open ? jd(r.oldest_open) : "" }}</td>
-            <td v-for="c in data.columns" :key="c.key" class="px-2 text-center ltr-nums" :class="c.key === 'before' ? 'text-red-600' : 'text-slate-700'">
-              {{ blank(r.buckets[c.key]) }}
+            <td class="px-2 sticky right-8 bg-surface font-medium text-ink max-w-[240px] truncate" :title="r.ignored_note ? `${r.name} — ${r.ignored_note}` : r.name">
+              {{ r.name }}
+              <span
+                v-if="r.account_codes.includes('12/008/001')" class="mr-1 text-[10px] rounded bg-slate-100 text-slate-500 px-1 font-normal"
+                title="مانده‌ای در حساب ۱۲/۰۰۸/۰۰۱ (بدهکاران تجاری) دفتر اصلی دارد"
+              >۰۰۱</span>
+              <span v-if="r.ignored && r.ignored_note" class="block text-[11px] text-slate-400 font-normal">{{ r.ignored_note }}</span>
             </td>
+            <td class="px-2 text-center ltr-nums text-slate-500">{{ r.oldest_open ? jd(r.oldest_open) : "" }}</td>
+            <td
+              v-for="(c, k) in data.columns" :key="c.key" class="px-2 text-center ltr-nums"
+              :class="Number(r.buckets[c.key]) ? (k === 0 ? 'text-red-600 bg-red-50/60' : k < data.columns.length - 3 ? 'text-amber-700 bg-amber-50/50' : 'text-slate-700') : ''"
+            >{{ blank(r.buckets[c.key]) }}</td>
             <td class="px-2 text-center ltr-nums text-emerald-600">{{ blank(r.prepayment) }}</td>
             <td class="px-2 text-center ltr-nums font-bold" :class="Number(r.balance) > 0 ? 'text-ink' : 'text-emerald-600'">{{ bal(r.balance) }}</td>
             <template v-if="book === 'all'">
@@ -234,38 +498,51 @@ function imported() {
             </template>
             <td class="px-2">
               <span v-if="!r.has_ledger" class="text-amber-600">دفتر وارد نشده</span>
-              <span v-else-if="r.reconciled" class="text-emerald-600" title="مانده‌ی محاسبه‌شده با مانده‌ی آرپا یکی است">✓ می‌خواند</span>
+              <span v-else-if="r.reconciled" class="text-emerald-600" title="مانده‌ی محاسبه‌شده با مانده‌ی آرپا یکی است">✓</span>
               <span v-else class="text-red-600" :title="r.issues.map((x) => x.message).join('\n')">✗ ناهماهنگ</span>
             </td>
             <td class="px-2 text-center ltr-nums">
-              <template v-if="r.manual_balance !== null">
-                <span class="text-slate-500">{{ bal(r.manual_balance) }}</span>
-                <span v-if="diff(r)" class="block text-[11px]" :class="diff(r)! > 0 ? 'text-red-600' : 'text-emerald-600'">
-                  اختلاف {{ fa(diff(r)) }}
-                </span>
-              </template>
+              <span v-if="r.manual_balance !== null" class="text-slate-500">{{ bal(r.manual_balance) }}</span>
+              <span v-else-if="data.finance_as_of && Number(r.balance)" class="text-amber-600 bg-amber-50 rounded px-1.5">نیست</span>
+            </td>
+            <td class="px-2 text-center ltr-nums">
+              <span
+                v-if="financeDiff(r)" class="rounded px-1.5"
+                :class="financeDiff(r)! > 0 ? 'text-red-600 bg-red-50' : 'text-emerald-700 bg-emerald-50'"
+              >{{ fa(financeDiff(r)) }}</span>
+              <span v-else-if="financeDiff(r) === 0" class="text-emerald-600">=</span>
             </td>
             <td class="px-2 text-slate-500 max-w-[200px] truncate" :title="r.note">{{ r.note }}</td>
             <td class="px-2 text-slate-500">{{ r.marketer }}</td>
             <td class="px-2 text-center ltr-nums text-slate-400">{{ r.last_date ? jd(r.last_date) : "" }}</td>
+            <td v-if="canManage" class="px-2">
+              <button
+                class="text-[11px] rounded-lg px-2 py-1"
+                :class="r.ignored ? 'bg-sky-50 text-sky-700' : 'bg-slate-100 text-slate-500 hover:text-red-600'"
+                :title="r.ignored ? 'به مطالبات برگردد' : 'مطالبه نیست (شرکت گروه، اپکس، …): از گزارش بیرون برود'"
+                @click.stop="toggleIgnore(r)"
+              >{{ r.ignored ? "برگردان" : "کنار بگذار" }}</button>
+            </td>
           </tr>
         </tbody>
-        <tfoot>
+        <tfoot class="sticky bottom-0 z-20">
           <tr class="border-t-2 border-slate-200 bg-slate-50 font-bold text-ink">
             <td class="px-2 py-2.5 sticky right-0 bg-slate-50" />
             <td />
-            <td class="px-2 sticky right-8 bg-slate-50">مجموع</td>
+            <td class="px-2 sticky right-8 bg-slate-50">
+              مجموع <span v-if="nActive" class="text-[10px] font-normal text-sky-700">(با فیلتر)</span>
+            </td>
             <td />
-            <td v-for="c in data.columns" :key="c.key" class="px-2 text-center ltr-nums">{{ blank(data.totals.buckets[c.key]) }}</td>
-            <td class="px-2 text-center ltr-nums text-emerald-600">{{ blank(data.totals.prepayment) }}</td>
-            <td class="px-2 text-center ltr-nums">{{ bal(data.totals.balance) }}</td>
+            <td v-for="c in data.columns" :key="c.key" class="px-2 text-center ltr-nums">{{ blank(totals.buckets[c.key]) }}</td>
+            <td class="px-2 text-center ltr-nums text-emerald-600">{{ blank(totals.prepayment) }}</td>
+            <td class="px-2 text-center ltr-nums">{{ bal(totals.balance) }}</td>
             <template v-if="book === 'all'">
-              <td class="px-2 text-center ltr-nums">{{ balBlank(data.totals.by_book.main) }}</td>
-              <td class="px-2 text-center ltr-nums">{{ balBlank(data.totals.by_book.second) }}</td>
+              <td class="px-2 text-center ltr-nums">{{ balBlank(totals.main) }}</td>
+              <td class="px-2 text-center ltr-nums">{{ balBlank(totals.second) }}</td>
             </template>
             <td />
-            <td class="px-2 text-center ltr-nums text-slate-500">{{ blank(data.totals.manual_balance) }}</td>
-            <td colspan="3" />
+            <td class="px-2 text-center ltr-nums text-slate-500">{{ blank(totals.manual) }}</td>
+            <td :colspan="canManage ? 5 : 4" />
           </tr>
         </tfoot>
       </table>

@@ -880,15 +880,36 @@ class LedgerBook(models.TextChoices):
     SECOND = "second", "دفتر دوم (رول مارکت)"
 
 
+#: آرپا's «بدهکاران تجاری رسمی» in دفتر اصلی; a party's row in finance's
+#: «رسمی» sheet is matched here first when it also has 12/008/001.
+OFFICIAL_ACCOUNT = "12/008/002"
+
+
 class LedgerAccount(TimeStampedModel):
-    """One customer's account in one آرپا book, and the file it came from."""
+    """
+    One party's account in one آرپا book, and the file it came from.
+
+    Imported from the book's whole «بدهکاران تجاری» export, an account is
+    one کد شخص under one کد حساب (دفتر اصلی keeps 12/008/001 and the
+    official 12/008/002 apart). `customer` is the CRM customer, when the
+    party is one; many are not (banks, آرال رول آریا, …). Accounts with no
+    `account_code` are the older per-customer «دفتر حساب» uploads.
+    """
 
     book = models.CharField(max_length=8, choices=LedgerBook.choices, default=LedgerBook.MAIN)
     customer = models.ForeignKey(
-        "crm.Customer", on_delete=models.PROTECT, related_name="ledger_accounts"
+        "crm.Customer", on_delete=models.PROTECT, related_name="ledger_accounts", null=True, blank=True
     )
     #: کد تفصیل in that book — the second book numbers its parties itself.
     party_code = models.CharField(max_length=32, blank=True)
+    #: «نام شخص» as آرپا spells it.
+    party_name = models.CharField(max_length=200, blank=True)
+    #: «کد حساب»: 12/008/001 بدهکاران تجاری, 12/008/002 … رسمی.
+    account_code = models.CharField(max_length=20, blank=True)
+    #: Not a receivable to chase (آرال رول آریا, اپکس, a bank, an order of
+    #: the trading arm, …): kept and totalled, but out of the report.
+    ignored = models.BooleanField(default=False)
+    ignored_note = models.CharField(max_length=200, blank=True)
     #: «توضیحات» and «بازاریاب» of the collections workbook, kept per book
     #: because finance writes them per book.
     note = models.CharField(max_length=400, blank=True)
@@ -911,12 +932,60 @@ class LedgerAccount(TimeStampedModel):
     manual_as_of = models.DateField(null=True, blank=True)
 
     class Meta:
-        unique_together = ("book", "customer")
-        ordering = ("book", "customer__name_fa")
+        ordering = ("book", "account_code", "party_code")
         verbose_name = "حساب مشتری در دفتر آرپا"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["book", "account_code", "party_code"], condition=~models.Q(account_code=""),
+                name="ledger_account_party_unique",
+            ),
+        ]
+
+    @property
+    def name(self) -> str:
+        """آرپا's name for the party; finance reads the report by it."""
+        if self.party_name:
+            return self.party_name
+        return self.customer.name_fa if self.customer_id else self.party_code
 
     def __str__(self) -> str:
-        return f"{self.get_book_display()} · {self.customer}"
+        return f"{self.get_book_display()} · {self.account_code} · {self.name}"
+
+
+class LedgerChange(models.Model):
+    """
+    A key change to مطالبات, kept so it can be undone: a book brought in from
+    آرپا, finance's workbook brought in, parties put on or taken off the
+    ignore list, an account deleted. `snapshot` holds what the change
+    replaced; undoing puts it back. Open to undo for `UNDO_WINDOW`.
+    """
+
+    UNDO_WINDOW = timedelta(hours=72)
+
+    class Kind(models.TextChoices):
+        BOOK_IMPORT = "book_import", "ورود فایل آرپا"
+        COLLECTIONS_IMPORT = "collections", "ورود گزارش وصولی حسابداری"
+        IGNORE = "ignore", "کنار گذاشتن"
+        RESTORE = "restore", "برگرداندن به مطالبات"
+        DELETE = "delete", "حذف حساب"
+        EDIT = "edit", "ویرایش توضیحات"
+
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    book = models.CharField(max_length=8, choices=LedgerBook.choices, blank=True)
+    summary = models.CharField(max_length=400)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    snapshot = models.JSONField(default=dict, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+    undone_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                  related_name="+")
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        verbose_name = "تغییر مطالبات"
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} · {self.summary}"
 
 
 class LedgerEntry(models.Model):
