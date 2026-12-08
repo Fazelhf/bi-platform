@@ -14,10 +14,11 @@ Three rules carry the design:
   fingerprinted, so a second upload of the same file reports every row as
   «قبلاً خوانده شده» and writes nothing; a row آرپا has since changed (a
   payment settled it) is updated, not duplicated.
-* **فروش سوری.** «مسوول فروش» must be one of the three sales groups. Anything
-  else — usually empty — holds the invoice out of every report until a
-  manager rules «واقعی» (and picks the group) or «سوری». A ruling survives
-  re-uploads; only آرپا filling the column in releases it on its own.
+* **فروش سوری.** «مسوول فروش» must be one of the three sales groups and the
+  invoice must have a بازاریاب. Anything else — an empty column, «بازاریاب
+  بدون پورسانت» — holds the invoice out of every report until a manager
+  rules «واقعی» (and picks the group) or «سوری». A ruling survives every
+  re-upload, whatever آرپا later writes in the column.
 * **No hand work in the database.** A party not seen before becomes a
   customer, from what the invoice row carries, and every invoice that was
   waiting for it is attached.
@@ -552,12 +553,17 @@ class Importer:
         # were counted as one salesperson's sales.
         if is_own_company(raw.get("نام طرف حساب")):
             review, channel = Review.FAKE, ""
-        # The ruling a manager already made outlives a re-upload; only a
-        # filled-in «مسوول فروش» releases an invoice by itself.
-        elif group_channel:
-            review, channel = "", group_channel
+        # A manager's ruling outlives every re-upload — آرپا filling in
+        # «مسوول فروش» later must not undo it (515 and 520 of امید رایتی were
+        # ruled, then counted again when the column was filled).
         elif existing and existing.review in (Review.REAL, Review.FAKE):
-            review, channel = existing.review, existing.channel
+            review, channel = existing.review, existing.channel or (
+                group_channel if existing.review == Review.REAL else "")
+        # A filled-in «مسوول فروش» releases an invoice by itself — unless it
+        # has no بازاریاب: «بازاریاب بدون پورسانت» is where فروش سوری hides,
+        # so it is always ruled by a manager first.
+        elif group_channel and not (rep and rep.is_placeholder):
+            review, channel = "", group_channel
         else:
             # Which group sold it is exactly what is unknown, so it stays
             # blank until the manager who rules it «واقعی» says.

@@ -2342,6 +2342,29 @@ class ArpaUploadTests(APITestCase):
         inv.refresh_from_db()
         self.assertEqual((inv.channel, inv.deal.owner.code), ("team", "no-marketer"))
 
+    def test_no_commission_with_a_group_still_goes_to_review(self):
+        """امید رایتی 545: «گروه فروش همکار» filled, no بازاریاب — ruled first."""
+        from apps.crm.arpa_import import run
+
+        row = self._row("545", 83520000)          # «گروه فروش همکار»
+        row[9] = "بازاریاب بدون پورسانت"
+        res = run(self._xlsx([row]), "a.xlsx", "main", commit=True)
+        inv = SalesInvoice.objects.get(number="545")
+        self.assertEqual((res["suspect"], inv.review, inv.deal_id), (1, "suspect", None))
+
+    def test_a_ruling_survives_arpa_filling_the_column(self):
+        """515 was ruled سوری; آرپا then wrote «گروه فروش همکار» on it."""
+        from apps.crm.arpa_import import run
+
+        run(self._xlsx([self._row("515", 700, responsible="")]), "a.xlsx", "main", commit=True)
+        inv = SalesInvoice.objects.get(number="515")
+        self.client.force_authenticate(self.admin)
+        self.client.post("/api/crm/suspect-invoices/", {"ids": [inv.pk], "decision": "fake"}, format="json")
+
+        run(self._xlsx([self._row("515", 700)]), "b.xlsx", "main", commit=True)
+        inv.refresh_from_db()
+        self.assertEqual((inv.review, inv.channel, inv.deal_id), ("fake", "", None))
+
     def test_renumbered_in_arpa_leaves_no_ghost(self):
         """10615 of 08/13 became 10603; 10615 went to another sale on 08/23."""
         from apps.crm.arpa_import import run
