@@ -2299,6 +2299,56 @@ class ArpaUploadTests(APITestCase):
         # Same party code in both books is the same customer.
         self.assertEqual(Customer.objects.filter(code="arpa-400822").count(), 1)
 
+    def test_invoice_to_the_company_itself_is_fake(self):
+        """«کاغذ حساس نمابر مهر» billing itself is فروش سوری, group or no group."""
+        from apps.crm.arpa_import import run
+
+        own = self._row("556", 184500000, code="502001")
+        own[1] = "کاغذ حساس نمابر مهر"
+        own_too = self._row("533", 684000000, responsible="", code="121079")
+        own_too[1] = "شرکت تولیدی کاغذ حساس نمابر‌مهر"
+        res = run(self._xlsx([self._row("352", 1000), own, own_too]), "a.xlsx", "rollmarket", commit=True)
+
+        self.assertEqual(res["suspect"], 0)
+        for number in ("556", "533"):
+            inv = SalesInvoice.objects.get(number=number)
+            self.assertEqual((inv.review, inv.channel, inv.deal_id), ("fake", "", None))
+        self.assertEqual(SalesInvoice.objects.counted().aggregate(s=Sum("amount_rial"))["s"], 1000)
+        # A re-upload keeps them out.
+        run(self._xlsx([self._row("352", 1000), own, own_too]), "b.xlsx", "rollmarket", commit=True)
+        self.assertEqual(SalesInvoice.objects.get(number="556").review, "fake")
+
+    def test_renumbered_in_arpa_leaves_no_ghost(self):
+        """10615 of 08/13 became 10603; 10615 went to another sale on 08/23."""
+        from apps.crm.arpa_import import run
+
+        others = [self._row(str(n), 100, date="1405/08/01") for n in range(20)]
+        run(self._xlsx(others + [self._row("10615", 11308000000, date="1405/08/13")]),
+            "old.xlsx", "main", commit=True)
+        later = others + [self._row("10603", 11308000000, date="1405/08/13"),
+                          self._row("10615", 2623200000, date="1405/08/23")]
+        res = run(self._xlsx(later), "new.xlsx", "main", commit=True)
+
+        self.assertEqual([r["number"] for r in res["removed"]], ["10615"])
+        self.assertEqual(
+            sorted(SalesInvoice.objects.filter(number__in=["10603", "10615"])
+                   .values_list("number", "amount_rial")),
+            [("10603", 11308000000), ("10615", 2623200000)],
+        )
+        self.assertFalse(Deal.objects.filter(amount_rial=11308000000).count() > 1)
+        # The other book is not this file's business.
+        run(self._xlsx([self._row("9", 5, date="1405/08/05")]), "roll.xlsx", "rollmarket", commit=True)
+        self.assertTrue(SalesInvoice.objects.filter(number="10603", book="main").exists())
+
+    def test_a_partial_file_removes_nothing(self):
+        from apps.crm.arpa_import import run
+
+        run(self._xlsx([self._row(str(n), 100, date="1405/08/01") for n in range(20)]),
+            "full.xlsx", "main", commit=True)
+        res = run(self._xlsx([self._row("0", 100, date="1405/08/01")]), "one.xlsx", "main", commit=True)
+        self.assertEqual((res["removed"], res["removed_skipped"]), ([], 19))
+        self.assertEqual(SalesInvoice.objects.count(), 20)
+
     def test_suspect_is_out_of_reports_until_ruled_real(self):
         from apps.crm.arpa_import import run
 

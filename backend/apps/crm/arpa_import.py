@@ -64,6 +64,15 @@ KIND = {
 }
 
 
+#: The company's own name: an invoice to it — «کاغذ حساس نمابر مهر», «شرکت
+#: تولیدی کاغذ حساس نمابر مهر» — is فروش سوری, ruled so on import.
+OWN_COMPANY = "کاغذ حساس نمابر مهر"
+
+
+def is_own_company(party_name) -> bool:
+    return OWN_COMPANY in fold(party_name)
+
+
 def dec(value) -> Decimal:
     """آرپا's amounts, separators and all; a return keeps its minus sign."""
     text = re.sub(r"[^\d.\-]", "", str(value or "0"))
@@ -138,6 +147,10 @@ class Result:
     date_from: dt.date | None = None
     date_to: dt.date | None = None
     columns: list = field(default_factory=list)
+    #: Invoices no longer in آرپا (renumbered or deleted there), taken out.
+    removed: list = field(default_factory=list)
+    #: …or left alone because too many were missing to trust the file.
+    removed_skipped: int = 0
 
     def as_dict(self) -> dict:
         return {
@@ -157,7 +170,9 @@ class Result:
             "date_from": self.date_from.isoformat() if self.date_from else None,
             "date_to": self.date_to.isoformat() if self.date_to else None,
             "columns": len(self.columns),
-            "nothing_new": self.rows > 0 and not self.created and not self.updated,
+            "removed": self.removed,
+            "removed_skipped": self.removed_skipped,
+            "nothing_new": self.rows > 0 and not self.created and not self.updated and not self.removed,
         }
 
 
@@ -449,6 +464,8 @@ class Importer:
         self.book = book
         self.user = user
         self.result = Result()
+        self.seen: set[str] = set()
+        self.kinds_seen: set[str] = set()
         self.refs = dict(
             CustomerExternalRef.objects.filter(
                 source=ExternalSource.ARPA, dataset=Dataset.REAL,
@@ -520,15 +537,22 @@ class Importer:
         digest = fingerprint({**stored, "__lines": raw.get("__lines")} if "__lines" in raw else stored)
         amount = dec(raw.get("مبلغ فروش"))
         code = invoice_code(self.book, kind, number, issued)
+        self.seen.add(code)
+        self.kinds_seen.add(kind)
         existing = SalesInvoice.objects.filter(code=code).first()
 
         responsible = fold(raw.get(RESPONSIBLE_NAME))
         group_channel = RESPONSIBLE.get(responsible)
         rep = self.rep(raw.get("نام بازاریاب"))
 
+        # The company billing itself is never a sale, whatever «مسوول فروش»
+        # says: 536 and 556 of the second book carried «گروه فروش همکار» and
+        # were counted as one salesperson's sales.
+        if is_own_company(raw.get("نام طرف حساب")):
+            review, channel = Review.FAKE, ""
         # The ruling a manager already made outlives a re-upload; only a
         # filled-in «مسوول فروش» releases an invoice by itself.
-        if group_channel:
+        elif group_channel:
             review, channel = "", group_channel
         elif existing and existing.review in (Review.REAL, Review.FAKE):
             review, channel = existing.review, existing.channel
@@ -655,6 +679,46 @@ class Importer:
 arpa_imported = Signal()
 
 
+#: A full export missing more than this share of what is stored for its book
+#: and dates is taken for a partial or filtered one: nothing is removed.
+VANISHED_MAX_SHARE = Decimal("0.1")
+
+
+def retire_vanished(importer: Importer) -> None:
+    """
+    Take out the invoices آرپا no longer has.
+
+    Every export is the whole book from the start of the year, and آرپا
+    renumbers the main book's invoices as they are finalised: «10615 of
+    1405/08/13, بانک رفاه اردبیل» became 10603, and 10615 went to another
+    sale on 08/23. An invoice is (book, type, number, date), so the old pair
+    used to stay beside the new one — a sale counted twice, under a number
+    that in آرپا belongs to someone else. Whatever of this book, inside the
+    file's dates, the file does not carry is gone from آرپا and goes here too.
+    """
+    r = importer.result
+    if not (importer.seen and r.date_from and r.date_to):
+        return
+    stored = SalesInvoice.objects.filter(
+        book=importer.book, dataset=Dataset.REAL, issued_at__range=(r.date_from, r.date_to),
+        kind__in=importer.kinds_seen,  # a file of sales alone says nothing of returns
+    )
+    gone = list(stored.exclude(code__in=importer.seen).order_by("issued_at", "number"))
+    if not gone:
+        return
+    if len(gone) > max(5, int(len(importer.seen) * VANISHED_MAX_SHARE)):
+        r.removed_skipped = len(gone)
+        return
+    for inv in gone:
+        r.removed.append({
+            "number": inv.number, "date": jalali.format_day(*jalali.from_gregorian(inv.issued_at)),
+            "party": inv.party_name, "amount": float(inv.amount_rial),
+        })
+        inv.review = Review.FAKE  # so sync_deal takes its deal away
+        sync_deal(inv)
+        inv.delete()
+
+
 def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) -> dict:
     """
     Read and import one export. With `commit=False` it is a preview: the
@@ -678,6 +742,7 @@ def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) 
         for raw in rows:
             importer.row(raw, batch)
         res = importer.result
+        retire_vanished(importer)
         for k in ("rows", "created", "updated", "unchanged", "suspect", "customers_created"):
             setattr(batch, k, getattr(res, k))
         batch.skipped = len(res.skipped)
@@ -687,6 +752,8 @@ def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) 
             "skipped": res.skipped[:50],
             "unknown_reps": dict(importer.reps.unknown.most_common(30)),
             "suspect_amount": float(res.suspect_amount),
+            "removed": res.removed[:200],
+            "removed_skipped": res.removed_skipped,
         }
         batch.save()
         if not commit:
