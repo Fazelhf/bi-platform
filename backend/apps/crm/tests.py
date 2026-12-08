@@ -586,6 +586,13 @@ class InvoiceRepMappingTests(APITestCase):
         self.assertIsNone(self.cmd.match("بازاریاب بدون پورسانت"))
         self.assertNotIn("بازاریاب بدون پورسانت", self.cmd.unknown)
 
+    def test_no_commission_is_the_no_marketer_column(self):
+        """With the real roster it is the sheet's «فروش بدون بازاریاب» column."""
+        from apps.crm.people import RepMatcher
+
+        rep = RepMatcher().match("بازاریاب بدون پورسانت")
+        self.assertEqual((rep.code, rep.full_name_fa), ("no-marketer", "فروش بدون بازاریاب"))
+
 
 class MergeReviewTests(APITestCase):
     """
@@ -2317,6 +2324,23 @@ class ArpaUploadTests(APITestCase):
         # A re-upload keeps them out.
         run(self._xlsx([self._row("352", 1000), own, own_too]), "b.xlsx", "rollmarket", commit=True)
         self.assertEqual(SalesInvoice.objects.get(number="556").review, "fake")
+
+    def test_no_commission_invoice_goes_to_no_marketer(self):
+        from apps.crm.arpa_import import run
+
+        row = self._row("700", 5000, responsible="")
+        row[9] = "بازاریاب بدون پورسانت"
+        run(self._xlsx([row]), "a.xlsx", "main", commit=True)
+        inv = SalesInvoice.objects.get(number="700")
+        self.assertEqual(inv.owner.code, "no-marketer")
+        self.assertEqual(inv.review, "suspect")          # still ruled by a manager
+        self.assertIsNone(inv.customer.owner)            # a column manages no customer
+
+        self.client.force_authenticate(self.admin)
+        self.client.post("/api/crm/suspect-invoices/",
+                         {"ids": [inv.pk], "decision": "real", "channel": "team"}, format="json")
+        inv.refresh_from_db()
+        self.assertEqual((inv.channel, inv.deal.owner.code), ("team", "no-marketer"))
 
     def test_renumbered_in_arpa_leaves_no_ghost(self):
         """10615 of 08/13 became 10603; 10615 went to another sale on 08/23."""

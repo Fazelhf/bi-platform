@@ -327,6 +327,10 @@ def _refresh(doc: SalesDocument, inv: SalesInvoice, report: Report) -> None:
     first brought; the header is what every balance reads.)
     """
     net, vat, total = abs(inv.amount_rial), abs(inv.vat_rial), abs(inv.total_rial)
+    if inv.owner_id and doc.salesperson_id != inv.owner_id:
+        # «بازاریاب بدون پورسانت» now reads as «فروش بدون بازاریاب».
+        doc.salesperson_id = inv.owner_id
+        doc.save(update_fields=["salesperson", "updated_at"])
     if (doc.net_rial, doc.vat_rial, doc.total_rial) == (net, vat, total) and doc.due_date == inv.due_date:
         return
     doc.net_rial, doc.vat_rial, doc.total_rial = net, vat, total

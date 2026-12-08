@@ -505,7 +505,9 @@ class Importer:
         }
         customer = self.writer.create(party)
         self.twins.check(customer)
-        customer.owner = rep
+        # «فروش بدون بازاریاب» is a column on the sheet, not someone who
+        # manages a customer.
+        customer.owner = rep if rep and not rep.is_placeholder else None
         customer.channel = self.channels.customer(rep.pk if rep else None, party["نام گروه"])
         customer.status = Customer.Status.ACTIVE
         customer.save(update_fields=["owner", "channel", "status"])

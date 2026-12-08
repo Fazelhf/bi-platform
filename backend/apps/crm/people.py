@@ -84,8 +84,11 @@ def sales_seats() -> dict[int, set[str]]:
 
 
 #: A placeholder in آرپا's بازاریاب column, not a colleague. 425 of 1,098
-#: invoices carry it.
+#: invoices carry it. It is the sales sheet's «فروش بدون بازاریاب» column
+#: (`NO_MARKETER_CODE`), so those invoices land there in CRM and فروش ۲ alike
+#: rather than on nobody.
 NO_REP = "بازاریاب بدون پورسانت"
+NO_MARKETER_CODE = "no-marketer"
 
 #: Colleagues whose two spellings no rule can bridge, because it is the name
 #: that differs and not its spelling. Both confirmed by the sales manager as
@@ -106,10 +109,16 @@ class RepMatcher:
             name_key(e if isinstance(e, str) else e.full_name_fa): e for e in rows
         }
         self.unknown: Counter = Counter()
+        self.no_rep = (
+            DimEmployee.objects.filter(code=NO_MARKETER_CODE).first() if employees is None
+            else self.employees.get(name_key("فروش بدون بازاریاب"))
+        )
 
     def match(self, name):
-        if not fold(name) or fold(name) == NO_REP:
+        if not fold(name):
             return None
+        if fold(name) == NO_REP:
+            return self.no_rep
         clean = name_key(REP_ALIASES.get(fold(name), name))
         if clean in self.employees:
             return self.employees[clean]
