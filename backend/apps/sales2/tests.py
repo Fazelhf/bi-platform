@@ -35,6 +35,9 @@ def _user(username, **kw):
 
 class Sales2Base(APITestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()  # module settings are cached by user id, which tests reuse
         self.admin = _user("root", role="admin")
         self.client.force_authenticate(self.admin)
         self.customer = Customer.objects.create(
@@ -1063,9 +1066,9 @@ class LedgerTests(Sales2Base):
         r = self.client.get(f"{URL}/ledger/receivables/export/", {"book": "all", "as_of": "2026-10-13"})
         self.assertEqual(r.status_code, 200)
         wb = load_workbook(BytesIO(r.content))
-        self.assertEqual(wb.sheetnames[:2], ["دفتر اصلی", "دفتر دوم (رول مارکت)"])
+        self.assertEqual(wb.sheetnames[:2], ["رسمی (دفتر اصلی)", "غیر رسمی (رول مارکت)"])
         self.assertIn("ریز فاکتورها", wb.sheetnames)
-        ws = wb["دفتر اصلی"]
+        ws = wb["رسمی (دفتر اصلی)"]
         headers = [c.value for c in ws[2]]
         for h in ("کد تفصیل", "نام طرف حساب", "ماه های قبل", "مرداد", "شهریور", "مهر",
                   "پیش دریافت", "مانده بدهکاران", "توضیحات", "بازاریاب"):
@@ -1104,8 +1107,244 @@ class LedgerTests(Sales2Base):
         self.assertEqual(row["manual_balance"], "4474")
 
     def test_non_admin_cannot_see_the_ledger(self):
+        from django.core.cache import cache
+
+        cache.clear()  # module access is cached per user id, and test databases reuse ids
         self.client.force_authenticate(_user("mgr2", role="manager", department="sales_team"))
         self.assertEqual(self.client.get(f"{URL}/ledger/receivables/").status_code, 403)
+
+
+def _book_xlsx(rows, tamper_row=None):
+    """آرپا's «بدهکاران تجاری» export: every party, a running «مانده» over the whole حساب."""
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["شماره سند", "تاريخ سند", "مبلغ بدهکار", "مبلغ بستانکار", "مانده", "شرح رديف سند",
+               "کد شخص", "نام شخص", "کد حساب", "نام حساب"])
+    ws.append([None] * 10)
+    bal = 0
+    for i, (doc, day, debit, credit, desc, code, name, acc) in enumerate(rows):
+        bal += debit - credit
+        shown = abs(bal) + (7 if i == tamper_row else 0)
+        ws.append([doc, day, debit, credit, shown, desc, code, name, acc, "بدهکاران تجاري"])
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    buf.name = "پیشگامان.xlsx"
+    return buf
+
+
+OPEN = "بابت افتتاحيه حسابهاي دائم در ابتداي سال مالي"
+BOOK = [
+    (21, "1405/01/01", 1000, 0, OPEN, "400827", "آقاي الف", "12/008/002"),
+    (21, "1405/01/01", 500, 0, OPEN, "400827", "آقاي الف", "12/008/001"),
+    (21, "1405/01/01", 90000, 0, OPEN, "400625", "شرکت اپکس - APEX", "12/008/001"),
+    (30, "1405/02/01", 0, 400, "دريافت نقدي بابت تسويه فاکتور فروش9001 (کاغذ)", "400827", "آقاي الف", "12/008/002"),
+    (31, "1405/05/07", 2000, 0, "بابت فاکتور فروش 168 آقاي الف", "400827", "آقاي الف", "12/008/002"),
+    (32, "1405/05/20", 0, 300, "دريافت 1 فقره چک بابت تسويه فاکتور فروش168 (کاغذ)", "400827", "آقاي الف", "12/008/002"),
+    (33, "1405/06/02", 700, 0, "بابت فاکتور فروش 170 بانک ب", "112439", "بانک ب", "12/008/002"),
+]
+
+
+class LedgerBookBase(Sales2Base):
+    def _import(self, rows=BOOK, book="main", **kw):
+        return self.client.post(f"{URL}/ledger/book-import/", {"file": _book_xlsx(rows, **kw), "book": book},
+                                format="multipart")
+
+    def _report(self, **params):
+        return self.client.get(f"{URL}/ledger/receivables/", {"book": "main", "as_of": "2026-10-13", **params}).data
+
+    def setUp(self):
+        super().setUp()
+        from apps.crm.models import CustomerExternalRef, ExternalSource
+
+        CustomerExternalRef.objects.create(customer=self.customer, source=ExternalSource.ARPA, external_id="400827")
+
+
+class LedgerBookTests(LedgerBookBase):
+    """The whole book at once: آرپا's «بدهکاران تجاری» export of every party."""
+
+    def test_preview_reads_and_writes_nothing(self):
+        from apps.sales2.models import LedgerAccount
+
+        r = self.client.post(f"{URL}/ledger/book-import/", {"file": _book_xlsx(BOOK), "book": "main", "preview": "1"},
+                             format="multipart")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.data["parsed"]["rows"], r.data["parsed"]["parties"]), (7, 4))
+        self.assertTrue(r.data["parsed"]["reconciled"])
+        self.assertEqual(LedgerAccount.objects.count(), 0)
+
+    def test_splits_parties_and_settles_each_receipt(self):
+        from apps.sales2 import ledger
+        from apps.sales2.models import LedgerAccount
+
+        r = self._import()
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.data["accounts"], r.data["linked"]), (4, 2))
+        acc = LedgerAccount.objects.get(party_code="400827", account_code="12/008/002")
+        self.assertEqual(acc.customer, self.customer)
+        a = ledger.analyse(acc)
+        self.assertEqual(a.items[0].kind, "opening")
+        self.assertEqual(a.items[0].remaining, 600)          # 400 named an older فاکتور
+        self.assertEqual({i.number: i.remaining for i in a.items if i.number}, {"168": 1700})
+        self.assertTrue(a.reconciled)
+        self.assertEqual(LedgerAccount.objects.get(party_code="112439").customer, None)
+
+    def test_the_main_book_is_one_report_and_a_party_in_two_accounts_one_row(self):
+        self._import()
+        rows = {r["code"]: r for r in self._report()["rows"]}
+        self.assertEqual(rows["400827"]["balance"], str(600 + 1700 + 500))
+        self.assertEqual(sorted(rows["400827"]["account_codes"]), ["12/008/001", "12/008/002"])
+        # Both openings («افتتاحیه», booked 1405/01/01) are from before the year.
+        self.assertEqual(rows["400827"]["buckets"]["before"], str(600 + 500))
+        self.assertEqual(rows["400827"]["buckets"]["1405-05"], "1700")
+        self.assertEqual(rows["400625"]["name"], "شرکت اپکس - APEX")
+
+    def test_a_file_whose_running_balance_disagrees_is_flagged(self):
+        r = self._import(tamper_row=4)
+        self.assertFalse(r.data["parsed"]["reconciled"])
+        self.assertEqual(r.data["parsed"]["first_bad_row"], 6)   # after the header and the blank row
+
+    def test_ignored_parties_leave_the_report_but_are_counted(self):
+        self._import()
+        apex = next(r for r in self._report()["rows"] if r["code"] == "400625")
+        r = self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": apex["accounts"], "note": "اپکس"}, format="json")
+        self.assertEqual(r.data["changed"], 1)
+        data = self._report()
+        self.assertNotIn("400625", [x["code"] for x in data["rows"]])
+        self.assertEqual(data["ignored"], {"count": 1, "balance": "90000"})
+        self.assertEqual([x["code"] for x in self._report(ignored="1")["rows"]], ["400625"])
+        # A fresh export keeps the flag.
+        self._import()
+        self.assertEqual(self._report()["ignored"]["count"], 1)
+
+    def test_reimport_empties_a_party_the_file_no_longer_has(self):
+        self._import()
+        self._import(BOOK[:6])
+        row = next(r for r in self._report(open="") ["rows"] if r["code"] == "112439")
+        self.assertEqual(row["balance"], "0")
+
+    def test_finance_workbook_fills_each_book_from_its_own_sheet(self):
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        self._import()
+        self._import([(1, "1405/07/02", 900, 0, "بابت فاکتور فروش 5 آقاي الف", "400827", "آقاي الف",
+                       "12/008/001")], book="second")
+        wb = Workbook()
+        old = wb.active
+        old.title = "14050910 رسمی"
+        old.append(["گزارش"])
+        old.append(["ردیف", "کد تفصیل", "نام طرف حساب", "مانده بدهکاران"])
+        old.append([1, "400827", "الف", 1])
+        ws = wb.create_sheet("14050917 رسمی")
+        ws.append(["گزارش وصولی منتهی به تاریخ 1405/09/17"])
+        ws.append(["ردیف", "کد تفصیل", "نام طرف حساب", "آذر", "مانده بدهکاران", "جمع", "توضیحات", "بازاریاب"])
+        ws.append([1, "400827", "الف", 2000, 2000, 2000, "چک ضمانت", "مهسا"])
+        ws2 = wb.create_sheet("14050917 غیر رسمی ")
+        ws2.append(["گزارش وصولی منتهی به تاریخ 1405/09/17"])
+        ws2.append(["ردیف", "کد تفصیل", "نام طرف حساب", "آذر", "جمع", "توضیحات"])
+        ws2.append([1, "400827", "الف", 900, 900, None])
+        ws2.append([2, "999", "ناشناس", 5, 5, None])
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        buf.name = "وصولی.xlsx"
+        r = self.client.post(f"{URL}/ledger/collections-import/", {"file": buf, "book": "main"}, format="multipart")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([(x["book"], x["matched"]) for x in r.data["sheets"]], [("main", 1), ("second", 1)])
+        self.assertEqual([u["name"] for u in r.data["unmatched"]], ["ناشناس"])
+        main = {x["code"]: x for x in self._report()["rows"]}
+        self.assertEqual((main["400827"]["manual_balance"], main["400827"]["note"]), ("2000", "چک ضمانت"))
+        self.assertIsNone(main["112439"]["manual_balance"])       # not in finance's sheet
+        second = self._report(book="second")["rows"][0]
+        self.assertEqual(second["manual_balance"], "900")
+
+
+class LedgerAccessAndUndoTests(LedgerBookBase):
+    """Only finance and the admin change مطالبات; every key change can be undone for 72 hours."""
+
+    def _grant(self, username, **kw):
+        from apps.accounts.models import ModuleAccess
+
+        u = _user(username, **kw)
+        ModuleAccess.objects.create(user=u, module="sales2", allowed=True)
+        return u
+
+    def test_others_who_open_sales2_only_read(self):
+        self._import()
+        ids = [a for r in self._report()["rows"] for a in r["accounts"]][:1]
+        self.client.force_authenticate(self._grant("sales", role="manager", department="sales_team"))
+        data = self._report()
+        self.assertFalse(data["can_manage"])
+        self.assertEqual(self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": ids}, format="json").status_code, 403)
+        self.assertEqual(self._import().status_code, 403)
+        self.assertEqual(self.client.delete(f"{URL}/ledger/accounts/{ids[0]}/").status_code, 403)
+
+    def test_finance_staff_may_change_it(self):
+        self.client.force_authenticate(self._grant("fin", role="operator", department="finance"))
+        self.assertEqual(self._import().status_code, 200)
+        self.assertTrue(self._report()["can_manage"])
+
+    def _changes(self):
+        return self.client.get(f"{URL}/ledger/changes/").data["changes"]
+
+    def _undo(self, change_id):
+        return self.client.post(f"{URL}/ledger/changes/{change_id}/undo/")
+
+    def test_ignore_is_undone(self):
+        self._import()
+        apex = next(r for r in self._report()["rows"] if r["code"] == "400625")
+        self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": apex["accounts"]}, format="json")
+        change = self._changes()[0]
+        self.assertEqual((change["kind"], change["undoable"]), ("ignore", True))
+        self.assertEqual(self._undo(change["id"]).status_code, 200)
+        self.assertIn("400625", [r["code"] for r in self._report()["rows"]])
+        self.assertEqual(self._undo(change["id"]).status_code, 400)        # once only
+
+    def test_a_reimport_is_undone_and_an_earlier_one_waits_for_the_later(self):
+        from apps.sales2.models import LedgerAccount, LedgerEntry
+
+        self._import()
+        apex = LedgerAccount.objects.get(party_code="400625")
+        apex.note = "یادداشت"
+        apex.save()
+        count = LedgerEntry.objects.count()
+        self._import(BOOK[:4])
+        first, second = sorted((c for c in self._changes() if c["kind"] == "book_import"), key=lambda c: c["id"])
+        self.assertEqual(self._undo(first["id"]).status_code, 400)          # the later one is still in force
+        self.assertEqual(self._undo(second["id"]).status_code, 200)
+        self.assertEqual(LedgerEntry.objects.count(), count)
+        self.assertEqual(LedgerAccount.objects.get(pk=apex.pk).note, "یادداشت")
+        self.assertEqual(self._undo(first["id"]).status_code, 200)
+        self.assertEqual(LedgerAccount.objects.count(), 0)
+
+    def test_a_deleted_account_comes_back_with_its_rows(self):
+        from apps.sales2.models import LedgerAccount
+
+        self._import()
+        acc = LedgerAccount.objects.get(party_code="400827", account_code="12/008/002")
+        rows = acc.entries.count()
+        self.client.delete(f"{URL}/ledger/accounts/{acc.pk}/")
+        self.assertEqual(self._undo(self._changes()[0]["id"]).status_code, 200)
+        self.assertEqual(LedgerAccount.objects.get(pk=acc.pk).entries.count(), rows)
+
+    def test_after_72_hours_nothing_is_undone(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.sales2.models import LedgerChange
+
+        self._import()
+        LedgerChange.objects.update(created_at=timezone.now() - timedelta(hours=73))
+        change = self._changes()[0]
+        self.assertFalse(change["undoable"])
+        self.assertEqual(self._undo(change["id"]).status_code, 400)
 
 
 class CommissionWorkbookFillTests(Sales2Base):
@@ -1227,3 +1466,73 @@ class ReceivablesWipeTests(Sales2Base):
     def test_admins_only(self):
         self.client.force_authenticate(_user("s", role="manager", department="sales_team"))
         self.assertEqual(self.client.get(f"{URL}/receivables/wipe/").status_code, 403)
+
+
+class AnalyticsTests(Sales2Base):
+    """داشبورد کانال‌ها: an invoice without a channel is فروش همکار."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.sales.models import DimEmployee
+
+        self.rep = DimEmployee.objects.create(code="r1", full_name_fa="کارشناس یک")
+        a = self.make(qty=10, price=1000)   # no channel → همکار
+        b = self.make(qty=5, price=1000)
+        SalesDocument.objects.filter(pk=a["id"]).update(channel="", salesperson=self.rep)
+        SalesDocument.objects.filter(pk=b["id"]).update(channel="b2b")
+
+    def get(self, **params):
+        r = self.client.get(f"{URL}/analytics/", params)
+        self.assertEqual(r.status_code, 200, r.data)
+        return r.data
+
+    def test_blank_channel_counts_as_team(self):
+        self.assertEqual(self.get(channel="team")["kpis"]["gross_rial"], 10000)
+        self.assertEqual(self.get(channel="b2b")["kpis"]["gross_rial"], 5000)
+        everything = self.get()
+        self.assertEqual(everything["kpis"]["gross_rial"], 15000)
+        split = {c["key"]: c["net_rial"] for c in everything["channels"]}
+        self.assertEqual(split, {"team": 10000, "b2b": 5000, "organizational": 0})
+
+    def test_rep_narrows_everything_and_lists_invoices(self):
+        d = self.get(rep=self.rep.id)
+        self.assertEqual(d["kpis"]["invoices"], 1)
+        self.assertEqual(len(d["recent_invoices"]), 1)
+        self.assertEqual([r["name"] for r in d["reps"]], ["کارشناس یک"])
+
+    def test_no_cost_means_no_margin_rather_than_a_full_one(self):
+        from apps.sales2.models import SalesDocumentLine
+
+        SalesDocumentLine.objects.update(unit_cost_rial=0)
+        self.assertIsNone(self.get()["kpis"]["margin_pct"])
+
+    def test_bad_params_fall_back(self):
+        d = self.get(channel="nope", **{"from": "x", "to": "1405-13"})
+        self.assertEqual(d["channel"], "all")
+        self.assertTrue(d["months"])
+
+
+class AnalyticsInvoiceListTests(AnalyticsTests):
+    def test_list_filters_by_channel_and_day(self):
+        from django.utils import timezone
+
+        r = self.client.get(f"{URL}/analytics/invoices/", {"channel": "team"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["count"], 1)
+        self.assertEqual(r.data["rows"][0]["channel"], "team")
+        today = timezone.localdate().isoformat()
+        self.assertEqual(self.client.get(f"{URL}/analytics/invoices/", {"day": today}).data["count"], 2)
+        self.assertEqual(self.client.get(f"{URL}/analytics/invoices/", {"product": "nothing"}).data["count"], 0)
+
+
+class AnalyticsDetailTests(AnalyticsTests):
+    def test_every_section_answers(self):
+        for m in ("new_customers", "customers", "target", "collection", "receivables",
+                  "products", "calls", "invoices", "nonsense"):
+            r = self.client.get(f"{URL}/analytics/detail/", {"metric": m, "rep": self.rep.id})
+            self.assertEqual(r.status_code, 200, (m, r.data))
+            self.assertTrue(r.data["tables"], m)
+
+    def test_new_customers_of_one_rep(self):
+        r = self.client.get(f"{URL}/analytics/detail/", {"metric": "new_customers", "rep": self.rep.id})
+        self.assertEqual([x["customer"] for x in r.data["tables"][0]["rows"]], ["شرکت الف"])

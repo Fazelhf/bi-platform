@@ -33,7 +33,11 @@ def _pct(a, b):
 
 def month(jy: int, jm: int) -> dict:
     start, end = _bounds(jy, jm)
-    issued = SalesDocument.objects.counted().filter(status=Status.ISSUED)
+    # Same documents as `SalesDocument.objects.counted()`, with its exclusions
+    # resolved once — `counted()` itself took ~30s over a month here.
+    from apps.sales2.analytics import _counted
+
+    issued = _counted().filter(status=Status.ISSUED)
     inv = issued.filter(kind=Kind.INVOICE, doc_date__gte=start, doc_date__lte=end)
     net = inv.aggregate(s=Sum("net_rial"))["s"] or ZERO
 

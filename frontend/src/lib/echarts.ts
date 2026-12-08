@@ -2,7 +2,7 @@
 // so the bundle is a fraction of the full ~1MB build. Import from here
 // instead of "echarts".
 import { use, init, graphic, registerMap } from "echarts/core";
-import { BarChart, PieChart, LineChart, GaugeChart, HeatmapChart, MapChart } from "echarts/charts";
+import { BarChart, PieChart, LineChart, GaugeChart, HeatmapChart, MapChart, TreemapChart } from "echarts/charts";
 import {
   GridComponent,
   TooltipComponent,
@@ -10,6 +10,7 @@ import {
   TitleComponent,
   VisualMapComponent,
   MarkLineComponent,
+  MarkAreaComponent,
   GeoComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
@@ -23,6 +24,7 @@ use([
   GaugeChart,
   HeatmapChart,
   MapChart,
+  TreemapChart,
   GeoComponent,
   GridComponent,
   TooltipComponent,
@@ -30,6 +32,7 @@ use([
   TitleComponent,
   VisualMapComponent,
   MarkLineComponent,
+  MarkAreaComponent,
   CanvasRenderer,
 ]);
 

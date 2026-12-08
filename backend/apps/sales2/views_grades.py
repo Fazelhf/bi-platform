@@ -78,3 +78,65 @@ class KpiView(APIView):
     def get(self, request):
         jy, jm = _month(request)
         return Response(kpis.report(jy, jm))
+
+
+class AnalyticsView(APIView):
+    """
+    داشبورد کانال‌ها — `?channel=all|team|b2b|organizational&from=1405-05&to=1405-08`
+    (`&rep=<id>` for one کارشناس, `&province=<id>`). Defaults to this month.
+    """
+
+    permission_classes = [Sales2Access]
+    #: `analytics/invoices/` — the documents behind a figure, same filters.
+    list_mode = False
+
+    def get(self, request):
+        from django.utils import timezone
+
+        from apps.core import jalali
+        from apps.sales2 import analytics
+
+        def ym(key, default):
+            raw = request.query_params.get(key, "")
+            try:
+                y, m = (int(x) for x in raw.split("-"))
+                if 1 <= m <= 12 and 1300 < y < 1600:
+                    return y, m
+            except ValueError:
+                pass
+            return default
+
+        today = jalali.from_gregorian(timezone.localdate())[:2]
+        to = ym("to", today)
+        frm = ym("from", to)
+        if frm > to:
+            frm, to = to, frm
+        channel = request.query_params.get("channel", "all")
+        if channel not in analytics.CHANNELS:
+            channel = "all"
+
+        def num(key):
+            v = request.query_params.get(key, "")
+            return int(v) if v.isdigit() else None
+
+        rng = analytics.Range(*frm, *to)
+        if self.list_mode == "detail":
+            return Response(analytics.detail(
+                request.query_params.get("metric", "invoices"), rng, channel, num("rep"), num("province")))
+        if self.list_mode:
+            from datetime import date as _date
+
+            q = request.query_params
+            try:
+                day = _date.fromisoformat(q.get("day", ""))
+            except ValueError:
+                day = None
+            wd = num("weekday")
+            return Response(analytics.invoice_list(
+                rng, channel, num("rep"), num("province"), day=day,
+                weekday=wd if wd is not None and wd < 7 else None,
+                product=q.get("product", "")[:200], category=q.get("category", "")[:200]))
+        return Response({
+            **analytics.report(rng, channel, num("rep"), num("province")),
+            "months": analytics.available_months(),
+        })

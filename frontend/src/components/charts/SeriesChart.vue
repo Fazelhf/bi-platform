@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, getCurrentInstance, ref, watch } from "vue";
 import type { EChartsOption } from "echarts";
 import { useChart } from "@/composables/useChart";
 import { useUiStore } from "@/stores/ui";
@@ -39,7 +39,13 @@ const props = withDefaults(defineProps<{
   linePercent?: boolean;
 }>(), { kind: "bar", height: 240, percent: false, compare: null, lines: () => [], linePercent: false });
 
-const emit = defineEmits<{ (e: "compare", spec: CompareSpec, title: string): void }>();
+const emit = defineEmits<{
+  (e: "compare", spec: CompareSpec, title: string): void;
+  /** A click on a category (its bar, its label or the space above it) or a pie slice. */
+  (e: "pick", p: { name: string; index: number }): void;
+}>();
+/** Only a page that listens for `pick` gets clickable charts and a hand cursor. */
+const pickable = !!getCurrentInstance()?.vnode.props?.onPick;
 
 const ui = useUiStore();
 
@@ -154,7 +160,31 @@ const option = computed<EChartsOption>(() => {
   };
 });
 
-useChart(el, option);
+const { chart } = useChart(el, option);
+
+watch(chart, (c) => {
+  if (!c || !pickable) return;
+  const zr = c.getZr();
+  // Our handlers only — a bare `off` would also strip ECharts' own.
+  c.on("click", (p: any) => {
+    if (props.kind === "pie" && p.componentType === "series") emit("pick", { name: p.name, index: props.categories.indexOf(p.name) });
+  });
+  const at = (e: any): number | null => {
+    if (props.kind === "pie") return null;
+    const h = c.getHeight();
+    if (!c.containPixel({ gridIndex: 0 }, [e.offsetX, Math.min(Math.max(e.offsetY, 30), h - 50)])) return null;
+    const v = c.convertFromPixel({ gridIndex: 0 } as any, [e.offsetX, e.offsetY]) as unknown as number[];
+    const i = Math.round(v[0]);
+    return i >= 0 && i < props.categories.length ? i : null;
+  };
+  zr.on("click", (e: any) => {
+    const i = at(e);
+    if (i != null) emit("pick", { name: props.categories[i], index: i });
+  });
+  zr.on("mousemove", (e: any) => {
+    if (props.kind !== "pie") zr.setCursorStyle(at(e) != null ? "pointer" : "default");
+  });
+}, { immediate: true });
 </script>
 
 <template>

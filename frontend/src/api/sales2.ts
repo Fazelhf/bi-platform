@@ -574,7 +574,12 @@ export interface LedgerIssue { level: "error" | "warn" | "info"; message: string
 export interface LedgerRow {
   /** The account (one book); for «all», the first of the customer's accounts. */
   id: number;
-  customer: number;
+  /** The CRM customer, when the آرپا party is one. */
+  customer: number | null;
+  /** کد حساب of the party's accounts (دفتر اصلی: 12/008/001 and/or 12/008/002). */
+  account_codes: string[];
+  ignored: boolean;
+  ignored_note: string;
   name: string;
   book: LedgerBookFilter;
   code: string;
@@ -605,8 +610,39 @@ export interface LedgerReport {
   rows: LedgerRow[];
   totals: { buckets: Record<string, string>; prepayment: string; balance: string; manual_balance: string;
     by_book: Record<LedgerBook, string> };
-  counts: { accounts: number; with_ledger: number; unreconciled: number };
+  counts: { accounts: number; with_ledger: number; unreconciled: number; not_in_finance: number };
+  /** Parties on the ignore list in this view: how many, and their balance. */
+  ignored: { count: number; balance: string };
+  /** Date of finance's «گزارش وصولی» last brought in, if any. */
+  finance_as_of: string | null;
+  /** Per book: the آرپا file in use, when it came in and the last date it runs to. */
+  sources: { book: LedgerBook; label: string; file: string; imported_at: string | null;
+    last_date: string | null; accounts: number }[];
+  /** May this user import, ignore, delete and undo (finance and the system admin)? */
+  can_manage: boolean;
   books: { key: LedgerBook; label: string }[];
+}
+
+export interface LedgerChange {
+  id: number;
+  kind: "book_import" | "collections" | "ignore" | "restore" | "delete" | "edit";
+  kind_label: string; book: LedgerBook | ""; book_label: string; summary: string;
+  created_at: string; user: string; undone_at: string | null; undone_by: string;
+  undo_until: string; undoable: boolean;
+  /** A later change of the same kind that has to be undone first. */
+  blocked_by: number | null;
+}
+
+export interface LedgerBookParsed {
+  rows: number; parties: number; first_date: string | null; last_date: string | null;
+  debit: string; credit: string; file_balance: string | null; computed_balance: string;
+  reconciled: boolean; first_bad_row: number | null;
+  accounts: { code: string; name: string; parties: number; balance: string }[];
+}
+
+export interface LedgerBookImportResult {
+  file: string; book: LedgerBook; parsed: LedgerBookParsed; replaces?: number;
+  accounts?: number; created?: number; emptied?: number; replaced_old?: number; linked?: number;
 }
 
 export interface LedgerParsed {
@@ -632,7 +668,8 @@ export interface LedgerCredit {
 
 export interface LedgerDetail {
   account: {
-    id: number; book: LedgerBook; book_label: string; customer: number; name: string; party_code: string;
+    id: number; book: LedgerBook; book_label: string; customer: number | null; name: string; party_code: string;
+    party_name: string; account_code: string; ignored: boolean; ignored_note: string;
     note: string; marketer: string; source_file: string; imported_at: string | null;
     first_date: string | null; last_date: string | null; opening: string;
     manual_balance: string | null; manual_as_of: string | null;
@@ -654,11 +691,83 @@ function rows<T>(data: T[] | { results: T[] }): T[] {
   return Array.isArray(data) ? data : data.results;
 }
 
+// ---- داشبورد کانال‌ها (analytics) -------------------------------------------
+export type DashChannel = "all" | "team" | "b2b" | "organizational";
+export interface DashKpis {
+  net_rial: number; gross_rial: number; returns_rial: number; invoices: number;
+  avg_invoice_rial: number; active_customers: number; new_customers: number;
+  repeat_customers: number; collected_rial: number; collection_pct: number | null;
+  receivable_rial: number; profit_rial: number | null; margin_pct: number | null;
+  cost_coverage_pct: number; target_rial: number; target_pct: number | null;
+  calls: number; call_success_pct: number | null; proformas: number;
+}
+export interface DashRep {
+  id: number | null; name: string; net_rial: number; prev_net_rial: number;
+  share_pct: number | null; invoices: number; avg_invoice_rial: number;
+  rolls: number; roll_price_rial: number | null;
+  active_customers: number; new_customers: number; profit_rial: number | null;
+  margin_pct: number | null; target_rial: number; target_pct: number | null;
+  collected_rial: number; receivable_rial: number; collection_pct: number | null;
+  calls: number; call_success_pct: number | null;
+}
+export interface DashTrend {
+  jy: number; jm: number; label: string; team: number; b2b: number; organizational: number;
+  net_rial: number; invoices: number; active_customers: number; new_customers: number;
+  target_rial: number;
+}
+export interface DashData {
+  range: { from: [number, number]; to: [number, number]; label: string; start: string; end: string };
+  previous: { label: string };
+  channel: DashChannel;
+  kpis: DashKpis;
+  kpis_prev: DashKpis;
+  rolls: { quantity: number; avg_price_rial: number | null };
+  reps: DashRep[];
+  provinces: { id: number | null; name: string; net_rial: number; target_rial: number;
+               invoices: number; customers: number; share_pct: number | null }[];
+  top_customers: { id: number; name: string; net_rial: number; invoices: number; share_pct: number | null }[];
+  pareto: { rows: { id: number; name: string; net_rial: number; cum_pct: number }[];
+            customers_for_80: number | null; customers: number };
+  products: { category: string; name: string; unit: string; net_rial: number; quantity: number; invoices: number; customers: number }[];
+  daily: { date: string; jy: number; jm: number; jd: number; weekday: number; net_rial: number; invoices: number }[];
+  weekday: { net_rial: number; invoices: number }[];
+  trend: DashTrend[];
+  target_total_rial: number;
+  channels?: { key: Exclude<DashChannel, "all">; label: string; net_rial: number; invoices: number; share_pct: number | null }[];
+  recent_invoices?: { id: number; number: string; date: string; customer: string; net_rial: number }[];
+  months: { jy: number; jm: number; label: string }[];
+}
+export interface DashInvoiceList {
+  count: number; net_rial: number;
+  rows: { id: number; number: string; date: string; customer_id: number; customer: string;
+          rep_id: number | null; rep: string; province: string; channel: string; net_rial: number }[];
+}
+export interface DashDetail {
+  metric: string; title: string;
+  summary: { label: string; value: number | null; kind: "money" | "num" | "pct" }[];
+  tables: { title: string; columns: { key: string; label: string; kind: string }[]; rows: Record<string, any>[] }[];
+}
+export interface DashParams {
+  channel: DashChannel; from?: string; to?: string; rep?: number | null; province?: number | null;
+}
+
 const B = "/sales2";
 
 export const sales2Api = {
   options: () => api.get<Options>(`${B}/options/`).then((r) => r.data),
   summary: () => api.get<Summary>(`${B}/summary/`).then((r) => r.data),
+  analytics: (p: DashParams) =>
+    api.get<DashData>(`${B}/analytics/`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== "")),
+    }).then((r) => r.data),
+  analyticsDetail: (p: DashParams & { metric: string }) =>
+    api.get<DashDetail>(`${B}/analytics/detail/`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== "")),
+    }).then((r) => r.data),
+  analyticsInvoices: (p: DashParams & { day?: string; weekday?: number; product?: string; category?: string }) =>
+    api.get<DashInvoiceList>(`${B}/analytics/invoices/`, {
+      params: Object.fromEntries(Object.entries(p).filter(([, v]) => v != null && v !== "")),
+    }).then((r) => r.data),
   kpis: (year?: number, month?: number) =>
     api.get<{ current: KpiMonth; previous: KpiMonth; deals_without_next_action: number }>(
       `${B}/kpis/`, { params: year ? { year, month } : {} }).then((r) => r.data),
@@ -787,9 +896,27 @@ export const sales2Api = {
     fd.append("file", file);
     fd.append("book", book);
     return api.post<{ sheet: string; as_of: string | null; matched: number; created: number;
-      unmatched: { code: string; name: string; balance: number | null }[] }>(
+      unmatched: { code: string; name: string; balance: number | null }[];
+      sheets: { sheet: string; book: LedgerBook; matched: number;
+        unmatched: { code: string; name: string; balance: number | null }[] }[] }>(
       `${B}/ledger/collections-import/`, fd).then((r) => r.data);
   },
+  /** A book's whole «بدهکاران تجاری» export; `preview` reads it and saves nothing. */
+  ledgerBookImport: (file: File, book: LedgerBook, preview = false) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("book", book);
+    if (preview) fd.append("preview", "1");
+    return api.post<LedgerBookImportResult>(`${B}/ledger/book-import/`, fd).then((r) => r.data);
+  },
+  ledgerChanges: () =>
+    api.get<{ window_hours: number; can_manage: boolean; changes: LedgerChange[] }>(`${B}/ledger/changes/`)
+      .then((r) => r.data),
+  ledgerUndo: (id: number) =>
+    api.post<{ id: number; message: string }>(`${B}/ledger/changes/${id}/undo/`).then((r) => r.data),
+  ledgerIgnore: (ids: number[], ignored: boolean, note = "") =>
+    api.post<{ changed: number; ignored: boolean }>(`${B}/ledger/accounts/ignore/`, { ids, ignored, note })
+      .then((r) => r.data),
   ledgerAccount: (id: number, as_of?: string) =>
     api.get<LedgerDetail>(`${B}/ledger/accounts/${id}/`, { params: clean({ as_of }) }).then((r) => r.data),
   saveLedgerAccount: (id: number, data: { note?: string; marketer?: string; party_code?: string }) =>
