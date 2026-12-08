@@ -88,18 +88,9 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "Escape") finish();
 }
 
-let timer = 0;
-onMounted(() => {
-  if (!auth.me || seen().includes(ID)) return;
-  // Hold the page tour back: this comes first, then the page's own tour.
-  tour.held = true;
-  timer = window.setTimeout(() => (open.value = true), 600);
-  window.addEventListener("keydown", onKey);
-});
-onBeforeUnmount(() => {
-  clearTimeout(timer);
-  window.removeEventListener("keydown", onKey);
-});
+// Never opens by itself any more: یارا appears only from «راهنما».
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
 /** `**bold**` → <b>, the rest escaped. */
 function rich(s: string): string {

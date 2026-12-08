@@ -1,22 +1,19 @@
 <script setup lang="ts">
 /**
- * «راهنما» in the top bar. A click brings the robot back for this page.
- * Only the very first time someone uses the app does a tour start by itself
- * (with the menu and header explained); after that it never pops up on its
- * own again, on any page — the button is there when they want it.
+ * «راهنما» in the top bar. A click brings the robot for this page — the
+ * only way it appears: no tour starts by itself, not even the first time.
  */
-import { onBeforeUnmount, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
-import { anyTourSeen, markSeen, resolveSteps, tourSeen, useTour } from "@/composables/useTour";
-import { hasPageTour, tourFor } from "@/lib/tour/tours";
+import { markSeen, tourSeen, useTour } from "@/composables/useTour";
+import { tourFor } from "@/lib/tour/tours";
 import RobotMascot from "@/components/tour/RobotMascot.vue";
 
 const props = defineProps<{ pageTitle: string }>();
 
 const route = useRoute();
 const auth = useAuthStore();
-const { start, state } = useTour();
+const { start } = useTour();
 
 function build() {
   const withShell = !tourSeen("shell");
@@ -36,37 +33,6 @@ function open() {
   }
 }
 
-/* First visit: wait for the page to settle (its data loads after the route
-   does), i.e. until the number of things the tour can point at stops
-   growing, then start. */
-let timer = 0;
-function autoStart() {
-  clearTimeout(timer);
-  const name = String(route.name ?? "");
-  if (!hasPageTour(name) || anyTourSeen()) return;
-  const tour = build();
-  let lastCount = -1;
-  let tries = 0;
-  const poll = () => {
-    if (state.open || String(route.name) !== name) return;
-    if (state.held) {
-      timer = window.setTimeout(poll, 500);
-      return;
-    }
-    const n = resolveSteps(tour.steps).filter((s) => s.el).length;
-    tries++;
-    if ((n > 2 && n === lastCount) || tries > 20) {
-      open();
-      return;
-    }
-    lastCount = n;
-    timer = window.setTimeout(poll, 400);
-  };
-  timer = window.setTimeout(poll, 700);
-}
-
-watch(() => route.name, autoStart, { immediate: true });
-onBeforeUnmount(() => clearTimeout(timer));
 </script>
 
 <template>
