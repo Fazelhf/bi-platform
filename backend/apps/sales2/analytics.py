@@ -632,7 +632,7 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
         total = sum(c["net_rial"] for c in cs.values()) or 1
         rows = list(cs.values())
         for r in rows:
-            r["is_new"] = "جدید" if r["first"] and r["first"] >= start else "تکراری"
+            r["is_new"] = "جدید" if r["first"] and r["first"] >= start else ""
             r["first"] = r["first"].isoformat() if r["first"] else None
             r["last"] = r["last"].isoformat()
             r["avg_rial"] = r["net_rial"] / r["invoices"]

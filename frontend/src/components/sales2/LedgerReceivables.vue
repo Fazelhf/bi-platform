@@ -77,6 +77,8 @@ const panel = ref<"" | "import" | "history">("");
 const selected = ref<LedgerRow | null>(null);
 const exporting = ref(false);
 const canManage = computed(() => !!data.value?.can_manage);
+// Bumped on every reload, so an open history list picks up what was just done.
+const stamp = ref(0);
 
 async function load() {
   loading.value = true;
@@ -87,6 +89,7 @@ async function load() {
       book: book.value, as_of: asOf.value, months: months.value, q: q.value.trim(), open: onlyOpen.value ? 1 : "",
       ignored: showIgnored.value ? 1 : "",
     });
+    stamp.value++;
     // Nothing brought in yet: the import is the only thing to do.
     if (first && data.value.can_manage && !data.value.sources.some((s) => s.imported_at)) panel.value = "import";
   } catch (e) {
@@ -301,7 +304,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
     </div>
 
     <LedgerImportPanel v-if="panel === 'import' && canManage" @imported="load" />
-    <LedgerHistoryPanel v-if="panel === 'history'" @close="panel = ''" @changed="load" />
+    <LedgerHistoryPanel v-if="panel === 'history'" :key="stamp" @close="panel = ''" @changed="load" />
 
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
       <component

@@ -109,7 +109,7 @@ const initials = computed(() => (row.value?.name ?? "").split(" ").map((w) => w[
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/40 backdrop-blur-sm p-2 sm:p-6" @click.self="emit('close')">
+    <div class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-slate-900/55 rep-overlay p-2 sm:p-6" @click.self="emit('close')">
       <div class="rep-pop w-full max-w-6xl bg-canvas rounded-3xl shadow-2xl p-4 sm:p-6 space-y-4">
         <!-- Header -->
         <div class="flex items-center gap-3">
@@ -185,7 +185,7 @@ const initials = computed(() => (row.value?.name ?? "").split(" ").map((w) => w[
                   <tr v-for="c in custAll ? custRows : custRows.slice(0, 15)" :key="c.customer_id" class="border-b border-slate-50 hover:bg-sky-50/50 cursor-pointer group" @click="openCustomer(c.customer_id)">
                     <td class="py-1.5">
                       <span class="font-medium text-ink group-hover:text-sky-700">{{ c.customer }}</span>
-                      <span class="mr-1.5 rounded px-1.5 py-px text-[10px]" :class="c.is_new === 'جدید' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'">{{ c.is_new }}</span>
+                      <span v-if="c.is_new === 'جدید'" class="mr-1.5 rounded px-1.5 py-px text-[10px] bg-emerald-50 text-emerald-700" title="اولین خریدش در همین بازه بوده">جدید</span>
                     </td>
                     <td class="py-1.5 text-slate-600 hidden md:table-cell">{{ c.province || "—" }}</td>
                     <td class="py-1.5 text-slate-500 hidden md:table-cell whitespace-nowrap">{{ faDate(c.first) }} / {{ faDate(c.last) }}</td>
@@ -251,6 +251,9 @@ const initials = computed(() => (row.value?.name ?? "").split(" ").map((w) => w[
 </template>
 
 <style scoped>
-.rep-pop { animation: pop .28s cubic-bezier(.2, .9, .3, 1.2); }
+/* No backdrop blur: re-blurring the chart-heavy page behind on every scroll
+   frame made the card stutter and jump. Its own layer keeps scrolling smooth. */
+.rep-overlay { will-change: scroll-position; contain: layout paint; }
+.rep-pop { animation: pop .28s cubic-bezier(.2, .9, .3, 1.2); transform: translateZ(0); }
 @keyframes pop { from { opacity: 0; transform: translateY(16px) scale(.97); } to { opacity: 1; transform: none; } }
 </style>

@@ -279,7 +279,7 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
           <KpiTile label="تعداد فاکتور" :value="k.invoices" :prev="p.invoices" :format="(n) => faNum(Math.round(n))" :spark="spark('invoices')" accent="#8b5cf6" action @click="openDetail('invoices')" />
           <KpiTile label="میانگین هر فاکتور" :value="k.avg_invoice_rial" :prev="p.avg_invoice_rial" :format="(n) => money(n)" accent="#0ea5e9" action @click="openDetail('invoices')" />
           <KpiTile label="مشتری فعال" :value="k.active_customers" :prev="p.active_customers" :format="(n) => faNum(Math.round(n))" :spark="spark('active_customers')" accent="#14b8a6"
-                   :sub="`${faNum(k.new_customers)} جدید · ${faNum(k.repeat_customers)} تکراری`" action @click="openDetail('customers')" />
+                   :sub="`${faNum(k.new_customers)} مشتری جدید`" action @click="openDetail('customers')" />
           <KpiTile label="تحقق تارگت" :value="k.target_pct" :prev="p.target_pct" points :format="(n) => faPct(Math.round(n * 10) / 10)" accent="#f59e0b"
                    :sub="k.target_rial ? `تارگت ${money(k.target_rial)}` : ''" missing="تارگتی تعریف نشده" action @click="openDetail('target')" />
           <KpiTile label="وصول در بازه" :value="k.collected_rial" :prev="p.collected_rial" :format="(n) => money(n)" accent="#10b981"
@@ -422,7 +422,7 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
                      :note="d.pareto.customers_for_80 ? `${faNum(d.pareto.customers_for_80)} مشتری از ${faNum(d.pareto.customers)} مشتری، ۸۰٪ فروش را ساخته‌اند` : ''"
                      :option="opts.pareto" :height="320" :empty-text="d.pareto.rows.length ? null : 'فروشی ثبت نشده'"
                      @pick="(e) => pickCustomer(d!.pareto.rows[e.dataIndex]?.id)" />
-          <DashChart title="مشتری جدید و تکراری" hint="کلیک روی ماه: همان ماه" note="هر ماه، چند مشتری اولین خریدشان بود"
+          <DashChart title="مشتری جدید و قدیمی" hint="کلیک روی ماه: همان ماه" note="هر ماه، چند مشتری اولین خریدشان بود"
                      :option="opts.newRepeat" :height="320" @pick="(e) => monthOf(e.name)" />
         </div>
 

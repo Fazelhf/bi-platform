@@ -366,7 +366,7 @@ export function newVsRepeatOption(trend: DashTrend[]): EChartsOption {
     xAxis: monthAxis(trend),
     yAxis: vAxis((v) => faNum(v)),
     series: [
-      { name: "مشتری تکراری", type: "bar", stack: "c", barMaxWidth: 30, itemStyle: { color: "#3b6fed" },
+      { name: "مشتری قدیمی", type: "bar", stack: "c", barMaxWidth: 30, itemStyle: { color: "#3b6fed" },
         data: trend.map((t) => t.active_customers - t.new_customers) },
       { name: "مشتری جدید", type: "bar", stack: "c", barMaxWidth: 30, itemStyle: { color: "#ec4899", borderRadius: [6, 6, 0, 0] },
         data: trend.map((t) => t.new_customers) },
