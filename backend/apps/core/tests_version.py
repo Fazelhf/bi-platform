@@ -1,4 +1,4 @@
-"""The site version: «1.<last merged PR>», from the git history of the live folder."""
+"""The site version: «2.<commits since 2.00>», from the git history of the live folder."""
 import subprocess
 from unittest import mock
 
@@ -20,13 +20,19 @@ class VersionTests(SimpleTestCase):
             return_value=subprocess.CompletedProcess([], 0, stdout=subject, stderr=""),
         )
 
-    def test_it_is_one_dot_the_last_merged_pr(self):
-        with self.run_git("Merge pull request #41 from Fazelhf/some-branch\n"):
-            self.assertEqual(version.app_version(), "1.41")
+    def test_each_commit_adds_one_hundredth(self):
+        with self.run_git("0\n"):
+            self.assertEqual(version.app_version(), "2.00")
+        version.app_version.cache_clear()
+        with self.run_git("7\n"):
+            self.assertEqual(version.app_version(), "2.07")
+        version.app_version.cache_clear()
+        with self.run_git("123\n"):
+            self.assertEqual(version.app_version(), "2.123")
 
     def test_no_git_history_falls_back(self):
         with mock.patch.object(subprocess, "run", side_effect=OSError):
-            self.assertEqual(version.app_version(), "1.0")
+            self.assertEqual(version.app_version(), "2.00")
 
     def test_an_explicit_value_wins(self):
         with mock.patch.dict("os.environ", {"APP_VERSION": "1.99"}):

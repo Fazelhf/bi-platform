@@ -1,25 +1,23 @@
 """
-The site's version: «1.<number of the last merged pull request>» — 1.42 after
-PR #42 is merged and deployed.
+The site's version: «2.<number of commits since 2.00>», two digits at least —
+2.00 is the commit that hides یارا until «راهنما» is clicked, and every commit
+after it adds one: 2.01, 2.02 … 2.99, 2.100.
 
-Read from the git history of the folder the site runs from, because that is
-the one place that knows which PR is live: the frontend bundle is built on the
-branch *before* its PR is merged and numbered, so it cannot know its own.
-Computed once per process — a deploy restarts the app, which is exactly when
-it changes.
+Read from the git history of the folder the site runs from. Computed once per
+process — a deploy restarts the app, which is exactly when it changes.
 """
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 from django.conf import settings
 
-MAJOR = 1
-_PR = re.compile(r"Merge pull request #(\d+)")
+MAJOR = 2
+# The commit that is 2.00.
+BASE = "69f5ce5d"
 
 
 @lru_cache(maxsize=1)
@@ -30,12 +28,11 @@ def app_version() -> str:
         return override
     repo = Path(settings.BASE_DIR).parent
     try:
-        subject = subprocess.run(
-            ["git", "-C", str(repo), "log", "-1", "--merges",
-             "--grep=Merge pull request #", "--format=%s"],
+        out = subprocess.run(
+            ["git", "-C", str(repo), "rev-list", "--count", f"{BASE}..HEAD"],
             capture_output=True, text=True, timeout=5, check=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
-        subject = ""
-    match = _PR.search(subject or "")
-    return f"{MAJOR}.{match.group(1)}" if match else f"{MAJOR}.0"
+        out = ""
+    out = (out or "").strip()
+    return f"{MAJOR}.{int(out):02d}" if out.isdigit() else f"{MAJOR}.00"
