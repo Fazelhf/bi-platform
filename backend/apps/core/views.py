@@ -182,8 +182,11 @@ class ExecutiveOverviewView(APIView):
         }
 
         def revenue(m, channel):
+            # Always a float: the KPI is a Decimal, the fallback a float, and
+            # a channel whose month is all zeros took the fallback — the sum
+            # below then raised TypeError and the whole overview went down.
             v = actual(m, "revenue")
-            return v if v else fact_revenue.get(channel, 0)
+            return float(v) if v else float(fact_revenue.get(channel, 0))
 
         team_revenue = revenue(team, _Ch.TEAM)
         org_revenue = revenue(org, _Ch.ORGANIZATIONAL)

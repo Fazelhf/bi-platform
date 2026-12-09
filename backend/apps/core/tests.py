@@ -652,3 +652,27 @@ class NotificationLinkTests(TestCase):
         client.force_authenticate(self.ceo)
         row = client.get("/api/executive/notifications/").data["results"][0]
         self.assertEqual(row["link"], {"name": "inbox"})
+
+
+class ExecutiveOverviewZeroChannelTests(APITestCase):
+    """A sales channel whose month is all zeros must not take the overview down."""
+
+    def test_zero_channel_does_not_break_overview(self):
+        period = DimPeriod.objects.create(jalali_year=1405, jalali_month=9)
+        ensure_kpi_catalog()
+        team = DimEmployee.objects.create(code="t1", full_name_fa="تیم")
+        b2b = DimEmployee.objects.create(code="b1", full_name_fa="بی‌تو‌بی")
+        FactSalesMonthly.objects.create(
+            period=period, employee=team, channel=SalesChannel.TEAM,
+            revenue_rial=Decimal("1000"), status=ApprovalStatus.APPROVED,
+        )
+        FactSalesMonthly.objects.create(
+            period=period, employee=b2b, channel=SalesChannel.B2B,
+            revenue_rial=Decimal("0"), status=ApprovalStatus.APPROVED,
+        )
+        compute_period_kpis(period)
+        self.client.force_authenticate(User.objects.create(username="ceo", role=Role.EXECUTIVE))
+        r = self.client.get(f"/api/executive/overview/?period={period.id}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["sales_b2b"]["revenue"], 0)
+        self.assertEqual(r.data["combined"]["total_sales_revenue"], 1000)
