@@ -58,9 +58,10 @@ class CalendarAccessTests(APITestCase):
         self.client.force_authenticate(self.worker)
         eid = self._event(self.prod).data["id"]
         self.client.force_authenticate(self.boss)
+        # Every calendar but the worker's own and the CEO's management calendar.
         self.assertEqual(len(self.client.get("/api/office/calendar/calendars/").data),
-                         Calendar.objects.exclude(kind="personal").count() + 1)  # Not the worker's own.
-        self.assertEqual(self._event(self.mgmt).status_code, 201)
+                         Calendar.objects.exclude(kind="personal").count())
+        self.assertNotEqual(self._event(self.mgmt).status_code, 201)
         self.assertEqual(self.client.patch(f"/api/office/calendar/events/{eid}/", {"title": "x"}, format="json").status_code, 403)
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.client.patch(f"/api/office/calendar/events/{eid}/", {"title": "x"}, format="json").status_code, 200)
@@ -97,7 +98,10 @@ class CalendarV2Tests(APITestCase):
 
         ceo_cal = personal_calendar(self.ceo)
         admin = _user("v-adm", role="admin")
-        self.assertEqual(level_for(self.office, self.mgmt), "manage")
+        # The management calendar is the CEO's alone — not the office manager's, nor the admin's.
+        self.assertEqual(level_for(self.ceo, self.mgmt), "manage")
+        for other in (self.office, admin, _user("v-mgr2", role="manager")):
+            self.assertEqual(level_for(other, self.mgmt), "")
         # Not the office manager, not a manager, not even the admin.
         for other in (self.office, self.worker, admin, _user("v-mgr", role="manager")):
             self.assertEqual(level_for(other, ceo_cal), "")
@@ -262,7 +266,8 @@ class InvitationTests(APITestCase):
         self.assertTrue(Notification.objects.filter(recipient=self.boss, message__contains="سفر هستم").exists())
         # Someone not invited cannot answer.
         self.client.force_authenticate(_user("i-x", role="manager"))
-        self.assertEqual(self.client.post(self._url("respond/"), {"status": "accepted"}, format="json").status_code, 403)
+        self.assertIn(self.client.post(self._url("respond/"), {"status": "accepted"}, format="json").status_code,
+                      (403, 404))
 
     def test_a_new_time_asks_everyone_again(self):
         self.client.force_authenticate(self.a)
