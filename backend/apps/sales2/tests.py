@@ -1328,6 +1328,12 @@ class LedgerAccessAndUndoTests(LedgerBookBase):
         self.assertEqual(self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": ids}, format="json").status_code, 403)
         self.assertEqual(self._import().status_code, 403)
         self.assertEqual(self.client.delete(f"{URL}/ledger/accounts/{ids[0]}/").status_code, 403)
+        # Nor bring one back, nor rewrite why it was set aside.
+        self.assertEqual(self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": ids, "ignored": False},
+                                          format="json").status_code, 403)
+        self.assertEqual(self.client.patch(f"{URL}/ledger/accounts/{ids[0]}/", {"ignored_note": "x"},
+                                           format="json").status_code, 403)
+        self.assertEqual(self.client.post(f"{URL}/ledger/changes/1/undo/").status_code, 403)
 
     def test_finance_staff_may_change_it(self):
         self.client.force_authenticate(self._grant("fin", role="operator", department="finance"))

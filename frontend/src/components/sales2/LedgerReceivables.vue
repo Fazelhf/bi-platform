@@ -474,22 +474,6 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
       hint="یکی از فیلترها را بردارید یا «پاک کردن فیلترها» را بزنید."
     />
 
-    <div
-      v-if="canManage && pickedRows.length"
-      class="sticky top-2 z-30 flex flex-wrap items-center gap-2 rounded-xl bg-panel text-white px-3 py-2 text-sm shadow-soft"
-    >
-      <span class="font-medium">{{ FA.format(pickedRows.length) }} حساب انتخاب شده</span>
-      <span class="ltr-nums text-white/70 text-xs">
-        مانده {{ bal(pickedRows.reduce((s, r) => s + Number(r.balance || 0), 0)) }}
-      </span>
-      <span class="flex-1" />
-      <button
-        class="rounded-lg px-3 py-1.5 text-xs font-medium"
-        :class="showIgnored ? 'bg-sky-500 hover:bg-sky-400' : 'bg-red-500 hover:bg-red-400'"
-        @click="setAside(pickedRows)"
-      >{{ showIgnored ? "برگرداندن به مطالبات" : "کنار گذاشتن همه" }}</button>
-      <button class="rounded-lg px-3 py-1.5 text-xs bg-white/10 hover:bg-white/20" @click="picked = new Set()">لغو انتخاب</button>
-    </div>
     <div v-else-if="data" class="bg-surface rounded-card shadow-soft overflow-auto max-h-[75vh]" :class="loading ? 'opacity-60' : ''">
       <table class="w-full text-xs whitespace-nowrap">
         <thead class="sticky top-0 z-20">
@@ -623,6 +607,23 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
           </tr>
         </tfoot>
       </table>
+    </div>
+    <!-- Floats over the page, so ticking rows never moves the table. -->
+    <div
+      v-if="canManage && pickedRows.length"
+      class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center gap-3 rounded-xl bg-panel text-white px-4 py-2.5 text-sm shadow-lg w-[min(720px,calc(100vw-2rem))]"
+    >
+      <span class="font-medium">{{ FA.format(pickedRows.length) }} حساب انتخاب شده</span>
+      <span class="ltr-nums text-white/70 text-xs">
+        مانده {{ bal(pickedRows.reduce((s, r) => s + Number(r.balance || 0), 0)) }}
+      </span>
+      <span class="flex-1" />
+      <button
+        class="rounded-lg px-3 py-1.5 text-xs font-medium"
+        :class="showIgnored ? 'bg-sky-500 hover:bg-sky-400' : 'bg-red-500 hover:bg-red-400'"
+        @click="setAside(pickedRows)"
+      >{{ showIgnored ? "برگرداندن انتخاب‌شده‌ها" : "کنار گذاشتن انتخاب‌شده‌ها" }}</button>
+      <button class="rounded-lg px-3 py-1.5 text-xs bg-white/10 hover:bg-white/20" @click="picked = new Set()">لغو انتخاب</button>
     </div>
   </div>
 </template>
