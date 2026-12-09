@@ -86,11 +86,13 @@ def level_for(user, cal: Calendar, shares: dict | None = None, office: bool | No
         # Private: the owner, and whoever the owner shared it with. Nobody else.
         return "manage" if cal.owner_id == user.pk else shares.get(cal.pk, "")
     if cal.kind == Calendar.Kind.MANAGEMENT:
-        # The CEO's: the office managers see it; nobody else does — not the
-        # admin, not the managers — but whoever the CEO shares it with by name.
+        # The CEO's: the office managers run it with them (set and change any
+        # meeting on it); nobody else sees it — not the admin, not the
+        # managers — but whoever the CEO shares it with by name. Who it is
+        # shared with stays the CEO's own call (CalendarDetailView).
         if office is None:
             office = is_office_manager(user)
-        base = "manage" if is_ceo(user) else "read" if office else ""
+        base = "manage" if is_ceo(user) or office else ""
         return _top(base, shares.get(cal.pk, ""))
     if is_admin(user):
         return "manage"
@@ -194,6 +196,8 @@ class CalendarDetailView(APIView):
         cal = Calendar.objects.filter(pk=pk).first()
         if not cal or level_for(request.user, cal) != "manage":
             raise PermissionDenied("مدیریت این تقویم با شما نیست.")
+        if cal.kind == Calendar.Kind.MANAGEMENT and not is_ceo(request.user):
+            raise PermissionDenied("اشتراک و تنظیمات تقویم مدیریتی فقط با مدیرعامل است.")
         return cal
 
     def get(self, request, pk):
