@@ -98,9 +98,10 @@ class CalendarV2Tests(APITestCase):
 
         ceo_cal = personal_calendar(self.ceo)
         admin = _user("v-adm", role="admin")
-        # The management calendar is the CEO's alone — not the office manager's, nor the admin's.
+        # The management calendar is the CEO's; the office manager sees it; not the admin, nor a manager.
         self.assertEqual(level_for(self.ceo, self.mgmt), "manage")
-        for other in (self.office, admin, _user("v-mgr2", role="manager")):
+        self.assertEqual(level_for(self.office, self.mgmt), "read")
+        for other in (admin, _user("v-mgr2", role="manager")):
             self.assertEqual(level_for(other, self.mgmt), "")
         # Not the office manager, not a manager, not even the admin.
         for other in (self.office, self.worker, admin, _user("v-mgr", role="manager")):

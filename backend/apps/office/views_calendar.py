@@ -86,9 +86,12 @@ def level_for(user, cal: Calendar, shares: dict | None = None, office: bool | No
         # Private: the owner, and whoever the owner shared it with. Nobody else.
         return "manage" if cal.owner_id == user.pk else shares.get(cal.pk, "")
     if cal.kind == Calendar.Kind.MANAGEMENT:
-        # The CEO's alone: not the admin, the managers or the office managers —
-        # only whoever the CEO shares it with by name.
-        return _top("manage" if is_ceo(user) else "", shares.get(cal.pk, ""))
+        # The CEO's: the office managers see it; nobody else does — not the
+        # admin, not the managers — but whoever the CEO shares it with by name.
+        if office is None:
+            office = is_office_manager(user)
+        base = "manage" if is_ceo(user) else "read" if office else ""
+        return _top(base, shares.get(cal.pk, ""))
     if is_admin(user):
         return "manage"
     if office is None:
@@ -145,7 +148,7 @@ def _is_mine(user, cal: Calendar) -> bool:
     if cal.kind == Calendar.Kind.COMPANY:
         return True
     if cal.kind == Calendar.Kind.MANAGEMENT:
-        return True  # Only the CEO (or whoever they shared it with) sees it at all.
+        return True  # Only the CEO, the office managers and whoever the CEO shared it with see it.
     return bool(cal.department) and getattr(user, "department", "") == cal.department
 
 
