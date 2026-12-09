@@ -97,6 +97,12 @@ const router = createRouter({
       component: () => import("@/views/sales2/DocumentPrintView.vue"),
       meta: { requiresAuth: true, adminPanel: true },
     },
+    {
+      path: "/orders/print/:id",
+      name: "orders-print",
+      component: () => import("@/views/orders/OrderPrintView.vue"),
+      meta: { requiresAuth: true, module: "orders" },
+    },
     // فروش ۲ — its own workspace, like CRM: its shell replaces AppShell's
     // sidebar with a rail of its own pages. `adminPanel` is the guard, the
     // same rule the API applies (apps.sales2.permissions).
@@ -502,6 +508,13 @@ const router = createRouter({
           component: () => import("@/views/InboxView.vue"),
           meta: { module: "inbox", approver: true },
         },
+
+        // --- سفارش و تولید: the order form, its signatures, the factory, dispatch ---
+        { path: "orders", name: "orders-home", component: () => import("@/views/orders/OrdersHomeView.vue"), meta: { module: "orders" } },
+        { path: "orders/new", name: "orders-new", component: () => import("@/views/orders/OrderFormView.vue"), meta: { module: "orders" } },
+        { path: "orders/sheets/:id", name: "orders-sheet", component: () => import("@/views/orders/OrderSheetView.vue"), meta: { module: "orders" } },
+        { path: "orders/sheets/:id/edit", name: "orders-edit", component: () => import("@/views/orders/OrderFormView.vue"), meta: { module: "orders" } },
+        { path: "orders/production", name: "orders-production", component: () => import("@/views/orders/ProductionPlanView.vue"), meta: { module: "orders" } },
 
         // --- Collaboration: chat, notes, team, profiles ---
         { path: "profile", name: "profile-me", component: () => import("@/views/ProfileView.vue") },

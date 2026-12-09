@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     "apps.teamyar",
     "apps.dashboards",
     "apps.adminpanel",
+    "apps.orders",
 ]
 
 MIDDLEWARE = [

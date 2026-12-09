@@ -37,6 +37,7 @@ urlpatterns = [
     path("api/imports/<slug:key>/template/", ImportTemplateView.as_view(), name="import-template"),
     path("api/imports/<slug:key>/run/", ImportRunView.as_view(), name="import-run"),
     path("api/hr/", include("apps.hr.urls")),
+    path("api/orders/", include("apps.orders.urls")),
     path("api/office/", include("apps.office.urls")),
     path("api/teamyar/", include("apps.teamyar.urls")),
     path("api/executive/", include("apps.core.urls")),

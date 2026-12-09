@@ -1,0 +1,106 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
+import { ordersApi, type Sheet } from "@/api/orders";
+import { faDigits, jalaliLabel } from "@/utils/jalali";
+
+/**
+ * The paper form, printed from the system: same columns as the one that
+ * used to be filled by hand, with the signatures as names and dates.
+ */
+const route = useRoute();
+const sheet = ref<Sheet | null>(null);
+
+onMounted(async () => {
+  sheet.value = await ordersApi.sheet(String(route.params.id));
+  setTimeout(() => window.print(), 300);
+});
+
+const printNow = () => window.print();
+
+const ROLES = ["مدیر فروش", "مدیر پشتیبانی", "مدیرعامل"];
+
+/** Who signed as each role, and when — per role, across the sheet's rows. */
+const signatures = computed(() => ROLES.map((role) => {
+  const lines = (sheet.value?.lines ?? []).filter((l) => !["cancelled", "rejected"].includes(l.stage));
+  const perLine = lines.map((l) => (l.events ?? []).filter((e) => e.action === "approved" && e.as_role === role));
+  const signed = perLine.flat().sort((a, b) => a.at.localeCompare(b.at));
+  const last = signed[signed.length - 1];
+  const rowsSigned = perLine.filter((x) => x.length).length;
+  return { role, name: last?.actor ?? "", at: last?.at ?? "", partial: rowsSigned > 0 && rowsSigned < lines.length };
+}));
+
+function supply(l: Sheet["lines"][number]): string {
+  const a = l.allocation;
+  return [a.factory && `کارخانه ${faDigits(a.factory)}`, a.tehran && `تهران ${faDigits(a.tehran)}`,
+    a.produce && `تولید ${faDigits(a.produce)}`].filter(Boolean).join(" / ");
+}
+const f = (v: number | string | null | undefined) => (v === null || v === undefined || v === "" ? "" : faDigits(v));
+</script>
+
+<template>
+  <div v-if="sheet" class="page" dir="rtl">
+    <div class="no-print bar">
+      <button @click="$router.back()">بازگشت</button>
+      <button @click="printNow">چاپ</button>
+    </div>
+    <h1>فرم سفارش خرید</h1>
+    <div class="head">
+      <span>شماره برگه: {{ f(sheet.number) }}</span>
+      <span>تاریخ سفارش: {{ jalaliLabel(sheet.submitted_at || sheet.created_at) }}</span>
+      <span>کانال: {{ sheet.channel_label }}</span>
+      <span>ثبت‌کننده: {{ sheet.created_by.name }}</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>ردیف</th><th>اولویت</th><th>سایز</th><th>متراژ</th><th>گرماژ</th><th>نوع کاغذ</th>
+          <th>نوع چاپ</th><th>نوع کارتن</th><th>تعداد در کارتن</th><th>تعداد رول</th><th>تعداد کارتن</th>
+          <th>نام خریدار</th><th>توضیحات</th><th>بازاریاب</th><th>تسویه</th><th>تأمین</th><th>وضعیت</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="l in sheet.lines" :key="l.id">
+          <td>{{ f(l.row) }}</td>
+          <td>{{ l.priority === "normal" ? "" : l.priority_label }}</td>
+          <td>{{ f(l.width_mm) }}</td><td>{{ f(l.length_m) }}</td><td>{{ f(l.grammage) }}</td>
+          <td>{{ l.paper_type }}</td><td>{{ [l.print_type, l.print_text].filter(Boolean).join(" · ") }}</td>
+          <td>{{ l.carton_type }}</td><td>{{ f(l.per_carton) }}</td><td><b>{{ f(l.rolls) }}</b></td><td>{{ f(l.cartons) }}</td>
+          <td>{{ l.customer_name }}</td><td>{{ l.note }}</td><td>{{ l.marketer_name }}</td><td>{{ l.settlement }}</td>
+          <td>{{ supply(l) }}</td><td>{{ l.stage_label }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="signs">
+      <div v-for="s in signatures" :key="s.role" class="sign">
+        <p class="role">امضای {{ s.role }}</p>
+        <p v-if="s.name" class="name">{{ s.name }}</p>
+        <p v-if="s.at" class="at">{{ jalaliLabel(s.at, true) }}{{ s.partial ? " (بخشی از ردیف‌ها)" : "" }}</p>
+        <p v-if="!s.name" class="at">—</p>
+      </div>
+    </div>
+    <p class="foot">تأییدها در سامانه ثبت شده و با نام و زمان امضاکننده نگهداری می‌شود.</p>
+  </div>
+</template>
+
+<style scoped>
+.page { max-width: 290mm; margin: 0 auto; padding: 10mm; background: #fff; color: #000; font-size: 11px; }
+.bar { display: flex; gap: 8px; margin-bottom: 8px; }
+.bar button { border: 1px solid #999; border-radius: 6px; padding: 4px 12px; }
+h1 { text-align: center; font-size: 18px; font-weight: 800; margin-bottom: 8px; }
+.head { display: flex; gap: 24px; justify-content: space-between; margin-bottom: 8px; font-size: 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border: 1px solid #333; padding: 4px 3px; text-align: center; }
+thead th { background: #eee; font-weight: 700; }
+.signs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 18px; }
+.sign { border-top: 1px dashed #555; padding-top: 6px; min-height: 22mm; text-align: center; }
+.role { font-weight: 700; }
+.name { font-size: 13px; margin-top: 6px; }
+.at { color: #444; }
+.foot { margin-top: 10px; color: #666; font-size: 10px; text-align: center; }
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  .no-print { display: none !important; }
+  .page { padding: 0; }
+}
+</style>

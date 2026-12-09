@@ -1,0 +1,146 @@
+"""
+Who signs what — read from the org chart (منابع انسانی › چارت سازمانی).
+
+Nobody is named in code. The chart already says who heads فروش همکار, who
+heads پشتیبانی and who the مدیرعامل is; when someone changes seat, the chart
+is updated once and the کارتابل follows.
+
+* **مدیر فروش** of a submitter: climbing from the submitter's own seat, the
+  first unit with a head. A head who submits is their own مدیر فروش, so that
+  signature is given at once.
+* **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name.
+* **مدیرعامل**: any account whose access level is CEO (role «executive»),
+  not a box on the chart.
+
+Each falls back to the account fields (role, department, job title) when the
+chart has no answer, so an order never waits in a کارتابل nobody reads.
+"""
+from __future__ import annotations
+
+from django.contrib.auth import get_user_model
+
+from apps.sales.models import SalesChannel
+
+User = get_user_model()
+
+SUPPORT_UNIT = "پشتیبانی"
+FACTORY_UNIT = "کارخانه"
+
+
+def _active(qs):
+    return [u for u in qs if u and u.is_active]
+
+
+def _unit_heads(unit) -> list:
+    return _active(
+        p.holder.user for p in unit.positions.filter(is_head=True).select_related("holder__user")
+        if p.holder_id and p.holder.user_id
+    )
+
+
+def _heads_of(name: str, kind: str | None = None) -> list:
+    from apps.hr.models import OrgUnit
+
+    qs = OrgUnit.objects.filter(is_active=True, name_fa=name)
+    if kind:
+        qs = qs.filter(kind=kind)
+    out: list = []
+    for unit in qs:
+        out += _unit_heads(unit)
+    return out
+
+
+def ceo_users() -> list:
+    """Every account with the CEO access level (role «executive») signs as مدیرعامل."""
+    return list(User.objects.filter(is_active=True, role="executive"))
+
+
+def support_users() -> list:
+    return _heads_of(SUPPORT_UNIT) or list(
+        User.objects.filter(is_active=True, role="manager", job_title_fa__contains=SUPPORT_UNIT)
+    )
+
+
+def factory_users() -> list:
+    return _heads_of(FACTORY_UNIT) or list(
+        User.objects.filter(is_active=True, role="manager", department="production",
+                            job_title_fa__contains=FACTORY_UNIT)
+    )
+
+
+def _seats(user):
+    """The user's chart positions, heads first."""
+    from apps.hr.models import Position
+
+    return list(
+        Position.objects.filter(holder__user=user, unit__is_active=True)
+        .select_related("unit").order_by("-is_head", "id")
+    )
+
+
+def sales_manager_for(user):
+    """Who signs as this person's مدیر فروش (may be themselves)."""
+    for seat in _seats(user):
+        unit = seat.unit
+        while unit is not None:
+            heads = _unit_heads(unit)
+            if heads:
+                return user if user in heads else heads[0]
+            unit = unit.parent
+    # Off the chart: the manager of their department, or themselves if they are one.
+    if user.role == "manager" and user.department.startswith("sales"):
+        return user
+    return User.objects.filter(
+        is_active=True, role="manager", department=user.department
+    ).exclude(department="").first()
+
+
+_DEPT_CHANNEL = {"sales_team": "team", "sales_org": "organizational", "sales_b2b": "b2b"}
+
+
+def channels_for(user) -> list[str]:
+    """The sales channels this person sells in — the units' `sales_channel`."""
+    found: list[str] = []
+    for seat in _seats(user):
+        unit = seat.unit
+        while unit is not None:
+            if unit.sales_channel:
+                if unit.sales_channel not in found:
+                    found.append(unit.sales_channel)
+                break
+            unit = unit.parent
+    dept = _DEPT_CHANNEL.get(user.department)
+    if dept and dept not in found:
+        found.append(dept)
+    return found or [c for c, _ in SalesChannel.choices]
+
+
+def is_in(user, people: list) -> bool:
+    return any(p.pk == user.pk for p in people)
+
+
+def is_ceo(user) -> bool:
+    return user.is_superuser or is_in(user, ceo_users())
+
+
+def is_support(user) -> bool:
+    return user.is_superuser or is_in(user, support_users())
+
+
+def is_factory(user) -> bool:
+    """Plans and records production: the factory head and production staff."""
+    return user.is_superuser or is_in(user, factory_users()) or (
+        user.department == "production" and not is_in(user, support_users())
+    )
+
+
+def is_dispatcher(user) -> bool:
+    """Sends the goods out: پشتیبانی (ارسال، انبار تهران) and the factory head."""
+    return user.is_superuser or is_support(user) or is_in(user, factory_users())
+
+
+def sees_everything(user) -> bool:
+    return bool(
+        user.is_superuser or user.reads_company or is_ceo(user)
+        or is_support(user) or user.department == "production"
+    )

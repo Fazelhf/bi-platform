@@ -1,0 +1,326 @@
+"""
+سفارش و تولید — the signed «فرم سفارش خرید», from the salesperson's row to the
+customer's door.
+
+The paper form is a sheet of up to fifteen rows, and the rows are what
+matter: one sheet gathers several customers and several marketers, and the
+support manager decided each row on its own («موجود» in red beside some of
+them). So the sheet is only the envelope a salesperson sends up for
+signatures; every row (`OrderLine`) carries its own stage, its own decision
+and its own trail of signatures (`LineEvent`).
+
+After the CEO signs, a row splits into what actually happens to it: rolls
+taken from the factory warehouse or the Tehran depot (`Dispatch`), and rolls
+that have to be made first (`ProductionJob`). The factory plans the jobs,
+records what came off the lines (`JobOutput`), and the finished rolls join
+the dispatch queue. A row is done when every roll has reached the customer.
+
+Nothing here talks to آرپا: these orders are entered by hand, by the people
+who used to fill in the paper.
+"""
+from __future__ import annotations
+
+from django.conf import settings
+from django.db import models, transaction
+from django.db.models import Sum
+
+from apps.core.models import TimeStampedModel
+from apps.sales.models import SalesChannel
+
+
+class Priority(models.TextChoices):
+    NORMAL = "normal", "عادی"
+    URGENT = "urgent", "فوری"
+    CRITICAL = "critical", "خیلی فوری"
+
+
+class Stage(models.TextChoices):
+    DRAFT = "draft", "پیش‌نویس"
+    SALES = "sales", "منتظر مدیر فروش"
+    SUPPORT = "support", "منتظر مدیر پشتیبانی"
+    CEO = "ceo", "منتظر مدیرعامل"
+    EXECUTION = "execution", "در حال اجرا"
+    DONE = "done", "تحویل شد"
+    REVISION = "revision", "برگشت برای اصلاح"
+    REJECTED = "rejected", "رد شد"
+    CANCELLED = "cancelled", "لغو شد"
+
+
+#: The stages someone has to sign, in order.
+REVIEW_STAGES = (Stage.SALES, Stage.SUPPORT, Stage.CEO)
+#: A row the submitter may still change and send (again).
+EDITABLE_STAGES = (Stage.DRAFT, Stage.REVISION)
+CLOSED_STAGES = (Stage.DONE, Stage.REJECTED, Stage.CANCELLED)
+
+
+class Source(models.TextChoices):
+    FACTORY = "factory", "انبار کارخانه"
+    TEHRAN = "tehran", "انبار تهران"
+
+
+class Counter(models.Model):
+    """Last number issued per series and Jalali year — never reused."""
+
+    prefix = models.CharField(max_length=8)
+    jalali_year = models.PositiveSmallIntegerField()
+    last_value = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("prefix", "jalali_year")
+
+
+def next_number(prefix: str) -> str:
+    """«SO-1405-0012». Handed out at submit, so an abandoned draft burns none."""
+    from django.utils import timezone
+
+    from apps.core import jalali
+
+    year = jalali.from_gregorian(timezone.localdate())[0]
+    with transaction.atomic():
+        c, _ = Counter.objects.select_for_update().get_or_create(prefix=prefix, jalali_year=year)
+        c.last_value += 1
+        c.save(update_fields=["last_value"])
+    return f"{prefix}-{year}-{c.last_value:04d}"
+
+
+class OrderSheet(TimeStampedModel):
+    """برگه سفارش — what goes up for signatures together."""
+
+    number = models.CharField(max_length=24, blank=True, db_index=True)
+    channel = models.CharField(max_length=16, choices=SalesChannel.choices)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="order_sheets"
+    )
+    #: Who signs as مدیر فروش — read from the chart at submit and kept, so the
+    #: row stays in that person's کارتابل even if the chart changes meanwhile.
+    sales_manager = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ("-id",)
+        verbose_name = "برگه سفارش"
+
+    def __str__(self) -> str:
+        return self.number or f"پیش‌نویس #{self.pk}"
+
+
+class OrderLine(TimeStampedModel):
+    """One row of the form: a product, a quantity, a customer."""
+
+    sheet = models.ForeignKey(OrderSheet, on_delete=models.CASCADE, related_name="lines")
+    row = models.PositiveSmallIntegerField(default=1)
+
+    # -- the product, as picked and then as adjusted ------------------------
+    product = models.ForeignKey(
+        "crm.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    product_label = models.CharField(max_length=150, blank=True)
+    width_mm = models.PositiveSmallIntegerField(null=True, blank=True)  # سایز
+    length_m = models.PositiveSmallIntegerField(null=True, blank=True)  # متراژ
+    grammage = models.PositiveSmallIntegerField(null=True, blank=True)
+    paper_type = models.CharField(max_length=60, blank=True)
+    print_type = models.CharField(max_length=60, blank=True)
+    #: What is printed on a چاپی roll — «بانک رفاه».
+    print_text = models.CharField(max_length=120, blank=True)
+    carton_type = models.CharField(max_length=60, blank=True)
+    per_carton = models.PositiveIntegerField(null=True, blank=True)
+    cartons = models.PositiveIntegerField(null=True, blank=True)
+    rolls = models.PositiveIntegerField(default=0)
+
+    # -- who it is for -----------------------------------------------------
+    customer = models.ForeignKey(
+        "crm.Customer", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    customer_name = models.CharField(max_length=200, blank=True)
+    marketer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    marketer_name = models.CharField(max_length=120, blank=True)
+    settlement = models.CharField(max_length=60, blank=True)  # تسویه
+    priority = models.CharField(max_length=10, choices=Priority.choices, default=Priority.NORMAL)
+    due_date = models.DateField(null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+
+    # -- where it is -------------------------------------------------------
+    stage = models.CharField(max_length=10, choices=Stage.choices, default=Stage.DRAFT)
+    stage_since = models.DateTimeField(null=True, blank=True)
+    #: The support manager's split. Sums to `rolls` once she has decided.
+    qty_factory = models.PositiveIntegerField(default=0)
+    qty_tehran = models.PositiveIntegerField(default=0)
+    qty_produce = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("sheet_id", "row", "id")
+        verbose_name = "ردیف سفارش"
+
+    def __str__(self) -> str:
+        return f"{self.sheet} · {self.row}"
+
+    @property
+    def spec(self) -> str:
+        """«۷۹×۲۴۰ · ۵۵گ · حرارتی · ساده» — the row as the factory reads it."""
+        parts = []
+        if self.width_mm and self.length_m:
+            parts.append(f"{self.width_mm}×{self.length_m}")
+        if self.grammage:
+            parts.append(f"{self.grammage}گ")
+        for v in (self.paper_type, self.print_type, self.print_text):
+            if v:
+                parts.append(v)
+        return " · ".join(parts) or self.product_label
+
+    def progress(self) -> dict:
+        """Rolls made, sent and delivered so far — the tracking bar."""
+        jobs = self.jobs.exclude(status=ProductionJob.Status.CANCELLED)
+        produced = JobOutput.objects.filter(job__in=jobs).aggregate(s=Sum("qty"))["s"] or 0
+        live = self.dispatches.exclude(status=Dispatch.Status.CANCELLED)
+        shipped = live.filter(status__in=[Dispatch.Status.SHIPPED, Dispatch.Status.DELIVERED]) \
+            .aggregate(s=Sum("qty"))["s"] or 0
+        delivered = live.filter(status=Dispatch.Status.DELIVERED).aggregate(s=Sum("qty"))["s"] or 0
+        return {
+            "to_produce": sum(j.qty for j in jobs),
+            "produced": produced,
+            "shipped": shipped,
+            "delivered": delivered,
+        }
+
+
+class LineEvent(models.Model):
+    """
+    A signature, or anything else that happened to a row.
+
+    This *is* the signature column of the paper form: who, as what, when, and
+    what they said. Edits a reviewer makes carry their before/after in
+    `changes`, so «۳۰۰۰ شد ۲۵۰۰» is never a mystery afterwards.
+    """
+
+    class Action(models.TextChoices):
+        CREATED = "created", "ثبت"
+        SUBMITTED = "submitted", "ارسال برای تأیید"
+        APPROVED = "approved", "تأیید"
+        REJECTED = "rejected", "رد"
+        REVISION = "revision", "برگشت برای اصلاح"
+        EDITED = "edited", "ویرایش"
+        CANCELLED = "cancelled", "لغو"
+        JOB = "job", "دستور تولید"
+        SCHEDULED = "scheduled", "برنامه‌ریزی تولید"
+        STARTED = "started", "شروع تولید"
+        OUTPUT = "output", "ثبت تولید"
+        PRODUCED = "produced", "پایان تولید"
+        READY = "ready", "آماده ارسال"
+        PLANNED = "planned", "زمان ارسال"
+        SHIPPED = "shipped", "ارسال"
+        DELIVERED = "delivered", "تحویل"
+
+    line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="events")
+    action = models.CharField(max_length=12, choices=Action.choices)
+    #: The stage the row was in when this happened — whose signature it was.
+    stage = models.CharField(max_length=10, choices=Stage.choices, blank=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    as_role = models.CharField(max_length=40, blank=True)
+    note = models.TextField(blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("at", "id")
+        indexes = [models.Index(fields=["line", "at"])]
+
+    def __str__(self) -> str:
+        return f"{self.line} · {self.get_action_display()}"
+
+
+class ProductionJob(TimeStampedModel):
+    """دستور تولید — the rolls of one row that the factory has to make."""
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "در صف برنامه‌ریزی"
+        SCHEDULED = "scheduled", "برنامه‌ریزی شد"
+        RUNNING = "running", "در حال تولید"
+        DONE = "done", "تولید شد"
+        CANCELLED = "cancelled", "لغو شد"
+
+    OPEN = (Status.QUEUED, Status.SCHEDULED, Status.RUNNING)
+
+    number = models.CharField(max_length=24, blank=True, db_index=True)
+    line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="jobs")
+    qty = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    machine = models.ForeignKey(
+        "production.DimMachine", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    planned_date = models.DateField(null=True, blank=True)
+    #: Order on the machine's day — the queue the operator works down.
+    sequence = models.PositiveSmallIntegerField(default=0)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ("planned_date", "machine_id", "sequence", "id")
+        verbose_name = "دستور تولید"
+
+    def __str__(self) -> str:
+        return self.number or f"MO#{self.pk}"
+
+    @property
+    def produced(self) -> int:
+        return self.outputs.aggregate(s=Sum("qty"))["s"] or 0
+
+
+class JobOutput(models.Model):
+    """What came off the line for a job on a day — partial is normal."""
+
+    job = models.ForeignKey(ProductionJob, on_delete=models.CASCADE, related_name="outputs")
+    date = models.DateField()
+    qty = models.PositiveIntegerField()
+    shift = models.CharField(max_length=20, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("date", "id")
+
+
+class Dispatch(TimeStampedModel):
+    """ارسال — rolls leaving a warehouse for the customer."""
+
+    class Status(models.TextChoices):
+        READY = "ready", "آماده ارسال"
+        SHIPPED = "shipped", "ارسال شد"
+        DELIVERED = "delivered", "تحویل شد"
+        CANCELLED = "cancelled", "لغو شد"
+
+    line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="dispatches")
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.FACTORY)
+    #: Made for this order, rather than taken from stock.
+    from_production = models.BooleanField(default=False)
+    qty = models.PositiveIntegerField()
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.READY)
+    #: When پشتیبانی says it will leave — what the salesperson tells the customer.
+    planned_on = models.DateField(null=True, blank=True)
+    shipped_on = models.DateField(null=True, blank=True)
+    delivered_on = models.DateField(null=True, blank=True)
+    #: بارنامه، راننده، پلاک — whatever identifies the load.
+    carrier = models.CharField(max_length=150, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ("-id",)
+        verbose_name = "ارسال"
+
+    def __str__(self) -> str:
+        return f"{self.line} · {self.qty}"

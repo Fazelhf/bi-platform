@@ -8,6 +8,7 @@ import { useClickOutside } from "@/composables/useClickOutside";
 import { usePwa } from "@/composables/usePwa";
 import { socialApi } from "@/api/social";
 import { inboxApi } from "@/api/platform";
+import { ordersApi, type Me } from "@/api/orders";
 import NavIcon from "@/components/NavIcon.vue";
 import UserAvatar from "@/components/UserAvatar.vue";
 import NotificationBell from "@/components/NotificationBell.vue";
@@ -31,6 +32,8 @@ const { canInstall, install } = usePwa();
 const collapsed = ref(false);
 const mobileOpen = ref(false); // drawer state on phones
 const inboxCount = ref(0);
+const ordersCount = ref(0);
+const ordersMe = ref<Me | null>(null);
 const chatCount = ref(0);
 // The avatar menu closes on any click elsewhere or Escape — mouseleave used
 // to close it, which snapped it shut whenever the pointer merely drifted off.
@@ -118,6 +121,9 @@ const CHILD_PARENT: Record<string, string> = {
   // نمونه‌ها has no row of its own — it is reached from درخواست و استعلام,
   // which stays highlighted while you are in it.
   "foreign-order": "foreign-orders",
+  "orders-sheet": "orders-home",
+  "orders-new": "orders-home",
+  "orders-edit": "orders-home",
 };
 
 function childActive(name: string): boolean {
@@ -207,6 +213,41 @@ const primary = computed<Item[]>(() => {
   }
   return items;
 });
+
+/** The orders rows, for whoever has the module. */
+function orderItems(): Item[] {
+  if (!auth.hasModule("orders")) return [];
+  const out: Item[] = [
+    { name: "orders-home", label: "سفارش‌ها", icon: "stamp", badge: () => ordersCount.value },
+  ];
+  if (ordersMe.value?.can_plan) out.push({ name: "orders-production", label: "برنامه تولید", icon: "calendar" });
+  return out;
+}
+
+/**
+ * Put the orders rows inside the «تولید» group: turn a lone «تولید» row
+ * into a group, add to an existing one, or — for sales, who have no
+ * production row — open a «تولید» group holding only the orders.
+ */
+function foldOrders(items: Item[]) {
+  const extra = orderItems();
+  if (!extra.length) return;
+  const prodNames = ["production-dashboard", "production-entry"];
+  const at = items.findIndex((it) => prodNames.includes(it.name));
+  if (at >= 0) {
+    const prod = items.filter((it) => prodNames.includes(it.name))
+      .map((it) => (it.name === "production-dashboard" ? { ...it, label: "داشبورد تولید", icon: "chart" } : it));
+    const group: Item = {
+      name: "group-production", label: "تولید", icon: "factory",
+      badge: () => ordersCount.value, children: [...prod, ...extra],
+    };
+    const rest = items.filter((it) => !prodNames.includes(it.name));
+    rest.splice(at, 0, group);
+    items.splice(0, items.length, ...rest);
+  } else {
+    items.push({ name: "group-production", label: "تولید", icon: "factory", badge: () => ordersCount.value, children: extra });
+  }
+}
 
 const menuByRole = computed<Item[]>(() => {
   const items: Item[] = [];
@@ -383,6 +424,11 @@ const menuByRole = computed<Item[]>(() => {
       },
     );
   }
+  // سفارش و تولید lives under «تولید»: its own access switch («سفارش و
+  // تولید» in دسترسی‌ها), so a salesperson gets the orders without the
+  // production dashboard. Two rows at most: the orders, and — for پشتیبانی
+  // and the factory only — the production plan.
+  foldOrders(items);
   if (auth.isExecutive || auth.isAdminPanelUser) {
     items.push({ name: "teamyar", label: "استقرار تیمیار", icon: "clipboard" });
   }
@@ -449,7 +495,10 @@ const pageTitle = computed(() => {
     overview: "نمای کلی", "sales-dashboard": "داشبورد فروش همکار",
     "sales-org-dashboard": "داشبورد فروش بانکی", "production-dashboard": "داشبورد تولید",
     "sales-b2b-dashboard": "داشبورد فروش B2B",
-    inbox: "کارتابل تایید", "office-letters": "مکاتبات", "office-letter": "نامه",
+    inbox: "کارتابل تایید", "orders-home": "سفارش‌ها",
+    "orders-new": "برگه سفارش جدید", "orders-sheet": "برگه سفارش", "orders-edit": "اصلاح برگه سفارش",
+    "orders-production": "برنامه‌ریزی تولید",
+    "office-letters": "مکاتبات", "office-letter": "نامه",
     "office-tasks": "وظایف", "office-projects": "پروژه‌ها", "office-project": "پروژه", teamyar: "استقرار تیمیار", chat: "پیام‌ها", notes: "یادداشت‌ها", team: "همکاران",
     "crm-dashboard": "داشبورد CRM", "crm-pipeline": "مراحل فروش",
     "crm-deals": "فرصت‌های فروش", "crm-deal": "پرونده فرصت فروش",
@@ -505,6 +554,12 @@ async function refreshBadges() {
       inboxCount.value = s.length + p.length + c.length;
     }
     chatCount.value = (await socialApi.unreadMessages()).total;
+  } catch { /* ignore */ }
+  try {
+    if (auth.hasModule("orders")) {
+      ordersMe.value ??= await ordersApi.me();
+      ordersCount.value = (await ordersApi.inbox()).review_count;
+    }
   } catch { /* ignore */ }
 }
 

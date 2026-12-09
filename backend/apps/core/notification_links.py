@@ -93,6 +93,9 @@ def link_for(notification, user) -> dict | None:
         return {"name": "office-calendar", "query": {"event": notification.target_id}}
     if label == "office.Calendar":
         return {"name": "office-calendar"}
+    # سفارش و تولید: always the sheet itself — its rows show whose turn it is.
+    if label == "orders.OrderSheet" and notification.target_id:
+        return {"name": "orders-sheet", "params": {"id": notification.target_id}}
 
     # Waiting on you: the کارتابل is where the decision is actually made, so a
     # "submitted" notice goes there rather than to a read-only dashboard.

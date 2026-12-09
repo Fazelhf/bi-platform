@@ -70,6 +70,19 @@ def _production(u) -> bool:
     return _authed(u) and (u.reads_company or u.department == "production")
 
 
+def _orders(u) -> bool:
+    # Sales file the orders, the factory makes them, پشتیبانی and the CEO sign.
+    if not _authed(u):
+        return False
+    if u.is_superuser or u.reads_company or u.role == "executive":
+        return True
+    if u.department in {"sales_team", "sales_org", "sales_b2b", "production"}:
+        return True
+    from apps.orders.roles import is_support
+
+    return is_support(u)
+
+
 def _commercial(u) -> bool:
     return _authed(u) and (u.reads_company or u.is_superuser or u.department == "commercial")
 
@@ -118,6 +131,8 @@ MODULES: list[Module] = [
     Module("roster", "تیم فروش", "فروش", _roster, grantable=False,
            hint="لیست کارشناسان بخش خود مدیر؛ فقط می‌شود بست."),
     Module("production", "تولید", "تولید", _production, api=("/api/production/",)),
+    Module("orders", "سفارش و تولید", "تولید", _orders, api=("/api/orders/",),
+           hint="فرم سفارش، امضاها، برنامه تولید و ارسال."),
     Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),
     Module("commercial", "بازرگانی داخلی", "بازرگانی", _commercial,
            api=("/api/commercial/",), api_except=("/api/commercial/foreign/",)),

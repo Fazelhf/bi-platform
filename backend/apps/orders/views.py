@@ -1,0 +1,674 @@
+"""
+API for سفارش و تولید. Thin: shape checks here, rules in `workflow`.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter as Tally
+from datetime import date, timedelta
+
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.db.models import Count, Prefetch, Q, Sum
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.orders import roles, workflow
+from apps.orders.models import (
+    CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, JobOutput, LineEvent,
+    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage,
+)
+from apps.sales.models import SalesChannel
+
+User = get_user_model()
+
+SALES_DEPTS = {"sales_team", "sales_org", "sales_b2b"}
+
+
+def can_use(user) -> bool:
+    from apps.accounts.modules import _orders, allows
+
+    return allows(user, "orders", _orders(user))
+
+
+def can_create(user) -> bool:
+    return user.is_superuser or user.department in SALES_DEPTS
+
+
+class OrdersAccess(BasePermission):
+    message = "بخش سفارش و تولید برای شما باز نیست."
+
+    def has_permission(self, request, view):
+        return can_use(request.user)
+
+
+class Base(APIView):
+    permission_classes = [OrdersAccess]
+
+
+# -- reading ------------------------------------------------------------------
+
+def visible_sheets(user):
+    qs = OrderSheet.objects.all()
+    # A draft is its writer's alone until it is sent.
+    qs = qs.filter(~Q(number="") | Q(created_by=user))
+    if roles.sees_everything(user):
+        return qs
+    # A salesperson sees their own sheets; a sales manager also those of the
+    # team they sign for. Nobody in sales sees another team's orders.
+    return qs.filter(Q(created_by=user) | Q(sales_manager=user))
+
+
+def _d(v):
+    """ISO date, or local wall-clock datetime (the screen reads «ساعت» off it)."""
+    if not v:
+        return None
+    if hasattr(v, "tzinfo") and getattr(v, "hour", None) is not None and timezone.is_aware(v):
+        v = timezone.localtime(v)
+    return v.isoformat()
+
+
+def _user(u):
+    return {"id": u.pk, "name": str(u)} if u else None
+
+
+def job_dict(j: ProductionJob, with_line=False) -> dict:
+    out = {
+        "id": j.id, "number": j.number, "qty": j.qty, "status": j.status,
+        "status_label": j.get_status_display(), "machine": j.machine_id,
+        "machine_name": str(j.machine) if j.machine_id else "",
+        "planned_date": _d(j.planned_date), "sequence": j.sequence,
+        "started_at": _d(j.started_at), "finished_at": _d(j.finished_at),
+        "note": j.note, "produced": sum(o.qty for o in j.outputs.all()),
+        "outputs": [
+            {"id": o.id, "date": _d(o.date), "qty": o.qty, "shift": o.shift, "note": o.note,
+             "by": str(o.created_by or "")}
+            for o in j.outputs.all()
+        ],
+    }
+    if with_line:
+        out["line"] = line_brief(j.line)
+    return out
+
+
+def dispatch_dict(d: Dispatch, with_line=False) -> dict:
+    out = {
+        "id": d.id, "source": d.source, "source_label": d.get_source_display(),
+        "from_production": d.from_production, "qty": d.qty, "status": d.status,
+        "status_label": d.get_status_display(), "planned_on": _d(d.planned_on),
+        "shipped_on": _d(d.shipped_on),
+        "delivered_on": _d(d.delivered_on), "carrier": d.carrier, "note": d.note,
+        "created_at": _d(d.created_at),
+    }
+    if with_line:
+        out["line"] = line_brief(d.line)
+    return out
+
+
+def line_brief(l: OrderLine) -> dict:
+    return {
+        "id": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "row": l.row,
+        "spec": l.spec, "product_label": l.product_label, "rolls": l.rolls,
+        "customer_name": l.customer_name, "marketer_name": l.marketer_name,
+        "priority": l.priority, "priority_label": l.get_priority_display(),
+        "due_date": _d(l.due_date), "stage": l.stage, "stage_label": l.get_stage_display(),
+        "print_text": l.print_text, "carton_type": l.carton_type,
+        "per_carton": l.per_carton, "cartons": l.cartons,
+    }
+
+
+def track_label(l: OrderLine, p: dict) -> str:
+    """One phrase for where an approved row is: what anyone asks first."""
+    if l.stage != Stage.EXECUTION:
+        return l.get_stage_display()
+    jobs = list(l.jobs.all())
+    open_jobs = [j for j in jobs if j.status in ProductionJob.OPEN]
+    if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
+        return f"در حال تولید ({p['produced']} از {p['to_produce']})"
+    if any(j.status == ProductionJob.Status.SCHEDULED for j in open_jobs):
+        return "برنامه‌ریزی تولید شد"
+    if open_jobs:
+        return "در صف برنامه‌ریزی تولید"
+    if p["shipped"] > p["delivered"]:
+        return "ارسال شد، در راه"
+    ready = [d for d in l.dispatches.all() if d.status == Dispatch.Status.READY]
+    if ready and all(d.planned_on for d in ready):
+        return "زمان ارسال اعلام شد"
+    return "آماده ارسال"
+
+
+def line_dict(l: OrderLine, user, detail=False) -> dict:
+    p = l.progress()
+    out = {
+        **line_brief(l),
+        "product": l.product_id, "width_mm": l.width_mm, "length_m": l.length_m,
+        "grammage": l.grammage, "paper_type": l.paper_type, "print_type": l.print_type,
+        "customer": l.customer_id, "marketer": l.marketer_id, "settlement": l.settlement,
+        "note": l.note, "stage_since": _d(l.stage_since),
+        "allocation": {"factory": l.qty_factory, "tehran": l.qty_tehran, "produce": l.qty_produce},
+        "progress": p, "track_label": track_label(l, p),
+        "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
+        "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
+        "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
+        "can_cancel": l.stage not in CLOSED_STAGES and (
+            (l.sheet.created_by_id == user.pk and l.stage != Stage.EXECUTION)
+            or roles.is_ceo(user) or roles.is_support(user)
+        ),
+    }
+    if detail:
+        out["events"] = [
+            {"id": e.id, "action": e.action, "action_label": e.get_action_display(),
+             "stage": e.stage, "actor": str(e.actor or ""), "as_role": e.as_role,
+             "note": e.note, "changes": e.changes, "at": _d(e.at)}
+            for e in l.events.all()
+        ]
+        out["jobs"] = [job_dict(j) for j in l.jobs.all()]
+        out["dispatches"] = [dispatch_dict(d) for d in l.dispatches.all()]
+    return out
+
+
+def sheet_summary(s: OrderSheet) -> dict:
+    lines = list(s.lines.all())
+    stages = Tally(l.stage for l in lines)
+    return {
+        "id": s.id, "number": s.number, "channel": s.channel,
+        "channel_label": s.get_channel_display(), "created_by": _user(s.created_by),
+        "sales_manager": _user(s.sales_manager), "submitted_at": _d(s.submitted_at),
+        "created_at": _d(s.created_at), "note": s.note, "line_count": len(lines),
+        "rolls": sum(l.rolls for l in lines),
+        "customers": sorted({l.customer_name for l in lines if l.customer_name}),
+        "stages": [{"stage": k, "label": Stage(k).label, "count": v} for k, v in stages.items()],
+    }
+
+
+def _sheet_qs():
+    return OrderSheet.objects.select_related("created_by", "sales_manager").prefetch_related(
+        Prefetch("lines", queryset=OrderLine.objects.select_related("sheet", "sheet__sales_manager"))
+    )
+
+
+def _line_qs():
+    return OrderLine.objects.select_related(
+        "sheet", "sheet__created_by", "sheet__sales_manager", "product", "customer", "marketer"
+    ).prefetch_related(
+        Prefetch("events", queryset=LineEvent.objects.select_related("actor")),
+        Prefetch("jobs", queryset=ProductionJob.objects.select_related("machine").prefetch_related(
+            Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by")))),
+        "dispatches",
+    )
+
+
+# -- writing ------------------------------------------------------------------
+
+_FK = {"product": ("crm", "Product"), "customer": ("crm", "Customer")}
+
+
+def _clean_line(data: dict) -> dict:
+    """The request's row → model values (ids to objects, '' to None)."""
+    from django.apps import apps
+
+    out = {}
+    for f in workflow.EDIT_FIELDS:
+        if f not in data:
+            continue
+        v = data[f]
+        if f in _FK:
+            v = apps.get_model(*_FK[f]).objects.filter(pk=v).first() if v else None
+        elif f == "marketer":
+            v = User.objects.filter(pk=v).first() if v else None
+        elif f in {"width_mm", "length_m", "grammage", "per_carton", "cartons", "rolls"}:
+            try:
+                v = int(v) if v not in (None, "") else (0 if f == "rolls" else None)
+            except (TypeError, ValueError):
+                raise ValidationError({f: "عدد وارد کنید."})
+            if v is not None and v < 0:
+                raise ValidationError({f: "عدد منفی مجاز نیست."})
+        elif f == "due_date":
+            v = date.fromisoformat(v) if v else None
+        elif f == "priority":
+            v = v if v in Priority.values else Priority.NORMAL
+        else:
+            v = (v or "").strip() if isinstance(v, str) or v is None else v
+        out[f] = v
+    return out
+
+
+def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
+    keep = set()
+    nxt = (max([l.row for l in sheet.lines.all()] or [0]) + 1)
+    for data in rows:
+        lid = data.get("id")
+        if lid:
+            line = sheet.lines.filter(pk=lid).first()
+            if not line:
+                raise ValidationError("ردیف پیدا نشد.")
+            keep.add(line.pk)
+            if line.stage not in EDITABLE_STAGES:
+                continue  # signed rows are changed by their signers, not here
+            changes = workflow.apply_edits(line, _clean_line(data))
+            if changes:
+                line.save()
+                if line.stage != Stage.DRAFT:
+                    workflow.log(line, LineEvent.Action.EDITED, user, "ثبت‌کننده", changes=changes)
+        else:
+            line = OrderLine(sheet=sheet, row=nxt, stage=Stage.DRAFT, stage_since=timezone.now())
+            nxt += 1
+            workflow.apply_edits(line, _clean_line(data))
+            line.save()
+            workflow.log(line, LineEvent.Action.CREATED, user, "ثبت‌کننده")
+            keep.add(line.pk)
+    # Rows dropped from the form go — but only drafts; a sent row is cancelled instead.
+    sheet.lines.filter(stage=Stage.DRAFT).exclude(pk__in=keep).delete()
+    for i, line in enumerate(sheet.lines.order_by("row", "id"), start=1):
+        if line.row != i:
+            line.row = i
+            line.save(update_fields=["row"])
+
+
+class MeView(Base):
+    def get(self, request):
+        u = request.user
+        return Response({
+            "can_create": can_create(u),
+            "channels": [{"value": c, "label": SalesChannel(c).label} for c in roles.channels_for(u)]
+            if can_create(u) else [],
+            "is_ceo": roles.is_ceo(u), "is_support": roles.is_support(u),
+            "is_factory": roles.is_factory(u), "is_dispatcher": roles.is_dispatcher(u),
+            "can_plan": can_plan(u),
+            "sales_manager": _user(roles.sales_manager_for(u)) if can_create(u) else None,
+            "sees_all": roles.sees_everything(u),
+        })
+
+
+PRESETS = {
+    "paper_type": ["حرارتی", "تحریر", "کاربنلس"],
+    "print_type": ["ساده", "چاپی", "بلک"],
+    "carton_type": ["سفید عمومی", "قهوه‌ای", "اختصاصی"],
+    "settlement": ["نقد", "چک ۳۰ روزه", "چک ۶۰ روزه", "۶۰ روزه", "۹۰ روزه"],
+}
+
+
+class OptionsView(Base):
+    def get(self, request):
+        from apps.production.models import DimMachine
+
+        presets = {}
+        for f, base in PRESETS.items():
+            used = [v for v in OrderLine.objects.exclude(**{f: ""}).values_list(f, flat=True)
+                    .order_by(f).distinct()[:30]]
+            presets[f] = list(dict.fromkeys(base + used))
+        marketers = User.objects.filter(is_active=True, department__in=SALES_DEPTS).order_by("display_name_fa")
+        return Response({
+            "machines": [{"id": m.id, "name": m.name_fa, "kind": m.kind}
+                         for m in DimMachine.objects.filter(is_active=True)],
+            "priorities": [{"value": v, "label": l} for v, l in Priority.choices],
+            "stages": [{"value": v, "label": l} for v, l in Stage.choices],
+            "sources": [{"value": v, "label": l} for v, l in Source.choices],
+            "presets": presets,
+            "marketers": [{"id": u.id, "name": str(u)} for u in marketers],
+            "grammages": [48, 55, 60, 65, 70, 80],
+        })
+
+
+_FA = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك", "01234567890123456789یک")
+_SIZE = re.compile(r"(\d{2,3})\s*[-×x*\s]\s*(\d{1,3})")
+
+
+def _norm(s: str) -> str:
+    return (s or "").translate(_FA)
+
+
+def _parse_size(name: str):
+    m = _SIZE.search(_norm(name))
+    if not m:
+        return None, None
+    a, b = int(m.group(1)), int(m.group(2))
+    # «240 - 79» and «79 - 240» both appear; width is the roll's narrow side
+    # in the catalogue's usual sizes (44…110 mm).
+    if a > 120 and b <= 120:
+        a, b = b, a
+    return a, b
+
+
+class ProductsView(Base):
+    """Search the catalogue. «رول ۷۹ ۲۴» finds 79×240; each hit carries its
+    spec and what the last order of the same size used, to prefill the row."""
+
+    def get(self, request):
+        from apps.crm.models import Product
+
+        q = _norm(request.query_params.get("q", "")).replace("رول", " ")
+        terms = [t for t in re.split(r"[\s\-×x*]+", q) if t]
+        qs = Product.objects.filter(dataset="real", is_active=True).select_related("sales2_profile")
+        hits = []
+        seen = set()
+        for p in qs:
+            name = _norm(p.name_fa)
+            if any(t not in name for t in terms):
+                continue
+            prof = getattr(p, "sales2_profile", None)
+            w, ln = (prof.width_mm, prof.length_m) if prof and prof.width_mm else _parse_size(p.name_fa)
+            printed = bool(prof and prof.is_printed) or "چاپ" in name
+            key = (w, ln, printed, re.sub(r"\s+", "", name))
+            if key in seen:
+                continue  # آرپا brought the same product in twice
+            seen.add(key)
+            hits.append({"id": p.id, "label": p.name_fa, "width_mm": w, "length_m": ln,
+                         "print_type": "چاپی" if printed else "ساده"})
+        # Exact size first, then shorter names (the plain product before variants).
+        def rank(h):
+            starts = 0 if terms and h["width_mm"] and str(h["width_mm"]) == terms[0] else 1
+            return (starts, h["width_mm"] or 999, h["length_m"] or 999, len(h["label"]))
+        hits.sort(key=rank)
+        hits = hits[:25]
+        for h in hits:
+            last = OrderLine.objects.filter(width_mm=h["width_mm"], length_m=h["length_m"]) \
+                .exclude(stage=Stage.DRAFT).order_by("-id").first() if h["width_mm"] else None
+            h["last"] = {
+                "grammage": last.grammage, "paper_type": last.paper_type,
+                "carton_type": last.carton_type, "per_carton": last.per_carton,
+            } if last else None
+        return Response(hits)
+
+
+class CustomersView(Base):
+    def get(self, request):
+        from apps.crm.models import Customer
+
+        q = (request.query_params.get("q") or "").strip()
+        qs = Customer.objects.filter(dataset="real")
+        if q:
+            for t in q.split():
+                qs = qs.filter(Q(name_fa__icontains=t) | Q(city__icontains=t) | Q(code__icontains=t))
+        rows = qs.select_related("owner").order_by("name_fa")[:20]
+        return Response([
+            {"id": c.id, "name": c.name_fa, "city": c.city, "owner": c.owner_id,
+             "owner_name": str(c.owner or ""), "payment_terms": c.payment_terms}
+            for c in rows
+        ])
+
+
+class SheetListView(Base):
+    def get(self, request):
+        qs = visible_sheets(request.user)
+        p = request.query_params
+        if p.get("mine"):
+            qs = qs.filter(created_by=request.user)
+        if p.get("stage"):
+            qs = qs.filter(lines__stage=p["stage"]).distinct()
+        if p.get("channel"):
+            qs = qs.filter(channel=p["channel"])
+        if p.get("q"):
+            q = p["q"].strip()
+            qs = qs.filter(Q(number__icontains=q) | Q(lines__customer_name__icontains=q)
+                           | Q(lines__product_label__icontains=q) | Q(note__icontains=q)).distinct()
+        qs = _sheet_qs().filter(pk__in=qs.values("pk"))[:300]
+        return Response([sheet_summary(s) for s in qs])
+
+    @transaction.atomic
+    def post(self, request):
+        u = request.user
+        if not can_create(u):
+            raise PermissionDenied("ثبت سفارش با کارشناسان و مدیران فروش است.")
+        data = request.data
+        channel = data.get("channel") or roles.channels_for(u)[0]
+        if channel not in SalesChannel.values:
+            raise ValidationError({"channel": "کانال نامعتبر است."})
+        sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300])
+        _write_lines(sheet, data.get("lines") or [], u)
+        if data.get("submit"):
+            workflow.submit(sheet, u)
+        return Response(sheet_detail(sheet.pk, u), status=201)
+
+
+def sheet_detail(pk, user) -> dict:
+    s = get_object_or_404(_sheet_qs(), pk=pk)
+    lines = _line_qs().filter(sheet=s)
+    return {**sheet_summary(s), "lines": [line_dict(l, user, detail=True) for l in lines],
+            "editable": any(l.stage in EDITABLE_STAGES for l in s.lines.all())
+            and (s.created_by_id == user.pk or user.is_superuser)}
+
+
+class SheetDetailView(Base):
+    def _get(self, request, pk):
+        return get_object_or_404(visible_sheets(request.user), pk=pk)
+
+    def get(self, request, pk):
+        self._get(request, pk)
+        return Response(sheet_detail(pk, request.user))
+
+    @transaction.atomic
+    def patch(self, request, pk):
+        s = self._get(request, pk)
+        if s.created_by_id != request.user.pk and not request.user.is_superuser:
+            raise PermissionDenied("فقط ثبت‌کننده برگه را ویرایش می‌کند.")
+        data = request.data
+        if "note" in data:
+            s.note = (data["note"] or "")[:300]
+        if data.get("channel") in SalesChannel.values and not s.number:
+            s.channel = data["channel"]
+        s.save()
+        if "lines" in data:
+            _write_lines(s, data["lines"], request.user)
+        if data.get("submit"):
+            workflow.submit(s, request.user)
+        return Response(sheet_detail(pk, request.user))
+
+    def delete(self, request, pk):
+        s = self._get(request, pk)
+        if s.created_by_id != request.user.pk and not request.user.is_superuser:
+            raise PermissionDenied("فقط ثبت‌کننده برگه را حذف می‌کند.")
+        if s.lines.exclude(stage=Stage.DRAFT).exists():
+            raise ValidationError("برگه‌ی ارسال‌شده حذف نمی‌شود؛ ردیف‌ها را لغو کنید.")
+        s.delete()
+        return Response(status=204)
+
+
+class SubmitView(Base):
+    def post(self, request, pk):
+        s = get_object_or_404(visible_sheets(request.user), pk=pk)
+        workflow.submit(s, request.user)
+        return Response(sheet_detail(pk, request.user))
+
+
+class DecideView(Base):
+    """Several rows at once — the CEO signs a whole sheet in one go."""
+
+    @transaction.atomic
+    def post(self, request):
+        items = request.data.get("items") or []
+        if not items:
+            raise ValidationError("ردیفی انتخاب نشده است.")
+        sheets = set()
+        for it in items:
+            line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=it.get("line"))
+            edits = _clean_line(it["edits"]) if it.get("edits") else None
+            workflow.decide(line, request.user, it.get("action", ""), it.get("note", "") or "",
+                            edits=edits, allocation=it.get("allocation"))
+            sheets.add(line.sheet_id)
+        return Response({"ok": True, "sheets": sorted(sheets)})
+
+
+class LineCancelView(Base):
+    def post(self, request, pk):
+        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        if not visible_sheets(request.user).filter(pk=line.sheet_id).exists():
+            raise PermissionDenied()
+        workflow.cancel(line, request.user, request.data.get("note", "") or "")
+        return Response(sheet_detail(line.sheet_id, request.user))
+
+
+class LineListView(Base):
+    """Every row, across sheets — the tracking list."""
+
+    def get(self, request):
+        qs = _line_qs().filter(sheet__in=visible_sheets(request.user)).exclude(sheet__number="")
+        p = request.query_params
+        if p.get("stage"):
+            qs = qs.filter(stage__in=p["stage"].split(","))
+        if p.get("open"):
+            qs = qs.exclude(stage__in=CLOSED_STAGES)
+        if p.get("q"):
+            q = p["q"].strip()
+            qs = qs.filter(Q(sheet__number__icontains=q) | Q(customer_name__icontains=q)
+                           | Q(product_label__icontains=q) | Q(marketer_name__icontains=q))
+        qs = qs.order_by("-sheet_id", "row")[:500]
+        return Response([line_dict(l, request.user, detail=True) for l in qs])
+
+
+class InboxView(Base):
+    """What is waiting on me, by kind. The badge is `total`."""
+
+    def get(self, request):
+        u = request.user
+        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION,))
+        mine = []
+        for l in open_lines:
+            if l.stage == Stage.REVISION:
+                if l.sheet.created_by_id == u.pk:
+                    mine.append(l)
+            elif workflow.acting_role(u, l):
+                mine.append(l)
+        by_sheet: dict[int, dict] = {}
+        for l in mine:
+            s = by_sheet.setdefault(l.sheet_id, {**sheet_summary(l.sheet), "lines": []})
+            s["lines"].append(line_dict(l, u, detail=True))
+        jobs = ProductionJob.objects.filter(status=ProductionJob.Status.QUEUED).count() \
+            if roles.is_factory(u) else 0
+        ready = Dispatch.objects.filter(status=Dispatch.Status.READY).count() \
+            if roles.is_dispatcher(u) else 0
+        drafts = OrderSheet.objects.filter(created_by=u, number="").count()
+        return Response({
+            "sheets": sorted(by_sheet.values(), key=lambda s: s["id"]),
+            "review_count": len(mine), "jobs_queued": jobs, "dispatch_ready": ready,
+            "drafts": drafts, "total": len(mine) + jobs + ready,
+        })
+
+
+# -- production ---------------------------------------------------------------
+
+def _jobs_qs():
+    return ProductionJob.objects.select_related("machine", "line", "line__sheet").prefetch_related(
+        Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by"))
+    )
+
+
+def can_plan(user) -> bool:
+    """The production plan is the factory's and پشتیبانی's page, nobody else's."""
+    return roles.is_factory(user) or roles.is_support(user)
+
+
+class JobListView(Base):
+    def get(self, request):
+        if not can_plan(request.user):
+            raise PermissionDenied("برنامه تولید فقط برای کارخانه و پشتیبانی است.")
+        qs = _jobs_qs()
+        p = request.query_params
+        if p.get("status"):
+            qs = qs.filter(status__in=p["status"].split(","))
+        if p.get("open"):
+            qs = qs.filter(status__in=ProductionJob.OPEN)
+        if p.get("from"):
+            qs = qs.filter(Q(planned_date__gte=p["from"]) | Q(planned_date__isnull=True))
+        if p.get("to"):
+            qs = qs.filter(Q(planned_date__lte=p["to"]) | Q(planned_date__isnull=True))
+        if p.get("machine"):
+            qs = qs.filter(machine_id=p["machine"])
+        if not roles.sees_everything(request.user):
+            qs = qs.filter(line__sheet__in=visible_sheets(request.user))
+        return Response([job_dict(j, with_line=True) for j in qs[:500]])
+
+
+class JobActionView(Base):
+    def post(self, request, pk, action):
+        from apps.production.models import DimMachine
+
+        job = get_object_or_404(_jobs_qs(), pk=pk)
+        d, u = request.data, request.user
+        if action == "schedule":
+            machine = DimMachine.objects.filter(pk=d.get("machine")).first() if d.get("machine") else None
+            planned = date.fromisoformat(d["planned_date"]) if d.get("planned_date") else None
+            workflow.schedule(job, u, machine, planned, d.get("sequence"), d.get("note"))
+        elif action == "start":
+            workflow.start(job, u)
+        elif action == "output":
+            try:
+                qty = int(d.get("qty") or 0)
+            except (TypeError, ValueError):
+                raise ValidationError("مقدار نامعتبر است.")
+            when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
+            workflow.add_output(job, u, qty, when, d.get("shift", ""), d.get("note", ""))
+        elif action == "finish":
+            workflow.finish(job, u, d.get("note", ""))
+        elif action == "cancel":
+            workflow.cancel_job(job, u, d.get("note", "") or "")
+        else:
+            raise ValidationError("عمل نامعتبر است.")
+        workflow.refresh_done(job.line, u)
+        return Response(job_dict(_jobs_qs().get(pk=pk), with_line=True))
+
+
+class DispatchListView(Base):
+    def get(self, request):
+        qs = Dispatch.objects.select_related("line", "line__sheet")
+        p = request.query_params
+        if p.get("status"):
+            qs = qs.filter(status__in=p["status"].split(","))
+        if not roles.sees_everything(request.user):
+            qs = qs.filter(line__sheet__in=visible_sheets(request.user))
+        return Response([dispatch_dict(x, with_line=True) for x in qs[:500]])
+
+
+class DispatchActionView(Base):
+    def post(self, request, pk, action):
+        disp = get_object_or_404(Dispatch.objects.select_related("line", "line__sheet"), pk=pk)
+        d, u = request.data, request.user
+        when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
+        if action == "plan":
+            workflow.plan_dispatch(disp, u, date.fromisoformat(d["date"]) if d.get("date") else None,
+                                   d.get("note", ""))
+        elif action == "ship":
+            workflow.ship(disp, u, when, d.get("qty"), d.get("carrier", ""), d.get("note", ""))
+        elif action == "deliver":
+            workflow.deliver(disp, u, when, d.get("note", ""))
+        else:
+            raise ValidationError("عمل نامعتبر است.")
+        return Response(dispatch_dict(Dispatch.objects.select_related("line", "line__sheet").get(pk=pk),
+                                      with_line=True))
+
+
+class SummaryView(Base):
+    """The section's front page: where every open row is, and what is late."""
+
+    def get(self, request):
+        u = request.user
+        sheets = visible_sheets(u).exclude(number="")
+        lines = OrderLine.objects.filter(sheet__in=sheets)
+        by_stage = {k: {"count": 0, "rolls": 0} for k in Stage.values}
+        for row in lines.values("stage").annotate(n=Count("id"), r=Sum("rolls")):
+            by_stage[row["stage"]] = {"count": row["n"], "rolls": row["r"] or 0}
+        now = timezone.now()
+        late = lines.filter(stage__in=REVIEW_STAGES, stage_since__lt=now - timedelta(days=2))
+        jobs = ProductionJob.objects.filter(line__sheet__in=sheets)
+        job_stats = {s: jobs.filter(status=s).aggregate(n=Count("id"), q=Sum("qty")) for s in ProductionJob.OPEN}
+        disp = Dispatch.objects.filter(line__sheet__in=sheets)
+        today = timezone.localdate()
+        month_start = today.replace(day=1)
+        return Response({
+            "stages": [{"stage": k, "label": Stage(k).label, **by_stage[k]} for k in Stage.values
+                       if k != Stage.DRAFT],
+            "late_reviews": [line_brief(l) | {"stage_since": _d(l.stage_since),
+                                              "waiting_for": [str(x) for x in workflow.stage_people(l)]}
+                             for l in late.select_related("sheet", "sheet__sales_manager")[:30]],
+            "jobs": {s: {"count": v["n"] or 0, "rolls": v["q"] or 0} for s, v in job_stats.items()},
+            "ready_rolls": disp.filter(status=Dispatch.Status.READY).aggregate(s=Sum("qty"))["s"] or 0,
+            "in_transit_rolls": disp.filter(status=Dispatch.Status.SHIPPED).aggregate(s=Sum("qty"))["s"] or 0,
+            "produced_month": JobOutput.objects.filter(job__line__sheet__in=sheets, date__gte=month_start)
+            .aggregate(s=Sum("qty"))["s"] or 0,
+            "delivered_month": disp.filter(status=Dispatch.Status.DELIVERED, delivered_on__gte=month_start)
+            .aggregate(s=Sum("qty"))["s"] or 0,
+        })
