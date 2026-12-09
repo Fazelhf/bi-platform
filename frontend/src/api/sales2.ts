@@ -580,6 +580,11 @@ export interface LedgerRow {
   account_codes: string[];
   ignored: boolean;
   ignored_note: string;
+  /** On the ignore list: the amount set aside (what the row leaves out, or, in that list, what it shows). */
+  set_aside: string | null;
+  set_aside_at: string | null;
+  /** آرپا's whole balance, before anything was set aside. */
+  prior_balance: string;
   name: string;
   book: LedgerBookFilter;
   code: string;
@@ -919,7 +924,7 @@ export const sales2Api = {
       .then((r) => r.data),
   ledgerAccount: (id: number, as_of?: string) =>
     api.get<LedgerDetail>(`${B}/ledger/accounts/${id}/`, { params: clean({ as_of }) }).then((r) => r.data),
-  saveLedgerAccount: (id: number, data: { note?: string; marketer?: string; party_code?: string }) =>
+  saveLedgerAccount: (id: number, data: { note?: string; marketer?: string; party_code?: string; ignored_note?: string }) =>
     api.patch(`${B}/ledger/accounts/${id}/`, data).then((r) => r.data),
   removeLedgerAccount: (id: number) => api.delete(`${B}/ledger/accounts/${id}/`),
   ledgerCustomerExport: (customer: number, as_of?: string) =>

@@ -908,8 +908,13 @@ class LedgerAccount(TimeStampedModel):
     account_code = models.CharField(max_length=20, blank=True)
     #: Not a receivable to chase (آرال رول آریا, اپکس, a bank, an order of
     #: the trading arm, …): kept and totalled, but out of the report.
+    #: What is set aside is the balance at that moment (`ignored_amount`):
+    #: if آرپا moves the account on from there, the difference comes back
+    #: into the report, with what was set aside beside it.
     ignored = models.BooleanField(default=False)
     ignored_note = models.CharField(max_length=200, blank=True)
+    ignored_amount = models.DecimalField(max_digits=20, decimal_places=0, null=True, blank=True)
+    ignored_at = models.DateTimeField(null=True, blank=True)
     #: «توضیحات» and «بازاریاب» of the collections workbook, kept per book
     #: because finance writes them per book.
     note = models.CharField(max_length=400, blank=True)

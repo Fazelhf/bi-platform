@@ -76,6 +76,9 @@ def _row_json(r: dict) -> dict:
         **{k: r[k] for k in ("id", "customer", "name", "book", "code", "codes", "accounts", "note",
                              "marketer", "entries", "open_items", "issues", "reconciled", "has_ledger",
                              "account_codes", "ignored", "ignored_note")},
+        "set_aside": _s(r["set_aside"]) if r["ignored"] else None,
+        "set_aside_at": r["set_aside_at"].isoformat() if r["set_aside_at"] else None,
+        "prior_balance": _s(r["prior_balance"]),
         "buckets": {k: _s(v) for k, v in r["buckets"].items()},
         "by_book": {k: _s(v) for k, v in r["by_book"].items()},
         "prepayment": _s(r["prepayment"]), "balance": _s(r["balance"]),
@@ -113,7 +116,7 @@ class LedgerReceivablesView(APIView):
         rows = data["rows"]
         ignored_qs = ledger.accounts(book, ignored=True)
         ignored = {"count": ignored_qs.count(),
-                   "balance": _s(sum((ledger.analyse(a, as_of).balance for a in ignored_qs), Decimal(0)))}
+                   "balance": _s(sum((ledger.aside_of(a) for a in ignored_qs), Decimal(0)))}
         finance_as_of = max(filter(None, (r["manual_as_of"] for r in rows)), default=None)
         q = request.query_params.get("q", "").strip()
         if q:
@@ -313,7 +316,11 @@ class LedgerBookImportView(APIView):
 
 
 class LedgerIgnoreView(APIView):
-    """Put parties on the ignore list, or take them off: {ids, ignored, note}."""
+    """
+    Put parties on the ignore list, or take them off: {ids, ignored, note}.
+    Setting aside keeps the balance of the moment; a party already set aside
+    whose balance has moved on is set aside again at its new balance.
+    """
 
     permission_classes = [LedgerManage]
 
@@ -323,18 +330,28 @@ class LedgerIgnoreView(APIView):
             raise ValidationError({"ids": "حسابی انتخاب نشده."})
         flag = str(request.data.get("ignored", True)).lower() in ("1", "true")
         note = str(request.data.get("note") or "").strip()[:200]
-        accs = list(LedgerAccount.objects.filter(pk__in=ids).exclude(ignored=flag))
+        accs = list(LedgerAccount.objects.filter(pk__in=ids).prefetch_related("entries"))
+        now_bal = {a.pk: ledger.set_aside_now(a) for a in accs} if flag else {}
+        # Restoring: those on the list. Setting aside: those off it, and those
+        # whose balance has moved on since (set aside again, at the new one).
+        accs = [a for a in accs if ((not a.ignored or a.ignored_amount != now_bal[a.pk]) if flag else a.ignored)]
         if accs:
             names = "، ".join(sorted({a.name for a in accs}))
             history.record(LedgerChange.Kind.IGNORE if flag else LedgerChange.Kind.RESTORE,
                            f"{names}" + (f" — {note}" if note else ""), request.user, accs[0].book,
                            history.flags_snapshot(accs))
         changed = 0
+        stamp = timezone.now()
         for acc in accs:
-            acc.ignored, acc.ignored_note = flag, note if flag else ""
-            acc.save(update_fields=["ignored", "ignored_note", "updated_at"])
+            was = acc.ignored
+            if flag:
+                acc.ignored, acc.ignored_amount, acc.ignored_at = True, now_bal[acc.pk], stamp
+                acc.ignored_note = note or acc.ignored_note
+            else:
+                acc.ignored, acc.ignored_note, acc.ignored_amount, acc.ignored_at = False, "", None, None
+            acc.save(update_fields=["ignored", "ignored_note", "ignored_amount", "ignored_at", "updated_at"])
             audit_log(request.user, acc, AuditLog.Action.UPDATE,
-                      {"ignored": {"before": not flag, "after": flag}})
+                      {"ignored": {"before": was, "after": flag}})
             changed += 1
         return Response({"changed": changed, "ignored": flag})
 
@@ -403,18 +420,25 @@ class LedgerAccountView(APIView):
         acc = get_object_or_404(LedgerAccount, pk=pk)
         before = {f: getattr(acc, f) for f in ("note", "marketer", "party_code", "ignored", "ignored_note")}
         snap_flags = history.flags_snapshot([acc])
-        snap_edit = history.edit_snapshot(acc, ("note", "marketer", "party_code"))
+        snap_edit = history.edit_snapshot(acc, ("note", "marketer", "party_code", "ignored_note"))
         for f, n in (("note", 400), ("marketer", 100), ("party_code", 32), ("ignored_note", 200)):
             if f in request.data:
                 setattr(acc, f, str(request.data.get(f) or "").strip()[:n])
         if "ignored" in request.data:
             acc.ignored = str(request.data.get("ignored")).lower() in ("1", "true")
+            if acc.ignored and not before["ignored"]:
+                acc.ignored_amount, acc.ignored_at = ledger.set_aside_now(acc), timezone.now()
+            elif not acc.ignored:
+                acc.ignored_note, acc.ignored_amount, acc.ignored_at = "", None, None
         acc.save()
         if before["ignored"] != acc.ignored:
             history.record(LedgerChange.Kind.IGNORE if acc.ignored else LedgerChange.Kind.RESTORE,
                            acc.name, request.user, acc.book, snap_flags)
         if any(before[f] != getattr(acc, f) for f in ("note", "marketer", "party_code")):
             history.record(LedgerChange.Kind.EDIT, f"{acc.name}: {acc.note or '—'}", request.user, acc.book, snap_edit)
+        elif acc.ignored and before["ignored"] and before["ignored_note"] != acc.ignored_note:
+            history.record(LedgerChange.Kind.EDIT, f"{acc.name} — چرا کنار گذاشته: {acc.ignored_note or '—'}",
+                           request.user, acc.book, snap_edit)
         audit_log(request.user, acc, AuditLog.Action.UPDATE,
                   {f: {"before": before[f], "after": getattr(acc, f)} for f in before if before[f] != getattr(acc, f)})
         return Response({"id": acc.pk, "note": acc.note, "marketer": acc.marketer, "party_code": acc.party_code,

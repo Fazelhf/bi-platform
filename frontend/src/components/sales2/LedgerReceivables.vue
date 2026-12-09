@@ -214,21 +214,56 @@ const tiles = computed(() => {
   return out;
 });
 
-async function toggleIgnore(r: LedgerRow) {
+/* Several rows at once: tick them, then set aside (or bring back) together. */
+const picked = ref<Set<number>>(new Set());
+watch(data, () => { picked.value = new Set(); });
+const pickedRows = computed(() => rows.value.filter((r) => picked.value.has(r.id)));
+const allPicked = computed(() => rows.value.length > 0 && rows.value.every((r) => picked.value.has(r.id)));
+function togglePick(r: LedgerRow) {
+  const s = new Set(picked.value);
+  if (s.has(r.id)) s.delete(r.id); else s.add(r.id);
+  picked.value = s;
+}
+function togglePickAll() {
+  picked.value = allPicked.value ? new Set() : new Set(rows.value.map((r) => r.id));
+}
+
+/**
+ * In the report: set aside the balance as it stands now — if آرپا moves the
+ * account on later, the difference comes back here. In the set-aside list:
+ * bring back.
+ */
+async function setAside(list: LedgerRow[]) {
+  if (!list.length) return;
+  const restore = showIgnored.value;
+  const who = list.length === 1 ? `«${list[0].name}»` : `${FA.format(list.length)} حساب`;
   let note = "";
-  if (!r.ignored) {
+  if (!restore) {
+    const sum = list.reduce((s, r) => s + Number(r.prior_balance || 0), 0);
     const why = await prompt({
-      title: `کنار گذاشتن «${r.name}»`,
-      message: "چرا مطالبه نیست؟ (اختیاری — مثلاً «شرکت گروه»). تا ۷۲ ساعت از «تاریخچه و بازگردانی» برمی‌گردد.",
+      title: `کنار گذاشتن ${who}`,
+      message: `مانده‌ی فعلی (${bal(sum)}) کنار گذاشته می‌شود. اگر بعداً گردش تازه‌ای بخورد، همان گردش با این توضیح به فهرست برمی‌گردد. چرا مطالبه نیست؟ (اختیاری — مثلاً «شرکت گروه»)`,
       placeholder: "دلیل",
     });
     if (why === null) return;
     note = why.trim();
   }
   try {
-    await sales2Api.ledgerIgnore(r.accounts, !r.ignored, note);
-    toast.success(r.ignored ? `«${r.name}» به مطالبات برگشت` : `«${r.name}» کنار گذاشته شد`);
-    if (selected.value?.id === r.id) selected.value = null;
+    await sales2Api.ledgerIgnore(list.flatMap((x) => x.accounts), !restore, note);
+    toast.success(restore ? `${who} به مطالبات برگشت` : `${who} کنار گذاشته شد`);
+    if (selected.value && list.some((x) => x.id === selected.value!.id)) selected.value = null;
+    load();
+  } catch (e) {
+    error.value = apiError(e);
+  }
+}
+
+async function editReason(r: LedgerRow) {
+  const why = await prompt({ title: `چرا «${r.name}» کنار گذاشته شده؟`, value: r.ignored_note, placeholder: "دلیل" });
+  if (why === null || why.trim() === r.ignored_note) return;
+  try {
+    await Promise.all(r.accounts.map((id) => sales2Api.saveLedgerAccount(id, { ignored_note: why.trim() })));
+    toast.success("توضیح به‌روز شد");
     load();
   } catch (e) {
     error.value = apiError(e);
@@ -323,7 +358,8 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
     </div>
     <p v-if="showIgnored" class="bg-slate-100 text-slate-600 text-xs rounded-xl px-3 py-2">
       فهرست کنار گذاشته‌ها: این حساب‌ها مطالبه نیستند و در جمع و خروجی گزارش وصولی نمی‌آیند (در برگه‌ی «کنار گذاشته» اکسل هستند).
-      <template v-if="canManage">با «برگردان» به مطالبات برمی‌گردند.</template>
+      مبلغی که هر حساب در روز کنار گذاشتن داشت اینجا می‌ماند؛ گردش تازه‌ی بعد از آن خودش به فهرست مطالبات برمی‌گردد.
+      <template v-if="canManage">با «برگردان» کامل برمی‌گردند؛ روی توضیح بزنید تا عوضش کنید.</template>
     </p>
 
     <!-- Search · quick views · filters -->
@@ -438,11 +474,33 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
       hint="یکی از فیلترها را بردارید یا «پاک کردن فیلترها» را بزنید."
     />
 
+    <div
+      v-if="canManage && pickedRows.length"
+      class="sticky top-2 z-30 flex flex-wrap items-center gap-2 rounded-xl bg-panel text-white px-3 py-2 text-sm shadow-soft"
+    >
+      <span class="font-medium">{{ FA.format(pickedRows.length) }} حساب انتخاب شده</span>
+      <span class="ltr-nums text-white/70 text-xs">
+        مانده {{ bal(pickedRows.reduce((s, r) => s + Number(r.balance || 0), 0)) }}
+      </span>
+      <span class="flex-1" />
+      <button
+        class="rounded-lg px-3 py-1.5 text-xs font-medium"
+        :class="showIgnored ? 'bg-sky-500 hover:bg-sky-400' : 'bg-red-500 hover:bg-red-400'"
+        @click="setAside(pickedRows)"
+      >{{ showIgnored ? "برگرداندن به مطالبات" : "کنار گذاشتن همه" }}</button>
+      <button class="rounded-lg px-3 py-1.5 text-xs bg-white/10 hover:bg-white/20" @click="picked = new Set()">لغو انتخاب</button>
+    </div>
     <div v-else-if="data" class="bg-surface rounded-card shadow-soft overflow-auto max-h-[75vh]" :class="loading ? 'opacity-60' : ''">
       <table class="w-full text-xs whitespace-nowrap">
         <thead class="sticky top-0 z-20">
           <tr class="text-slate-500 bg-slate-50 select-none">
-            <th class="text-center font-medium px-2 py-3 sticky right-0 bg-slate-50 z-10">ردیف</th>
+            <th class="text-center font-medium px-2 py-3 sticky right-0 bg-slate-50 z-10">
+              <input
+                v-if="canManage" type="checkbox" class="align-middle accent-sky-600" :checked="allPicked"
+                :title="allPicked ? 'برداشتن انتخاب' : 'انتخاب همه‌ی ردیف‌های این فهرست'" @change="togglePickAll"
+              />
+              <template v-else>ردیف</template>
+            </th>
             <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('code')">کد تفصیل {{ arrow("code") }}</th>
             <th class="text-right font-medium px-2 sticky right-8 bg-slate-50 z-10 min-w-[180px] cursor-pointer hover:text-ink" @click="sortBy('name')">
               نام طرف حساب {{ arrow("name") }}
@@ -478,7 +536,13 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
             :class="selected?.id === r.id ? 'bg-sky-50' : ''"
             @click="pick(r)"
           >
-            <td class="px-2 py-2 text-slate-400 sticky right-0 bg-surface">{{ FA.format(i + 1) }}</td>
+            <td class="px-2 py-2 text-slate-400 sticky right-0 bg-surface whitespace-nowrap" @click.stop>
+              <label v-if="canManage" class="flex items-center gap-1 cursor-pointer">
+                <input type="checkbox" class="accent-sky-600" :checked="picked.has(r.id)" @change="togglePick(r)" />
+                <span class="text-[11px]">{{ FA.format(i + 1) }}</span>
+              </label>
+              <template v-else>{{ FA.format(i + 1) }}</template>
+            </td>
             <td class="px-2 text-center ltr-nums text-slate-500">{{ r.code ? faDigits(r.code) : "" }}</td>
             <td class="px-2 sticky right-8 bg-surface font-medium text-ink max-w-[240px] truncate" :title="r.ignored_note ? `${r.name} — ${r.ignored_note}` : r.name">
               {{ r.name }}
@@ -486,7 +550,17 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
                 v-if="r.account_codes.includes('12/008/001')" class="mr-1 text-[10px] rounded bg-slate-100 text-slate-500 px-1 font-normal"
                 title="مانده‌ای در حساب ۱۲/۰۰۸/۰۰۱ (بدهکاران تجاری) دفتر اصلی دارد"
               >۰۰۱</span>
-              <span v-if="r.ignored && r.ignored_note" class="block text-[11px] text-slate-400 font-normal">{{ r.ignored_note }}</span>
+              <span
+                v-if="r.ignored && !showIgnored && r.set_aside !== null"
+                class="block text-[11px] text-amber-700 font-normal whitespace-normal"
+                :title="r.ignored_note"
+              >برگشته: قبلاً {{ bal(r.prior_balance) }} داشت؛ {{ bal(r.set_aside) }} کنار گذاشته شده<template v-if="r.set_aside_at"> ({{ jd(r.set_aside_at.slice(0, 10)) }})</template><template v-if="r.ignored_note"> — {{ r.ignored_note }}</template></span>
+              <button
+                v-else-if="showIgnored" type="button"
+                class="block text-[11px] font-normal text-right whitespace-normal"
+                :class="canManage ? 'text-slate-500 hover:text-sky-700' : 'text-slate-400 cursor-default'"
+                :title="canManage ? 'تغییر توضیح' : ''" @click.stop="canManage && editReason(r)"
+              >{{ r.ignored_note || (canManage ? "+ توضیح" : "") }}<template v-if="r.set_aside_at"> · {{ jd(r.set_aside_at.slice(0, 10)) }}</template><template v-if="Number(r.prior_balance) !== Number(r.balance)"> · امروز {{ bal(r.prior_balance) }}</template></button>
             </td>
             <td class="px-2 text-center ltr-nums text-slate-500">{{ r.oldest_open ? jd(r.oldest_open) : "" }}</td>
             <td
@@ -520,11 +594,11 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
             <td class="px-2 text-center ltr-nums text-slate-400">{{ r.last_date ? jd(r.last_date) : "" }}</td>
             <td v-if="canManage" class="px-2">
               <button
-                class="text-[11px] rounded-lg px-2 py-1"
-                :class="r.ignored ? 'bg-sky-50 text-sky-700' : 'bg-slate-100 text-slate-500 hover:text-red-600'"
-                :title="r.ignored ? 'به مطالبات برگردد' : 'مطالبه نیست (شرکت گروه، اپکس، …): از گزارش بیرون برود'"
-                @click.stop="toggleIgnore(r)"
-              >{{ r.ignored ? "برگردان" : "کنار بگذار" }}</button>
+                class="text-[11px] rounded-lg px-2 py-1 whitespace-nowrap"
+                :class="showIgnored ? 'bg-sky-50 text-sky-700' : 'bg-slate-100 text-slate-500 hover:text-red-600'"
+                :title="showIgnored ? 'کامل به مطالبات برگردد' : 'مانده‌ی فعلی مطالبه نیست (شرکت گروه، اپکس، …): کنار برود'"
+                @click.stop="setAside([r])"
+              >{{ showIgnored ? "برگردان" : "کنار بگذار" }}</button>
             </td>
           </tr>
         </tbody>

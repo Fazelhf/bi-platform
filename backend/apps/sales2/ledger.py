@@ -874,17 +874,97 @@ def accounts(book: str, ignored: bool | None = False):
     return qs
 
 
+def set_aside_now(acc: LedgerAccount) -> Decimal:
+    """The balance to set aside when a party is put on the ignore list: all of آرپا's rows to date."""
+    return analyse(acc).balance
+
+
+def aside_of(acc: LedgerAccount) -> Decimal:
+    """
+    What was set aside for an account on the ignore list. One set aside
+    before amounts were kept set aside its whole balance: that is filled in
+    the first time it is asked for.
+    """
+    if not acc.ignored:
+        return ZERO
+    if acc.ignored_amount is None:
+        acc.ignored_amount = set_aside_now(acc)
+        acc.save(update_fields=["ignored_amount"])
+    return acc.ignored_amount
+
+
+def split_aside(buckets: dict, prepayment: Decimal, amount: Decimal):
+    """
+    Take `amount` (set aside) out of an account's aging. A debit comes off
+    the oldest months first — what was set aside is what was old; a credit
+    comes off its پیش دریافت. Whatever the aging cannot cover moves to the
+    other side, so each part still sums to its balance.
+    Returns (rest_buckets, rest_prepayment, aside_buckets, aside_prepayment).
+    """
+    rest, aside = dict(buckets), {k: ZERO for k in buckets}
+    rest_pre, aside_pre = prepayment, ZERO
+    if amount > 0:
+        left = amount
+        for k in buckets:  # «ماه های قبل» first, then month by month
+            t = min(rest[k], left)
+            if t > 0:
+                rest[k] -= t
+                aside[k] += t
+                left -= t
+        if left:
+            aside["before"] += left
+            rest_pre += left
+    elif amount < 0:
+        left = -amount
+        t = min(rest_pre, left)
+        rest_pre -= t
+        aside_pre += t
+        left -= t
+        if left:
+            aside_pre += left
+            rest["before"] += left
+    return rest, rest_pre, aside, aside_pre
+
+
 def report(book: str, as_of: date, months: int = 11, ignored: bool | None = False) -> dict:
     """
     One row per account (or per customer, for «all»): the workbook's columns
     — کد تفصیل، نام، تاریخ (oldest open), the month buckets, پیش دریافت,
     مانده بدهکاران — plus what the workbook could not say: آرپا's own
     balance, whether the two agree, and the hand-typed figure beside it.
+
+    A party on the ignore list is out of it for the amount that was set
+    aside; if آرپا's balance has moved on since, the difference is back in,
+    with what was set aside beside it. `ignored=True` lists what was set
+    aside instead.
     """
     cols = month_columns(as_of, months)
     rows: dict = {}
-    for acc in accounts(book, ignored):
+    for acc in accounts(book, True if ignored else None):
         a = analyse(acc, as_of)
+        acc_buckets = {c["key"]: ZERO for c in cols}
+        for it in a.open_items:
+            # What was owed before the period (آرپا's «افتتاحیه») is from
+            # before it, whatever date آرپا books it on: «ماه های قبل».
+            acc_buckets["before" if it.kind == Kind.OPENING else bucket_of(it.date, cols)] += it.remaining
+        aside = aside_of(acc)
+        rest_b, rest_pre, aside_b, aside_pre = split_aside(acc_buckets, a.prepayment, aside)
+        oldest = a.oldest_open
+        if ignored:
+            part_b, part_pre, part_bal = aside_b, aside_pre, aside
+        else:
+            if acc.ignored and a.balance == aside:
+                continue
+            part_b, part_pre, part_bal = rest_b, rest_pre, a.balance - aside
+            if aside > 0:
+                # The oldest invoice still open once what was set aside is taken off.
+                left, oldest = aside, None
+                for it in sorted(a.open_items, key=lambda i: i.date):
+                    if left >= it.remaining:
+                        left -= it.remaining
+                        continue
+                    oldest = it.date
+                    break
         # One row per party: دفتر اصلی keeps some parties under both
         # 12/008/001 and 12/008/002, and «all» joins the books per customer.
         if book == "all" and acc.customer_id:
@@ -901,6 +981,7 @@ def report(book: str, as_of: date, months: int = 11, ignored: bool | None = Fals
                 "book": acc.book if book != "all" else "all",
                 "account_codes": [],
                 "ignored": acc.ignored, "ignored_note": acc.ignored_note,
+                "set_aside": ZERO, "set_aside_at": None, "prior_balance": ZERO,
                 "code": acc.party_code, "codes": {}, "accounts": [],
                 "buckets": {c["key"]: ZERO for c in cols},
                 "prepayment": ZERO, "balance": ZERO, "file_balance": ZERO,
@@ -918,18 +999,24 @@ def report(book: str, as_of: date, months: int = 11, ignored: bool | None = Fals
             row["code"] = acc.party_code
         if acc.note and acc.note not in row["note"]:
             row["note"] = f"{row['note']} · {acc.note}" if row["note"] else acc.note
-        for it in a.open_items:
-            # What was owed before the period (آرپا's «افتتاحیه») is from
-            # before it, whatever date آرپا books it on: «ماه های قبل».
-            bucket = "before" if it.kind == Kind.OPENING else bucket_of(it.date, cols)
-            row["buckets"][bucket] += it.remaining
-        row["prepayment"] += a.prepayment
-        row["balance"] += a.balance
-        row["file_balance"] += a.file_balance or ZERO
-        row["by_book"][acc.book] = row["by_book"].get(acc.book, ZERO) + a.balance
+        for k, v in part_b.items():
+            row["buckets"][k] += v
+        row["prepayment"] += part_pre
+        row["balance"] += part_bal
+        row["file_balance"] += (a.file_balance or ZERO) - (a.balance - part_bal)
+        row["by_book"][acc.book] = row["by_book"].get(acc.book, ZERO) + part_bal
+        row["prior_balance"] += a.balance
+        if acc.ignored:
+            row["ignored"] = True
+            row["set_aside"] += aside
+            if acc.ignored_note and acc.ignored_note not in row["ignored_note"]:
+                row["ignored_note"] = (f"{row['ignored_note']} · {acc.ignored_note}"
+                                       if row["ignored_note"] else acc.ignored_note)
+            if acc.ignored_at and (row["set_aside_at"] is None or acc.ignored_at > row["set_aside_at"]):
+                row["set_aside_at"] = acc.ignored_at
         row["open_items"] += len(a.open_items)
-        if a.oldest_open and (row["oldest_open"] is None or a.oldest_open < row["oldest_open"]):
-            row["oldest_open"] = a.oldest_open
+        if oldest and (row["oldest_open"] is None or oldest < row["oldest_open"]):
+            row["oldest_open"] = oldest
         if acc.last_date and (row["last_date"] is None or acc.last_date > row["last_date"]):
             row["last_date"] = acc.last_date
         has = acc.imported_at is not None
@@ -1262,14 +1349,16 @@ def collections_workbook(book: str, as_of: date, months: int = 11) -> bytes:
                     "مانده غیر رسمی", "جمع", "قدیمی‌ترین فاکتور باز", "بازاریاب"], body,
                balance_cols={4, 5, 6}, widths={3: 34}, total_label="مجموع", sum_cols={4, 5, 6},
                color=SHEET_COLOR["all"])
-    ignored = [analyse(acc, as_of) for b in books for acc in accounts(b, ignored=True)]
+    ignored = [(acc, aside_of(acc), analyse(acc, as_of).balance)
+               for b in books for acc in accounts(b, ignored=True)]
     if ignored:
-        body = [[i, SECTION_LABEL[a.account.book], a.account.account_code, a.account.party_code,
-                 a.account.name, _n(a.balance), a.account.ignored_note]
-                for i, a in enumerate(sorted(ignored, key=lambda a: -abs(a.balance)), 1)]
+        body = [[i, SECTION_LABEL[acc.book], acc.account_code, acc.party_code, acc.name, _n(aside),
+                 jdate(timezone.localtime(acc.ignored_at).date()) if acc.ignored_at else "",
+                 _n(now - aside), acc.ignored_note]
+                for i, (acc, aside, now) in enumerate(sorted(ignored, key=lambda x: -abs(x[1])), 1)]
         _table(wb.create_sheet("کنار گذاشته"), ["ردیف", "بخش", "کد حساب", "کد تفصیل", "نام طرف حساب",
-                                               "مانده", "چرا"], body,
-               balance_cols={5}, widths={1: 24, 4: 34, 6: 40}, total_label="مجموع", sum_cols={5},
+                                               "مبلغ کنار گذاشته", "تاریخ", "گردش بعد از آن (در گزارش)", "چرا"],
+               body, balance_cols={5, 7}, widths={1: 24, 4: 34, 8: 40}, total_label="مجموع", sum_cols={5, 7},
                color=SHEET_COLOR["ignored"])
     analyses = [analyse(acc, as_of) for b in books for acc in accounts(b) if acc.imported_at]
     inv_info = sales_invoices({a.account.customer_id for a in analyses})

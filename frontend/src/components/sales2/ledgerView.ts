@@ -34,10 +34,14 @@ export const MIN_STEPS = [0, 100e6, 1e9, 5e9, 10e9, 50e9, 100e9];
 
 const num = (v: string | null | undefined) => Number(v ?? 0);
 
-/** The computed balance less finance's figure; null when finance has none. */
+/**
+ * The computed balance less finance's figure; null when finance has none.
+ * Finance's figure is the whole account, so a party with something set aside
+ * is compared on its whole balance.
+ */
 export function financeDiff(r: LedgerRow): number | null {
   if (r.manual_balance === null || !r.has_ledger) return null;
-  return num(r.balance) - num(r.manual_balance);
+  return num(r.ignored ? r.prior_balance : r.balance) - num(r.manual_balance);
 }
 
 /** What is left in the months older than the latest three («ماه های قبل» included). */

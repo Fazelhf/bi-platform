@@ -1221,6 +1221,50 @@ class LedgerBookTests(LedgerBookBase):
         self._import()
         self.assertEqual(self._report()["ignored"]["count"], 1)
 
+    def test_what_is_set_aside_is_the_amount_and_movement_after_it_comes_back(self):
+        self._import()
+        apex = next(r for r in self._report()["rows"] if r["code"] == "400625")
+        self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": apex["accounts"], "note": "اپکس"}, format="json")
+        # آرپا books a new invoice and a payment for the party: 90000 + 5000 - 1000.
+        more = BOOK + [
+            (40, "1405/07/01", 5000, 0, "بابت فاکتور فروش 300 اپکس", "400625", "شرکت اپکس - APEX", "12/008/001"),
+            (41, "1405/07/05", 0, 1000, "دريافت نقدي", "400625", "شرکت اپکس - APEX", "12/008/001"),
+        ]
+        self._import(more)
+        data = self._report()
+        back = next(r for r in data["rows"] if r["code"] == "400625")
+        self.assertEqual((back["balance"], back["set_aside"], back["prior_balance"]), ("4000", "90000", "94000"))
+        self.assertEqual(back["ignored_note"], "اپکس")
+        # The old debt is what was set aside: the new amount ages from مهر.
+        self.assertEqual(back["buckets"]["before"], "0")
+        self.assertEqual(sum(int(v) for v in back["buckets"].values()), 4000)
+        self.assertEqual(data["ignored"], {"count": 1, "balance": "90000"})
+        aside = self._report(ignored="1")["rows"][0]
+        self.assertEqual((aside["balance"], sum(int(v) for v in aside["buckets"].values())), ("90000", 90000))
+        # Set aside again: now the whole 94000, and it leaves the list.
+        self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": back["accounts"]}, format="json")
+        data = self._report()
+        self.assertNotIn("400625", [x["code"] for x in data["rows"]])
+        self.assertEqual(data["ignored"]["balance"], "94000")
+        # Brought back: the whole balance, no note.
+        self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": back["accounts"], "ignored": False}, format="json")
+        back = next(r for r in self._report()["rows"] if r["code"] == "400625")
+        self.assertEqual((back["balance"], back["set_aside"], back["ignored_note"]), ("94000", None, ""))
+
+    def test_the_reason_can_be_changed_and_undone(self):
+        from apps.sales2.models import LedgerAccount
+
+        self._import()
+        acc = LedgerAccount.objects.get(party_code="400625")
+        self.client.post(f"{URL}/ledger/accounts/ignore/", {"ids": [acc.pk], "note": "اپکس"}, format="json")
+        r = self.client.patch(f"{URL}/ledger/accounts/{acc.pk}/", {"ignored_note": "شرکت گروه"}, format="json")
+        self.assertEqual(r.data["ignored_note"], "شرکت گروه")
+        change = self.client.get(f"{URL}/ledger/changes/").data["changes"][0]
+        self.assertIn("شرکت گروه", change["summary"])
+        self.client.post(f"{URL}/ledger/changes/{change['id']}/undo/")
+        acc.refresh_from_db()
+        self.assertEqual((acc.ignored, acc.ignored_note, acc.ignored_amount), (True, "اپکس", 90000))
+
     def test_reimport_empties_a_party_the_file_no_longer_has(self):
         self._import()
         self._import(BOOK[:6])

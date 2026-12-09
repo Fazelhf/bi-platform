@@ -26,6 +26,7 @@ Kind = LedgerChange.Kind
 
 ACCOUNT_FIELDS = (
     "book", "customer_id", "party_code", "party_name", "account_code", "ignored", "ignored_note",
+    "ignored_amount", "ignored_at",
     "note", "marketer", "source_file", "imported_at", "imported_by_id", "opening_rial",
     "first_date", "last_date", "manual_balance_rial", "manual_as_of",
 )
@@ -55,9 +56,9 @@ def _dump(v):
 def _load(field: str, v):
     if v is None:
         return None
-    if field.endswith("_rial"):
+    if field.endswith("_rial") or field == "ignored_amount":
         return Decimal(v)
-    if field == "imported_at":
+    if field in ("imported_at", "ignored_at"):
         from django.utils.dateparse import parse_datetime
 
         return parse_datetime(v)
@@ -108,7 +109,8 @@ def collections_snapshot() -> dict:
 
 
 def flags_snapshot(accounts) -> dict:
-    return {"flags": {str(a.pk): [a.ignored, a.ignored_note] for a in accounts}}
+    return {"flags": {str(a.pk): [a.ignored, a.ignored_note, _dump(a.ignored_amount), _dump(a.ignored_at)]
+                      for a in accounts}}
 
 
 def edit_snapshot(acc: LedgerAccount, fields) -> dict:
@@ -161,8 +163,11 @@ def undo(change: LedgerChange, user=None) -> str:
     elif change.kind in (Kind.IGNORE, Kind.RESTORE):
         n = 0
         for acc in LedgerAccount.objects.filter(pk__in=[int(k) for k in snap["flags"]]):
-            acc.ignored, acc.ignored_note = snap["flags"][str(acc.pk)]
-            acc.save(update_fields=["ignored", "ignored_note", "updated_at"])
+            flags = snap["flags"][str(acc.pk)] + [None, None]  # older entries kept two
+            acc.ignored, acc.ignored_note = flags[0], flags[1]
+            acc.ignored_amount = _load("ignored_amount", flags[2])
+            acc.ignored_at = _load("ignored_at", flags[3])
+            acc.save(update_fields=["ignored", "ignored_note", "ignored_amount", "ignored_at", "updated_at"])
             n += 1
         result = f"{n} حساب به حالت قبل برگشت."
     elif change.kind == Kind.DELETE:
