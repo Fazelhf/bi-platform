@@ -1308,6 +1308,37 @@ class LedgerBookTests(LedgerBookBase):
         second = self._report(book="second")["rows"][0]
         self.assertEqual(second["manual_balance"], "900")
 
+    def test_finance_rows_read_before_the_party_was_in_the_book_land_after_its_import(self):
+        """Finance's workbook first, آرپا's book after: «قنبری» is not «نیست» in the report."""
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        self._import()
+        self._import([(1, "1405/07/02", 900, 0, "بابت فاکتور فروش 5 آقاي الف", "400827", "آقاي الف",
+                       "12/008/001")], book="second")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "14050917 غیر رسمی"
+        ws.append(["گزارش وصولی منتهی به تاریخ 1405/09/17"])
+        ws.append(["ردیف", "کد تفصیل", "نام طرف حساب", "ماه های گذشته", "جمع", "توضیحات"])
+        ws.append([1, "400827", "الف", 900, 900, None])
+        ws.append([2, "102381", "قنبري پايتخت رول", 2000, 2000, "ضایعاتی"])
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        buf.name = "وصولی.xlsx"
+        r = self.client.post(f"{URL}/ledger/collections-import/", {"file": buf, "book": "main"}, format="multipart")
+        self.assertEqual([u["code"] for u in r.data["unmatched"]], ["102381"])
+        # The newer رول مارکت book has him: his figure is placed now.
+        r = self._import([(1, "1405/07/02", 900, 0, "بابت فاکتور فروش 5 آقاي الف", "400827", "آقاي الف", "12/008/001"),
+                          (2, "1405/06/31", 2000, 0, "بابت انتقال اول دوره", "102381", "قنبری پایتخت رول",
+                           "12/008/001")], book="second")
+        self.assertEqual(r.data["finance_matched"], 1)
+        rows = {x["code"]: x for x in self._report(book="second")["rows"]}
+        self.assertEqual((rows["102381"]["manual_balance"], rows["102381"]["note"]), ("2000", "ضایعاتی"))
+        self.assertEqual(rows["400827"]["manual_balance"], "900")
+
 
 class LedgerAccessAndUndoTests(LedgerBookBase):
     """Only finance and the admin change مطالبات; every key change can be undone for 72 hours."""

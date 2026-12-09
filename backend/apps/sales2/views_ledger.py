@@ -247,6 +247,8 @@ class LedgerCollectionsImportView(APIView):
             res = ledger.import_collections(upload, book)
         except ledger.LedgerFileError as e:
             raise ValidationError({"file": str(e)})
+        # Rows no account took yet: a later آرپا import places them.
+        before["pending"] = res.pending
         history.record(LedgerChange.Kind.COLLECTIONS_IMPORT,
                        f"«{upload.name}» — برگه‌ی {res.sheet}، {res.matched} ردیف (منتهی به {ledger.jdate(res.as_of)})",
                        request.user, "", before)
@@ -311,7 +313,8 @@ class LedgerBookImportView(APIView):
                       {"ledger_book_import": {"before": None,
                                               "after": f"{ledger.BOOK_LABEL[book]} · {upload.name}: {parsed.rows} ردیف"}})
         out.update({"accounts": res.accounts, "created": res.created, "emptied": res.emptied,
-                    "replaced_old": res.replaced_old, "linked": res.linked})
+                    "replaced_old": res.replaced_old, "linked": res.linked,
+                    "finance_matched": res.finance_matched})
         return Response(out)
 
 

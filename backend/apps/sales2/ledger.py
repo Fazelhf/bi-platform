@@ -494,6 +494,7 @@ class BookImport:
     emptied: int = 0
     replaced_old: int = 0
     linked: int = 0
+    finance_matched: int = 0
 
 
 @transaction.atomic
@@ -555,6 +556,8 @@ def save_book(parsed: BookParsed, book: str, user=None, filename: str = "") -> B
             heir.save()
         old.delete()
         result.replaced_old += 1
+    # Finance's rows that came in before these parties were in the book.
+    result.finance_matched = apply_pending_collections(book)
     return result
 
 
@@ -1446,6 +1449,8 @@ class CollectionsSheet:
     matched: int = 0
     created: int = 0
     unmatched: list = field(default_factory=list)   # (code, name, balance)
+    #: The unmatched rows whole, kept so a later آرپا import can still place them.
+    pending: list = field(default_factory=list)
 
 
 @dataclass
@@ -1468,6 +1473,10 @@ class CollectionsImport:
     @property
     def unmatched(self) -> list:
         return [u for s in self.sheets for u in s.unmatched]
+
+    @property
+    def pending(self) -> list:
+        return [p for s in self.sheets for p in s.pending]
 
 
 def _sheet_key(ws) -> int:
@@ -1556,12 +1565,7 @@ def _import_collections_sheet(ws, book: str) -> tuple[CollectionsSheet, date | N
 
     section = list(accounts(book, ignored=None).exclude(account_code=""))
     whole_book = bool(section)
-    acc_by_code: dict[str, list[LedgerAccount]] = {}
-    acc_by_name: dict[str, list[LedgerAccount]] = {}
-    for a in section:
-        acc_by_code.setdefault(a.party_code, []).append(a)
-        acc_by_name.setdefault(name_key(a.name), []).append(a)
-        acc_by_name.setdefault(name_key(a.party_name), []).append(a)
+    find = _finance_matcher(section)
     if not whole_book:
         by_code = dict(CustomerExternalRef.objects.filter(source=ExternalSource.ARPA)
                        .values_list("external_id", "customer_id"))
@@ -1582,19 +1586,7 @@ def _import_collections_sheet(ws, book: str) -> tuple[CollectionsSheet, date | N
         balance = cell(r, "balance")
         acc = None
         if whole_book:
-            hits = acc_by_code.get(code, [])
-            if not hits:
-                key = name_key(name)
-                hits = list({a.pk: a for a in acc_by_name.get(key, [])}.values())
-                for close in (_similar, _share_words):
-                    if hits or len(key) < 4:
-                        break
-                    # «نوین طب میرزایی» for آرپا's «نوین طب زمان میرزایی».
-                    hits = list({a.pk: a for k, accs in acc_by_name.items() if close(key, k)
-                                 for a in accs}.values())
-            # «رسمی» is 12/008/002; a party may also hold an older account.
-            hits.sort(key=lambda a: a.account_code != OFFICIAL_ACCOUNT)
-            acc = hits[0] if len(hits) == 1 or (hits and hits[0].account_code == OFFICIAL_ACCOUNT) else None
+            acc = find(code, name)
         else:
             cid = by_code.get(code)
             if cid is None:
@@ -1609,6 +1601,13 @@ def _import_collections_sheet(ws, book: str) -> tuple[CollectionsSheet, date | N
                 result.created += int(created)
         if acc is None:
             result.unmatched.append((code, name, int(_money(balance)) if balance not in (None, "") else None))
+            if whole_book:
+                result.pending.append({
+                    "book": book, "code": code, "name": name,
+                    "balance": str(_money(balance)) if isinstance(balance, (int, float, Decimal)) else None,
+                    "note": _text(cell(r, "note")), "marketer": _text(cell(r, "marketer")),
+                    "as_of": as_of.isoformat() if as_of else None,
+                })
             continue
         note, marketer = _text(cell(r, "note")), _text(cell(r, "marketer"))
         if note and note != "0":
@@ -1630,3 +1629,72 @@ def _import_collections_sheet(ws, book: str) -> tuple[CollectionsSheet, date | N
         LedgerAccount.objects.filter(pk__in=[a.pk for a in section if a.pk not in seen]) \
             .update(manual_balance_rial=None, manual_as_of=as_of)
     return result, as_of
+
+def _finance_matcher(section: list[LedgerAccount]):
+    """
+    Finance's row → the book's account: by کد تفصیل, then by name (exact,
+    then close). None where it names no one account. A party moved to رول
+    مارکت keeps its دفتر اصلی code in finance's sheet («مهدوی - اردبیل»
+    122082 is رول مارکت's 146723), so the name has to carry it.
+    """
+    from apps.crm.matching import name_key
+
+    acc_by_code: dict[str, list[LedgerAccount]] = {}
+    acc_by_name: dict[str, list[LedgerAccount]] = {}
+    for a in section:
+        acc_by_code.setdefault(a.party_code, []).append(a)
+        acc_by_name.setdefault(name_key(a.name), []).append(a)
+        acc_by_name.setdefault(name_key(a.party_name), []).append(a)
+
+    def find(code: str, name: str) -> LedgerAccount | None:
+        hits = list(acc_by_code.get(code, []))
+        if not hits:
+            key = name_key(name)
+            hits = list({a.pk: a for a in acc_by_name.get(key, [])}.values())
+            for close in (_similar, _share_words):
+                if hits or len(key) < 4:
+                    break
+                # «نوین طب میرزایی» for آرپا's «نوین طب زمان میرزایی».
+                hits = list({a.pk: a for k, accs in acc_by_name.items() if close(key, k)
+                             for a in accs}.values())
+        # «رسمی» is 12/008/002; a party may also hold an older account.
+        hits.sort(key=lambda a: a.account_code != OFFICIAL_ACCOUNT)
+        return hits[0] if len(hits) == 1 or (hits and hits[0].account_code == OFFICIAL_ACCOUNT) else None
+
+    return find
+
+
+def apply_pending_collections(book: str) -> int:
+    """
+    After a book comes in from آرپا: the rows of finance's latest workbook
+    that found no account when it was read (the book was older, the party
+    not in it yet) are tried again, so «طبق گزارش حسابداری» does not read
+    «نیست» for a party finance does list. A note or marketer typed since is
+    kept. Returns how many accounts got their figure.
+    """
+    from apps.sales2.models import LedgerChange
+
+    change = (LedgerChange.objects.filter(kind=LedgerChange.Kind.COLLECTIONS_IMPORT, undone_at__isnull=True)
+              .order_by("-created_at", "-pk").first())
+    rows = [p for p in (change.snapshot.get("pending") or []) if p.get("book") == book] if change else []
+    if not rows:
+        return 0
+    find = _finance_matcher(list(accounts(book, ignored=None).exclude(account_code="")))
+    got: dict[int, tuple[LedgerAccount, list]] = {}
+    for p in rows:
+        acc = find(p.get("code") or "", p.get("name") or "")
+        if acc is not None:
+            got.setdefault(acc.pk, (acc, []))[1].append(p)
+    for acc, ps in got.values():
+        figures = [Decimal(p["balance"]) for p in ps if p.get("balance") is not None]
+        if figures:
+            acc.manual_balance_rial = sum(figures, ZERO)
+            acc.manual_as_of = date.fromisoformat(ps[0]["as_of"]) if ps[0].get("as_of") else acc.manual_as_of
+        note = next((p["note"] for p in ps if p.get("note") and p["note"] != "0"), "")
+        marketer = next((p["marketer"] for p in ps if p.get("marketer")), "")
+        if note and not acc.note:
+            acc.note = note[:400]
+        if marketer and not acc.marketer:
+            acc.marketer = marketer[:100]
+        acc.save()
+    return len(got)
