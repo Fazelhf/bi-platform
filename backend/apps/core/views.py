@@ -611,6 +611,66 @@ class SeasonalMusicView(APIView):
         return Response({"seasonal_music": seasonal_music_info()})
 
 
+def seasonal_image_info():
+    from apps.core.models import SeasonalImage
+    info = {k: None for k, _ in SeasonalImage.THEMES}
+    for m in SeasonalImage.objects.only("theme", "name", "size", "updated_at"):
+        info[m.theme] = {"name": m.name, "size": m.size, "updated": m.updated_at.isoformat()}
+    return info
+
+
+IMAGE_TYPES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif",
+}
+
+
+class SeasonalImageView(APIView):
+    """GET: a theme's picture — only for those who see that theme (the
+    managers-only fun themes stay with managers). PUT (multipart `file`) /
+    DELETE: the CEO's upload, in تنظیمات سایت."""
+
+    def get_permissions(self):
+        from rest_framework.permissions import IsAuthenticated
+        return [IsAuthenticated()] if self.request.method == "GET" else [IsExecutiveOrAdmin()]
+
+    def get(self, request, theme):
+        from apps.core.models import SeasonalImage, SiteSetting
+        if theme in SiteSetting.MANAGER_ONLY_THEMES and not request.user.sees_manager_fun:
+            return Response({"detail": "فقط برای مدیران"}, status=403)
+        m = SeasonalImage.objects.filter(theme=theme).first()
+        if not m:
+            return Response({"detail": "تصویری برای این تم آپلود نشده"}, status=404)
+        resp = HttpResponse(bytes(m.data), content_type=m.content_type)
+        resp["Cache-Control"] = "private, max-age=86400"
+        return resp
+
+    def put(self, request, theme):
+        import os
+        from apps.core.models import SeasonalImage
+        if theme not in dict(SeasonalImage.THEMES):
+            return Response({"detail": "تم نامعتبر است"}, status=400)
+        f = request.FILES.get("file")
+        if not f:
+            return Response({"detail": "فایلی انتخاب نشده"}, status=400)
+        ext = os.path.splitext(f.name)[1].lower()
+        if ext not in IMAGE_TYPES:
+            return Response({"detail": "فقط تصویر (png، jpg، webp، gif)"}, status=400)
+        if f.size > SeasonalImage.MAX_BYTES:
+            return Response({"detail": "حداکثر حجم ۳ مگابایت است"}, status=400)
+        m, _ = SeasonalImage.objects.update_or_create(theme=theme, defaults={
+            "name": f.name[:200], "content_type": IMAGE_TYPES[ext],
+            "size": f.size, "data": f.read(),
+        })
+        audit_log(request.user, m, AuditLog.Action.UPDATE, {"seasonal_image": {"theme": theme, "name": m.name}})
+        return Response({"seasonal_image": seasonal_image_info()})
+
+    def delete(self, request, theme):
+        from apps.core.models import SeasonalImage
+        SeasonalImage.objects.filter(theme=theme).delete()
+        return Response({"seasonal_image": seasonal_image_info()})
+
+
 # --------------------------------------------------------------------------
 # Site settings — chart theme picker (read: everyone, write: CEO/admin)
 # --------------------------------------------------------------------------
@@ -635,6 +695,7 @@ class SiteSettingView(APIView):
             "seasonal_theme": s.seasonal_theme,
             "seasonal_themes": [{"key": k, "label": v} for k, v in SiteSetting.SEASONAL_THEMES],
             "seasonal_music": seasonal_music_info(),
+            "seasonal_image": seasonal_image_info(),
             "version": app_version(),
         })
 

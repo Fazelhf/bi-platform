@@ -347,7 +347,12 @@ class SiteSetting(TimeStampedModel):
         ("xmas", "کریسمس و سال نو"),
         ("snow", "بارش برف"),
         ("rain", "بارش باران"), ("yalda", "شب یلدا"),
+        # For fun, managers only (مدیر بخش تا مدیرعامل): big geese flying
+        # over in a V, honking, and Sir Alex's head popping up.
+        ("geese", "غازها و فرگوسن (فقط مدیران)"),
     ]
+    #: Themes nobody but managers sees (see User.sees_manager_fun).
+    MANAGER_ONLY_THEMES = {"geese"}
     seasonal_theme = models.CharField(
         max_length=8, choices=SEASONAL_THEMES, default="off",
         help_text="تم مناسبتی برای همه",
@@ -379,6 +384,23 @@ class SeasonalMusic(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"موزیک {self.get_theme_display()}: {self.name}"
+
+
+class SeasonalImage(TimeStampedModel):
+    """A picture a theme uses, uploaded by the CEO — today only the head that
+    pops up in «غازها و فرگوسن». Kept in the database like SeasonalMusic."""
+
+    THEMES = [("geese", "غازها و فرگوسن")]
+    MAX_BYTES = 3 * 1024 * 1024
+
+    theme = models.CharField(max_length=8, choices=THEMES, unique=True)
+    name = models.CharField(max_length=200)
+    content_type = models.CharField(max_length=60)
+    size = models.PositiveIntegerField()
+    data = models.BinaryField()
+
+    def __str__(self) -> str:
+        return f"تصویر {self.get_theme_display()}: {self.name}"
 
 
 #: The sections that record figures against periods, each at its own grain.

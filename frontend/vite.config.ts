@@ -26,8 +26,10 @@ export default defineConfig({
      * Latin face.
      */
     VitePWA({
-      // Prompt, never auto-reload. Auto would swap the bundle underneath
-      // someone half-way through keying a month of production figures.
+      // Never auto-reload. Auto would swap the bundle underneath someone
+      // half-way through keying a month of production figures. «prompt» here
+      // only means usePwa decides when: it activates each release quietly and
+      // reloads on the next page change, never with a dialog.
       registerType: "prompt",
       // Keep the URL the old hand-written manifest already used, so nothing
       // that points at /site.webmanifest has to change.

@@ -6,8 +6,8 @@
  * here, as a module-level singleton, and shared. A component that calls this
  * twice gets the same state, not a second `beforeinstallprompt` listener.
  *
- *   needsUpdate — a new bundle is waiting and this is the installed app, which
- *                 asks first (a browser tab takes it quietly — see below)
+ *   needsUpdate — only ever true for a moment inside refresh(): every new
+ *                 release is taken quietly (see activateQuietly)
  *   canInstall  — the browser has offered us the install prompt to fire
  *   online      — whether the numbers on screen can still be refreshed
  */
@@ -43,11 +43,14 @@ let registered: ServiceWorkerRegistration | null = null;
 /**
  * Opened from the home screen / as a desktop app, rather than in a browser tab.
  *
- * Only the installed app asks before updating. A browser tab behaves like any
- * website: a new release is taken quietly and the next page change loads it
- * (see activateQuietly / reloadIfStale). The installed app has no address bar
- * and is resumed for days without ever loading a page, so there the release
- * has to be announced — the full-screen dialog in PwaBanner.
+ * Nobody is asked before an update any more — not even here. Releases come
+ * several times a day and the full-screen «نسخه‌ی جدید» dialog that used to
+ * announce each one had everyone pressing the same button all day. Both a
+ * browser tab and the installed app now take a release quietly: the next page
+ * change loads it (reloadIfStale), and so does coming back to the app after
+ * a long while away (RESUME_RELOAD_MS) — the installed app is resumed for
+ * days without ever loading a page, and that is the moment nothing typed can
+ * be lost.
  */
 const standalone =
   window.matchMedia("(display-mode: standalone)").matches ||
@@ -59,6 +62,9 @@ const standalone =
 let staleTab = false;
 /** «به‌روزرسانی» was pressed: reload the moment the new worker takes over. */
 let reloadWhenActive = false;
+/** Away at least this long, then back on a stale release: reload on return. */
+const RESUME_RELOAD_MS = 30 * 60 * 1000;
+let hiddenAt = 0;
 
 /**
  * A browser tab: let the new worker take over now, without a word and without
@@ -114,7 +120,18 @@ function start() {
       // — that is the moment someone opens it from the home screen.
       setInterval(checkNow, 15 * 60 * 1000);
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") checkNow();
+        if (document.visibilityState === "hidden") {
+          hiddenAt = Date.now();
+          return;
+        }
+        // Back after a long while on an old release: nobody is half-way
+        // through a form they left half an hour ago, so load the new one now.
+        if (staleTab && hiddenAt && Date.now() - hiddenAt >= RESUME_RELOAD_MS) {
+          staleTab = false;
+          window.location.reload();
+          return;
+        }
+        checkNow();
       });
 
       // A worker that was *already* waiting when this page loaded.
@@ -127,8 +144,7 @@ function start() {
       const promote = () => {
         if (registration.waiting && navigator.serviceWorker.controller) {
           waiting = registration.waiting;
-          if (standalone) needsUpdate.value = true;
-          else activateQuietly();
+          activateQuietly();
         }
       };
       promote();
@@ -146,8 +162,7 @@ function start() {
   watch(
     needRefresh,
     (v) => {
-      if (v && !standalone) activateQuietly();
-      else needsUpdate.value = v;
+      if (v) activateQuietly();
     },
     { immediate: true },
   );

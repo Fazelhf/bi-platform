@@ -109,6 +109,17 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            # A restore (adminpanel backup) loads a whole snapshot in one
+            # transaction and holds the write lock for minutes. With the
+            # default rollback journal and 5s timeout every other request
+            # failed with «database is locked» meanwhile. WAL lets reads go
+            # on beside that one writer, and a write waits up to 20s for its
+            # turn instead of 5. WAL is a property of the file: set once,
+            # it stays (it adds db.sqlite3-wal / -shm beside the database).
+            "OPTIONS": {
+                "timeout": 20,
+                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+            },
         }
     }
 

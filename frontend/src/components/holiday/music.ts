@@ -26,7 +26,7 @@ export async function playSeasonal(theme: string, info: MusicInfo | null | undef
   const key = `${theme}@${info.updated}`;
   let url = cache.get(key);
   if (!url) {
-    const { data } = await api.get(`/executive/site-settings/music/${theme}/`, { responseType: "blob" });
+    const { data } = await api.get(`/executive/site-settings/music/${theme}/`, { responseType: "blob", params: { v: info.updated } });
     url = URL.createObjectURL(data as Blob);
     cache.set(key, url);
   }

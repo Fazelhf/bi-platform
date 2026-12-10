@@ -1,30 +1,21 @@
 <script setup lang="ts">
 /**
- * The two things an installed app has to say for itself, and nothing else.
+ * The one thing an installed app has to say for itself, and nothing else.
  *
  *   «آفلاین» — the numbers on screen are the last ones that arrived, and
  *              nothing new can come in. This app caches no API response, so
  *              offline is a real state with real consequences and it is said
  *              out loud rather than left to a failed request somewhere.
- *   «نسخه‌ی جدید» — a new bundle is downloaded and waiting. This used to be a
- *              small bar at the bottom that could be ignored forever, and
- *              people did: they kept working on an old bundle against a new
- *              server and met bugs that were already fixed. It is now a
- *              full-screen dialog with one way out — updating. Installed app
- *              only: a browser tab takes a release quietly, like any website
- *              (usePwa never raises `needsUpdate` there).
+ *
+ * There is no «نسخه‌ی جدید» dialog any more: releases come several times a
+ * day and are taken quietly, in the installed app too (usePwa).
  *
  * The offline bar sits at the bottom, above the home bar, under the page's
- * own toasts (z-100). The update dialog covers everything, toasts included.
+ * own toasts (z-100).
  */
-import { computed } from "vue";
 import { usePwa } from "@/composables/usePwa";
 
-const { online, needsUpdate, update } = usePwa();
-
-// Offline first: while it is true, the reload an update needs could not even
-// fetch the new page.
-const mustUpdate = computed(() => online.value && needsUpdate.value);
+const { online } = usePwa();
 
 function reload() {
   window.location.reload();
@@ -32,34 +23,6 @@ function reload() {
 </script>
 
 <template>
-  <div
-    v-if="mustUpdate"
-    class="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-    dir="rtl"
-    role="alertdialog"
-    aria-modal="true"
-    aria-labelledby="pwa-update-title"
-  >
-    <div class="pwa-in w-full max-w-md bg-surface rounded-card shadow-pop p-7 text-center">
-      <div
-        class="mx-auto mb-5 w-16 h-16 rounded-full bg-accent-500/10 text-accent-600
-               flex items-center justify-center text-3xl"
-      >↻</div>
-      <h2 id="pwa-update-title" class="text-lg font-bold text-ink mb-2">
-        نسخه‌ی جدید برنامه آماده است
-      </h2>
-      <p class="text-sm text-slate-500 leading-7 mb-6">
-        برای ادامه‌ی کار، برنامه باید به‌روز شود. این کار چند ثانیه طول می‌کشد
-        و صفحه دوباره باز می‌شود.
-      </p>
-      <button
-        class="w-full rounded-xl bg-accent-500 hover:bg-accent-600 text-white font-medium
-               py-3 text-base transition-colors"
-        @click="update"
-      >به‌روزرسانی</button>
-    </div>
-  </div>
-
   <div
     class="fixed bottom-0 inset-x-0 z-[95] flex justify-center px-3 pointer-events-none"
     style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem)"

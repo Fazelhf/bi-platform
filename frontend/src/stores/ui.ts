@@ -66,8 +66,10 @@ function applySkin(key: SkinKey) {
  *  the full Christmas dress, or just snow or rain. While one is on, each
  *  person can switch it off for themself; while it is off there is nothing
  *  to switch, and nobody sees the button. */
-export type Seasonal = "off" | "xmas" | "snow" | "rain" | "yalda";
-const SEASONALS: Seasonal[] = ["off", "xmas", "snow", "rain", "yalda"];
+export type Seasonal = "off" | "xmas" | "snow" | "rain" | "yalda" | "geese";
+const SEASONALS: Seasonal[] = ["off", "xmas", "snow", "rain", "yalda", "geese"];
+/** Themes only managers see; everyone else gets nothing, not even the button. */
+export const MANAGER_ONLY: Seasonal[] = ["geese"];
 function asSeasonal(v: unknown): Seasonal {
   return SEASONALS.includes(v as Seasonal) ? (v as Seasonal) : "off";
 }
@@ -88,6 +90,8 @@ export const useUiStore = defineStore("ui", {
     seasonalOff: store.get("seasonalOff") === "1",
     /** Which seasonal themes have uploaded music (names only, no bytes). */
     seasonalMusic: {} as Record<string, MusicInfo | null>,
+    /** Pictures a theme uses (the head in «غازها»), names only. */
+    seasonalImage: {} as Record<string, MusicInfo | null>,
     companyName: "شرکت کاغذ حساس نمابر مهر",
     /** «1.<last merged PR>» — what is live on the server, not in this bundle. */
     version: "",
@@ -132,6 +136,16 @@ export const useUiStore = defineStore("ui", {
       const { data } = await api.delete(`/executive/site-settings/music/${theme}/`);
       this.seasonalMusic = data.seasonal_music;
     },
+    async uploadSeasonalImage(theme: Seasonal, file: File) {
+      const form = new FormData();
+      form.append("file", file);
+      const { data } = await api.put(`/executive/site-settings/image/${theme}/`, form);
+      this.seasonalImage = data.seasonal_image;
+    },
+    async deleteSeasonalImage(theme: Seasonal) {
+      const { data } = await api.delete(`/executive/site-settings/image/${theme}/`);
+      this.seasonalImage = data.seasonal_image;
+    },
     /** CEO choice in تنظیمات سایت. */
     async setSeasonal(key: Seasonal) {
       await api.patch("/executive/site-settings/", { seasonal_theme: key });
@@ -165,6 +179,7 @@ export const useUiStore = defineStore("ui", {
         this.version = data.version ?? "";
         store.set("chartTheme", data.chart_theme);
         this.seasonalMusic = data.seasonal_music ?? {};
+        this.seasonalImage = data.seasonal_image ?? {};
         const seasonal = asSeasonal(data.seasonal_theme);
         store.set("seasonalSite", seasonal);
         if (seasonal !== this.seasonal) {

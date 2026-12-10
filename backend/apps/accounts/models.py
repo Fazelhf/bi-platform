@@ -134,6 +134,15 @@ class User(AbstractUser):
         )
 
     @property
+    def sees_manager_fun(self) -> bool:
+        """The managers-only fun themes (SiteSetting.MANAGER_ONLY_THEMES):
+        every section manager — مدیر فروش and up — the CEO and admins."""
+        return bool(
+            self.is_superuser
+            or self.role in {Role.MANAGER, Role.EXECUTIVE, Role.ADMIN}
+        )
+
+    @property
     def can_approve(self) -> bool:
         # A department manager approves their own section's submissions (see
         # apps.core.approval); the CEO and superusers may decide on anything.

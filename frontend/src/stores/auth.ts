@@ -36,6 +36,9 @@ export const useAuthStore = defineStore("auth", {
      * manager. Mirrors User.reads_company on the server — reading only.
      */
     readsCompany: (s) => !!(s.me?.reads_company || s.me?.role === "executive" || s.me?.is_superuser),
+    /** The managers-only fun themes: مدیر بخش (فروش و …) up to the CEO.
+     *  Mirrors User.sees_manager_fun on the server. */
+    seesManagerFun: (s) => !!(s.me?.is_superuser || ["manager", "executive", "admin"].includes(s.me?.role ?? "")),
     canEnter: (s) => !!s.me?.can_enter_data,
     /**
      * Is a sidebar module open? An older cached `me` without the map counts

@@ -11,22 +11,29 @@
  * nothing renders here at all — not even the personal on/off button.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useUiStore } from "@/stores/ui";
+import { MANAGER_ONLY, useUiStore } from "@/stores/ui";
+import { useAuthStore } from "@/stores/auth";
 import { store } from "@/lib/storage";
 import { hasMusic, playSeasonal, stopSeasonal } from "./music";
 import YaldaLayer from "./YaldaLayer.vue";
+import GeeseLayer from "./GeeseLayer.vue";
 
 const ui = useUiStore();
+const auth = useAuthStore();
+// A managers-only theme is, for everyone else, as if the CEO had it off:
+// no layer, no music, no on/off button.
+const hidden = computed(() => MANAGER_ONLY.includes(ui.seasonal) && !auth.seesManagerFun);
+const effect = computed(() => (hidden.value ? "off" : ui.effect));
 const canvas = ref<HTMLCanvasElement | null>(null);
 const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 const now = new Date();
 const isXmas = computed(() => ui.effect === "xmas");
-const toggleIcon = computed(() => ({ rain: "🌧", yalda: "🍉" } as Record<string, string>)[ui.seasonal] ?? "❄");
+const toggleIcon = computed(() => ({ rain: "🌧", yalda: "🍉", geese: "🪿" } as Record<string, string>)[ui.seasonal] ?? "❄");
 // Yalda brings its own layer; this one's canvas only snows or rains.
 const hasCanvas = computed(() => ["xmas", "snow", "rain"].includes(ui.effect));
 const toggleLabel = computed(() => {
-  const what = { xmas: "تم کریسمس", snow: "بارش برف", rain: "بارش باران", yalda: "تم یلدا", off: "" }[ui.seasonal];
+  const what = { xmas: "تم کریسمس", snow: "بارش برف", rain: "بارش باران", yalda: "تم یلدا", geese: "غازها", off: "" }[ui.seasonal];
   return ui.seasonalOff ? `روشن کردن ${what}` : `خاموش کردن ${what}`;
 });
 // The year being welcomed: in December it's next year.
@@ -43,8 +50,8 @@ function closeGreet() {
 // Music: the theme's upload, or Jingle Bells for Christmas. Only ever
 // started by a click (browsers block sound before one).
 const music = ref(false);
-const musicInfo = computed(() => ui.seasonalMusic[ui.effect]);
-const canPlay = computed(() => ui.effect !== "off" && hasMusic(ui.effect, musicInfo.value));
+const musicInfo = computed(() => ui.seasonalMusic[effect.value]);
+const canPlay = computed(() => effect.value !== "off" && hasMusic(effect.value, musicInfo.value));
 async function toggleMusic() {
   if (music.value) {
     music.value = false;
@@ -53,7 +60,7 @@ async function toggleMusic() {
   }
   music.value = true;
   try {
-    await playSeasonal(ui.effect, musicInfo.value);
+    await playSeasonal(effect.value, musicInfo.value);
   } catch {
     music.value = false;
   }
@@ -204,7 +211,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", resize);
 });
 watch(
-  () => ui.effect,
+  effect,
   (effect) => {
     // A different theme means different music: stop, and let them press again.
     if (music.value) toggleMusic();
@@ -216,6 +223,7 @@ watch(
 
 <template>
   <YaldaLayer v-if="ui.effect === 'yalda'" />
+  <GeeseLayer v-if="effect === 'geese'" />
   <div v-if="hasCanvas" class="xmas-layer" :class="`fx-${ui.effect}`" aria-hidden="true">
     <template v-if="isXmas">
       <!-- Pine garland with blinking lights across the top. -->
@@ -329,7 +337,7 @@ watch(
 
   <!-- Personal on/off — only while the CEO has an effect switched on. -->
   <button
-    v-if="ui.seasonal !== 'off'"
+    v-if="ui.seasonal !== 'off' && !hidden"
     class="xmas-toggle"
     :class="[{ off: ui.seasonalOff }, `fx-btn-${ui.seasonal}`]"
     :title="toggleLabel"
