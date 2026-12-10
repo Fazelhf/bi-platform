@@ -13,7 +13,7 @@ import LedgerImportPanel from "./LedgerImportPanel.vue";
 import LedgerAccountPanel from "./LedgerAccountPanel.vue";
 import LedgerHistoryPanel from "./LedgerHistoryPanel.vue";
 import {
-  MIN_STEPS, NO_FILTERS, activeCount, applyFilters, financeDiff, loadView, saveView, sortRows, totalsOf,
+  MIN_STEPS, NO_FILTERS, activeCount, marketerOf, applyFilters, financeDiff, loadView, saveView, sortRows, totalsOf,
   type LedgerFilters, type SortDir, type SortKey,
 } from "./ledgerView";
 
@@ -125,7 +125,7 @@ watch([filters, sortKey, sortDir, months], () => props.readonly || saveView({
 }), { deep: true });
 
 const marketers = computed(() => {
-  const set = new Set((data.value?.rows ?? []).map((r) => (r.marketer || "").trim()).filter(Boolean));
+  const set = new Set((data.value?.rows ?? []).map(marketerOf).filter(Boolean));
   return [...set].sort((a, b) => a.localeCompare(b, "fa"));
 });
 const rows = computed(() => {

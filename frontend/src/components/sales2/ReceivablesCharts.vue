@@ -13,7 +13,7 @@ import DashChart, { type Pick } from "./dash/DashChart.vue";
 import KpiTile from "./dash/KpiTile.vue";
 import LedgerReceivables from "./LedgerReceivables.vue";
 import LedgerAccountPanel from "./LedgerAccountPanel.vue";
-import { NO_FILTERS, oldAmount, type LedgerFilters, type SortKey } from "./ledgerView";
+import { NO_FILTERS, marketerOf, oldAmount, type LedgerFilters, type SortKey } from "./ledgerView";
 
 /**
  * فروش ۲ › مطالبات — the receivables to read, as charts: how much is owed
@@ -154,7 +154,7 @@ const topOption = computed<EChartsOption>(() => {
 const byMarketer = computed(() => {
   const m = new Map<string, { name: string; total: number; old: number; count: number }>();
   for (const r of debtors.value) {
-    const name = (r.marketer || "").trim() || "—";
+    const name = marketerOf(r) || "—";
     const x = m.get(name) ?? { name, total: 0, old: 0, count: 0 };
     x.total += n(r.balance);
     x.old += Math.min(n(r.balance), oldAmount(r, cols.value));

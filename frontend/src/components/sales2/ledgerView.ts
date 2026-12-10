@@ -40,6 +40,23 @@ export const MIN_STEPS = [0, 100e6, 1e9, 5e9, 10e9, 50e9, 100e9];
 const num = (v: string | null | undefined) => Number(v ?? 0);
 
 /**
+ * The marketer as one name. Finance writes «بدون پورسانت», «بازاریاب بدون
+ * پورسانت» or «-» where there is none — the same as leaving it empty, so all
+ * of them are "" here — and «آقای بهشتی- بدون پورسانت» for آقای بهشتی with no
+ * commission on that party: still آقای بهشتی.
+ */
+export function marketerOf(r: Pick<LedgerRow, "marketer">): string {
+  const m = (r.marketer || "")
+    .replace(/بدون\s*(پورسانت|بازاریاب)/g, " ")
+    .replace(/(^|\s)(بازاریاب|ندارد|و)(?=\s|$)/g, " ")
+    .replace(/ـ/g, "")
+    .replace(/[-–—_.,،:]+|^0$/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return m;
+}
+
+/**
  * The computed balance less finance's figure; null when finance has none.
  * Finance's figure is the whole account, so a party with something set aside
  * is compared on its whole balance.
@@ -77,7 +94,7 @@ export function applyFilters(rows: LedgerRow[], f: LedgerFilters, cols: LedgerCo
       if (f.finance === "missing" && (r.manual_balance !== null || b <= 0)) return false;
     }
     if (f.marketer) {
-      const m = (r.marketer || "").trim();
+      const m = marketerOf(r);
       if (f.marketer === "—" ? m !== "" : m !== f.marketer) return false;
     }
     if (f.crm === "linked" && !r.customer) return false;
