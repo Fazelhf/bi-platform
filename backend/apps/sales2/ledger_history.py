@@ -20,7 +20,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from apps.sales2.models import LedgerAccount, LedgerChange, LedgerEntry
+from apps.sales2.models import LedgerAccount, LedgerAdjustment, LedgerChange, LedgerEntry
 
 Kind = LedgerChange.Kind
 
@@ -34,6 +34,7 @@ ENTRY_FIELDS = (
     "row_no", "doc_no", "fixed_no", "date", "debit_rial", "credit_rial", "file_balance_rial",
     "description", "ticked", "kind", "method", "invoice_no", "cheque_count",
 )
+ADJUSTMENT_FIELDS = ("date", "amount_rial", "reason", "created_by_id", "updated_by_id")
 #: What finance's workbook writes onto an account.
 COLLECTIONS_FIELDS = ("note", "marketer", "party_code", "manual_balance_rial", "manual_as_of")
 
@@ -73,6 +74,7 @@ def dump_accounts(accounts) -> list[dict]:
         out.append({
             "pk": a.pk, **{f: _dump(getattr(a, f)) for f in ACCOUNT_FIELDS},
             "entries": [{f: _dump(getattr(e, f)) for f in ENTRY_FIELDS} for e in a.entries.all()],
+            "adjustments": [dump_adjustment(x) for x in a.adjustments.all()],
         })
     return out
 
@@ -84,6 +86,18 @@ def _recreate(rows: list[dict]) -> None:
         LedgerEntry.objects.bulk_create([
             LedgerEntry(account=acc, **{f: _load(f, e.get(f)) for f in ENTRY_FIELDS}) for e in row["entries"]
         ])
+        for x in row.get("adjustments") or []:
+            _put_adjustment(acc.pk, x)
+
+
+def dump_adjustment(x: LedgerAdjustment) -> dict:
+    return {"pk": x.pk, **{f: _dump(getattr(x, f)) for f in ADJUSTMENT_FIELDS}}
+
+
+def _put_adjustment(account_id: int, d: dict) -> None:
+    """Back as it was, under its own key: a new row, or the edited one rewritten."""
+    fields = {f: _load(f, d.get(f)) for f in ADJUSTMENT_FIELDS}
+    LedgerAdjustment.objects.update_or_create(pk=d["pk"], defaults={"account_id": account_id, **fields})
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +112,7 @@ def record(kind: str, summary: str, user=None, book: str = "", snapshot: dict | 
 
 def book_snapshot(book: str) -> dict:
     """Every account of `book` and its rows, as they are before an import."""
-    accs = LedgerAccount.objects.filter(book=book).prefetch_related("entries")
+    accs = LedgerAccount.objects.filter(book=book).prefetch_related("entries", "adjustments")
     return {"accounts": dump_accounts(accs)}
 
 
@@ -180,6 +194,15 @@ def undo(change: LedgerChange, user=None) -> str:
                 raise UndoError("این حساب دوباره با ورود فایل ساخته شده؛ بازگرداندن آن را تکراری می‌کند.")
         _recreate(rows)
         result = "حساب و ردیف‌هایش برگشت."
+    elif change.kind == Kind.ADJUST:
+        # {"pk": …, "account": …, "before": None (it was added) or how it was}
+        if snap.get("before") is None:
+            LedgerAdjustment.objects.filter(pk=snap["pk"]).delete()
+        elif LedgerAccount.objects.filter(pk=snap["account"]).exists():
+            _put_adjustment(snap["account"], snap["before"])
+        else:
+            raise UndoError("این حساب دیگر نیست.")
+        result = "اصلاح حسابدار به حالت قبل برگشت."
     elif change.kind == Kind.EDIT:
         acc = LedgerAccount.objects.filter(pk=snap["pk"]).first()
         if acc is None:

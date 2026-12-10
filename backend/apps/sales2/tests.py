@@ -1617,3 +1617,84 @@ class AnalyticsDetailTests(AnalyticsTests):
     def test_new_customers_of_one_rep(self):
         r = self.client.get(f"{URL}/analytics/detail/", {"metric": "new_customers", "rep": self.rep.id})
         self.assertEqual([x["customer"] for x in r.data["tables"][0]["rows"]], ["شرکت الف"])
+
+
+class LedgerAdjustmentTests(LedgerBookBase):
+    """Finance's own correction to a party's balance, beside آرپا's rows, with its reason."""
+
+    def _acc(self):
+        from apps.sales2.models import LedgerAccount
+
+        return LedgerAccount.objects.get(party_code="400827", account_code="12/008/002")
+
+    def _add(self, acc, amount, reason="تخفیف توافقی", day="2026-10-01"):
+        return self.client.post(f"{URL}/ledger/accounts/{acc.pk}/adjustments/",
+                                {"amount": amount, "reason": reason, "date": day}, format="json")
+
+    def test_a_correction_moves_the_balance_and_keeps_arpa_control(self):
+        self._import()
+        acc = self._acc()
+        r = self._add(acc, -700)
+        self.assertEqual(r.status_code, 201, r.content)
+        row = {x["code"]: x for x in self._report()["rows"]}["400827"]
+        self.assertEqual(row["balance"], str(600 + 1700 + 500 - 700))
+        self.assertEqual(row["adjustment"], "-700")
+        self.assertEqual(row["adjustments"][0]["reason"], "تخفیف توافقی")
+        self.assertTrue(row["reconciled"])                       # آرپا's own figure still agrees
+        self.assertEqual(row["file_balance"], str(600 + 1700 + 500))
+        # Taking off pays the oldest first: the opening, then 100 of فاکتور 168.
+        d = self.client.get(f"{URL}/ledger/accounts/{acc.pk}/", {"as_of": "2026-10-13"}).data
+        self.assertEqual((d["arpa_balance"], d["adjustment"], d["balance"]), ("2300", "-700", "1600"))
+        self.assertEqual({i["label"]: i["remaining"] for i in d["items"]}, {"مانده قبل از دوره": "0", "168": "1600"})
+
+    def test_adding_is_owed_from_its_date_and_needs_a_reason(self):
+        self._import()
+        acc = self._acc()
+        self.assertEqual(self._add(acc, 500, reason=" ").status_code, 400)
+        self.assertEqual(self._add(acc, 0).status_code, 400)
+        self.assertEqual(self._add(acc, 500).status_code, 201)
+        row = {x["code"]: x for x in self._report()["rows"]}["400827"]
+        self.assertEqual(row["buckets"]["1405-07"], "500")       # 2026-10-01 is مهر 1405
+
+    def test_change_remove_and_undo(self):
+        from apps.sales2.models import LedgerAdjustment, LedgerChange
+
+        self._import()
+        acc = self._acc()
+        pk = self._add(acc, -700).data["id"]
+        r = self.client.patch(f"{URL}/ledger/adjustments/{pk}/", {"amount": -300, "reason": "اصلاح شد"}, format="json")
+        self.assertEqual((r.status_code, r.data["amount"], r.data["reason"]), (200, "-300", "اصلاح شد"))
+        self.assertEqual(self.client.delete(f"{URL}/ledger/adjustments/{pk}/").status_code, 204)
+        self.assertFalse(LedgerAdjustment.objects.exists())
+        changes = list(LedgerChange.objects.filter(kind="adjust").order_by("-pk"))
+        self.assertEqual(self.client.post(f"{URL}/ledger/changes/{changes[0].pk}/undo/").status_code, 200)
+        self.assertEqual(LedgerAdjustment.objects.get(pk=pk).amount_rial, -300)   # back
+        self.client.post(f"{URL}/ledger/changes/{changes[1].pk}/undo/")
+        self.assertEqual(LedgerAdjustment.objects.get(pk=pk).amount_rial, -700)   # its edit undone
+        self.client.post(f"{URL}/ledger/changes/{changes[2].pk}/undo/")
+        self.assertFalse(LedgerAdjustment.objects.exists())                       # never added
+
+    def test_it_survives_a_new_book_and_an_undone_one(self):
+        from apps.sales2.models import LedgerAdjustment, LedgerChange
+
+        self._import()
+        self._add(self._acc(), -700)
+        self._import()
+        self.assertEqual(LedgerAdjustment.objects.get().account, self._acc())
+        later = LedgerChange.objects.filter(kind="book_import").order_by("-pk").first()
+        self.assertEqual(self.client.post(f"{URL}/ledger/changes/{later.pk}/undo/").status_code, 200)
+        self.assertEqual(LedgerAdjustment.objects.get().account, self._acc())
+
+    def test_only_finance_and_the_admin_correct(self):
+        from apps.accounts.models import ModuleAccess
+
+        self._import()
+        acc = self._acc()
+        u = _user("sales-adj", role="manager", department="sales_team")
+        ModuleAccess.objects.create(user=u, module="sales2", allowed=True)
+        self.client.force_authenticate(u)
+        self.assertEqual(self._add(acc, -700).status_code, 403)
+        fin = _user("fin-adj", role="operator", department="finance")
+        ModuleAccess.objects.create(user=fin, module="sales2", allowed=True)
+        self.client.force_authenticate(fin)
+        self.assertEqual(self._add(acc, -700).status_code, 201)

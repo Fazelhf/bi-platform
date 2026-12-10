@@ -595,6 +595,9 @@ export interface LedgerRow {
   prepayment: string;
   balance: string;
   file_balance: string | null;
+  /** Finance's corrections on top of آرپا (signed: + owes more), and each one. */
+  adjustment: string;
+  adjustments: { id: number; account: number; date: string; amount: string; reason: string }[];
   manual_balance: string | null;
   manual_as_of: string | null;
   oldest_open: string | null;
@@ -630,7 +633,7 @@ export interface LedgerReport {
 
 export interface LedgerChange {
   id: number;
-  kind: "book_import" | "collections" | "ignore" | "restore" | "delete" | "edit";
+  kind: "book_import" | "collections" | "ignore" | "restore" | "delete" | "edit" | "adjust";
   kind_label: string; book: LedgerBook | ""; book_label: string; summary: string;
   created_at: string; user: string; undone_at: string | null; undone_by: string;
   undo_until: string; undoable: boolean;
@@ -659,7 +662,7 @@ export interface LedgerParsed {
 export interface LedgerPayment { date: string; doc_no: string; amount: string; method: string; how: "named" | "fifo" | "opening" }
 
 export interface LedgerItem {
-  key: string; kind: "invoice" | "opening" | "other"; number: string; label: string; date: string; doc_no: string;
+  key: string; kind: "invoice" | "opening" | "other" | "adjust"; number: string; label: string; date: string; doc_no: string;
   amount: string; paid: string; returned: string; remaining: string; settled_on: string | null;
   days_open: number | null; days_to_settle: number | null; due_date: string | null; overdue_days: number | null;
   arpa_total: string | null; salesperson: string; description: string; payments: LedgerPayment[];
@@ -671,6 +674,12 @@ export interface LedgerCredit {
   allocations: { label: string; amount: string; how: string }[];
 }
 
+/** Finance's correction to a balance: signed (+ owes more, − owes less), with why. */
+export interface LedgerAdjustment {
+  id: number; account: number; date: string; amount: string; reason: string; by: string;
+  created_at: string; updated_at: string;
+}
+
 export interface LedgerDetail {
   account: {
     id: number; book: LedgerBook; book_label: string; customer: number | null; name: string; party_code: string;
@@ -680,6 +689,8 @@ export interface LedgerDetail {
     manual_balance: string | null; manual_as_of: string | null;
   };
   as_of: string; balance: string; file_balance: string | null; prepayment: string; reconciled: boolean;
+  /** آرپا's balance alone; finance's corrections; balance is the two together. */
+  arpa_balance: string; adjustment: string; adjustments: LedgerAdjustment[];
   oldest_open: string | null; issues: LedgerIssue[]; items: LedgerItem[]; credits: LedgerCredit[];
   rows: { row: number; doc_no: string; fixed_no: string; date: string; debit: string; credit: string; balance: string;
     file_balance: string | null; kind: string; invoice_no: string; ticked: boolean; description: string }[];
@@ -914,6 +925,11 @@ export const sales2Api = {
     if (preview) fd.append("preview", "1");
     return api.post<LedgerBookImportResult>(`${B}/ledger/book-import/`, fd).then((r) => r.data);
   },
+  addLedgerAdjustment: (account: number, body: { date: string; amount: number; reason: string }) =>
+    api.post<LedgerAdjustment>(`${B}/ledger/accounts/${account}/adjustments/`, body).then((r) => r.data),
+  saveLedgerAdjustment: (id: number, body: Partial<{ date: string; amount: number; reason: string }>) =>
+    api.patch<LedgerAdjustment>(`${B}/ledger/adjustments/${id}/`, body).then((r) => r.data),
+  removeLedgerAdjustment: (id: number) => api.delete(`${B}/ledger/adjustments/${id}/`),
   ledgerChanges: () =>
     api.get<{ window_hours: number; can_manage: boolean; changes: LedgerChange[] }>(`${B}/ledger/changes/`)
       .then((r) => r.data),

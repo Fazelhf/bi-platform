@@ -60,8 +60,8 @@ class LedgerManage(BasePermission):
     message = "کنار گذاشتن، حذف و ورود فایل مطالبات فقط برای کارشناسان مالی و مدیر سامانه است."
 
     def has_permission(self, request, view):
-        if not can_use_sales2(request.user):
-            return False
-        if request.method in ("GET", "HEAD", "OPTIONS"):
+        # Finance works مطالبات from its own section (مالی › مطالبات), with
+        # or without فروش ۲ opened to it.
+        if can_manage_ledger(request.user):
             return True
-        return can_manage_ledger(request.user)
+        return can_use_sales2(request.user) and request.method in ("GET", "HEAD", "OPTIONS")

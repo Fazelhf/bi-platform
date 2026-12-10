@@ -4,6 +4,7 @@ import { sales2Api, type LedgerDetail } from "@/api/sales2";
 import { apiError } from "@/components/crm/formError";
 import { confirm, toast } from "@/composables/useUi";
 import { faDigits, isoToJalali } from "@/utils/jalali";
+import LedgerAdjustments from "./LedgerAdjustments.vue";
 
 /**
  * One customer's account, settled: every فاکتور with what paid it and when,
@@ -25,7 +26,9 @@ const jd = (iso: string | null | undefined) => {
   const j = iso ? isoToJalali(iso) : null;
   return j ? faDigits(`${j.jy}/${String(j.jm).padStart(2, "0")}/${String(j.jd).padStart(2, "0")}`) : "—";
 };
-const METHOD: Record<string, string> = { cash: "نقد", cheque: "چک", transfer: "واریز", return: "برگشت از فروش", opening: "مانده قبل" };
+const METHOD: Record<string, string> = {
+  cash: "نقد", cheque: "چک", transfer: "واریز", return: "برگشت از فروش", opening: "مانده قبل", adjust: "اصلاح حسابدار",
+};
 const HOW: Record<string, string> = { named: "", fifo: "قدیمی‌ترین", opening: "از مانده قبل" };
 
 const details = ref<LedgerDetail[]>([]);
@@ -41,6 +44,7 @@ const d = computed(() => details.value[active.value]);
 
 async function load() {
   loading.value = true;
+  error.value = "";
   try {
     details.value = await Promise.all(props.accounts.map((id) => sales2Api.ledgerAccount(id, props.asOf)));
     pickAccount(Math.min(active.value, details.value.length - 1));
@@ -140,7 +144,7 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
 
       <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-sm">
         <div class="bg-slate-50 rounded-xl p-3">
-          <p class="text-xs text-slate-500">مانده (محاسبه)</p>
+          <p class="text-xs text-slate-500">مانده{{ Number(d.adjustment) ? " (با اصلاح حسابدار)" : "" }}</p>
           <p class="font-bold ltr-nums text-ink">{{ bal(d.balance) }}</p>
         </div>
         <div class="bg-slate-50 rounded-xl p-3">
@@ -162,6 +166,8 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
           <p class="font-bold ltr-nums text-slate-600">{{ d.account.manual_balance === null ? "—" : bal(d.account.manual_balance) }}</p>
         </div>
       </div>
+
+      <LedgerAdjustments :detail="d" :can-manage="canManage" @changed="load(); emit('changed')" />
 
       <div v-if="canManage" class="flex flex-wrap items-end gap-2">
         <label class="flex-1 min-w-[220px] text-xs text-slate-500">توضیحات
@@ -210,8 +216,9 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
           <tbody>
             <tr v-for="x in items" :key="x.key" class="border-t border-slate-100 align-top">
               <td class="px-2 py-2">
-                <p class="font-medium text-ink">{{ x.kind === "invoice" ? `فاکتور ${faDigits(x.number)}` : x.label }}</p>
-                <p class="text-[11px] text-slate-400">سند {{ faDigits(x.doc_no || "—") }}<template v-if="x.salesperson"> · {{ x.salesperson }}</template></p>
+                <p class="font-medium" :class="x.kind === 'adjust' ? 'text-amber-700' : 'text-ink'">{{ x.kind === "invoice" ? `فاکتور ${faDigits(x.number)}` : x.label }}</p>
+                <p v-if="x.kind === 'adjust'" class="text-[11px] text-slate-500 whitespace-normal max-w-[220px]">{{ x.description.replace(/^اصلاح حسابدار: /, "") }}</p>
+                <p v-if="x.kind !== 'adjust'" class="text-[11px] text-slate-400">سند {{ faDigits(x.doc_no || "—") }}<template v-if="x.salesperson"> · {{ x.salesperson }}</template></p>
               </td>
               <td class="px-2 text-center ltr-nums">{{ jd(x.date) }}</td>
               <td class="px-2 text-center ltr-nums">

@@ -974,6 +974,7 @@ class LedgerChange(models.Model):
         RESTORE = "restore", "برگرداندن به مطالبات"
         DELETE = "delete", "حذف حساب"
         EDIT = "edit", "ویرایش توضیحات"
+        ADJUST = "adjust", "اصلاح حسابدار"
 
     kind = models.CharField(max_length=12, choices=Kind.choices)
     book = models.CharField(max_length=8, choices=LedgerBook.choices, blank=True)
@@ -1035,3 +1036,36 @@ class LedgerEntry(models.Model):
     class Meta:
         ordering = ("account", "row_no")
         verbose_name = "ردیف دفتر آرپا"
+
+
+class LedgerAdjustment(models.Model):
+    """
+    A correction finance makes to one party's balance outside آرپا: «this
+    party owes 5,000,000 less (or more), because …». آرپا's own rows stay
+    as آرپا has them; the correction sits on top, from its date on, in the
+    balance, the aging and every export, with its reason beside it, until
+    finance changes or removes it. So the report reaches the real figure
+    without the hand-kept workbook.
+
+    `amount_rial` is signed like a balance: positive = the party owes more,
+    negative = owes less (or is owed).
+    """
+
+    account = models.ForeignKey(LedgerAccount, on_delete=models.CASCADE, related_name="adjustments")
+    date = models.DateField()
+    amount_rial = models.DecimalField(max_digits=20, decimal_places=0)
+    reason = models.CharField(max_length=400)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="+")
+
+    class Meta:
+        ordering = ("account", "date", "pk")
+        verbose_name = "اصلاح حسابدار"
+
+    def __str__(self) -> str:
+        return f"{self.account} · {self.amount_rial} · {self.reason}"
+

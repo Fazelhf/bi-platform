@@ -15,6 +15,8 @@ finance's people and the system admin (`LedgerManage`).
     ledger/collections-import/     notes, marketers and figures from finance's workbook
     ledger/accounts/<id>/          one account settled: فاکتورها, دریافت‌ها, rows, checks
     ledger/customers/<id>/export/  one customer, both books, as a workbook
+    ledger/accounts/<id>/adjustments/  finance's correction to a balance, with its reason
+    ledger/adjustments/<id>/       change or remove one
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from apps.core.audit import log as audit_log
 from apps.core.models import AuditLog
 from apps.crm.models import Customer
 from apps.sales2 import ledger, ledger_history as history
-from apps.sales2.models import LedgerAccount, LedgerBook, LedgerChange
+from apps.sales2.models import LedgerAccount, LedgerAdjustment, LedgerBook, LedgerChange
 from apps.sales2.permissions import LedgerManage, can_manage_ledger
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -83,6 +85,8 @@ def _row_json(r: dict) -> dict:
         "by_book": {k: _s(v) for k, v in r["by_book"].items()},
         "prepayment": _s(r["prepayment"]), "balance": _s(r["balance"]),
         "file_balance": _s(r["file_balance"]) if r["has_ledger"] else None,
+        "adjustment": _s(r.get("adjustment") or 0),
+        "adjustments": [{**x, "date": _iso(x["date"]), "amount": _s(x["amount"])} for x in r.get("adjustments", [])],
         "manual_balance": _s(r["manual_balance"]), "manual_as_of": _iso(r["manual_as_of"]),
         "oldest_open": _iso(r["oldest_open"]), "last_date": _iso(r["last_date"]),
     }
@@ -140,7 +144,7 @@ class LedgerReceivablesView(APIView):
                 "accounts": len(rows),
                 "with_ledger": sum(1 for r in rows if r["has_ledger"]),
                 "unreconciled": sum(1 for r in rows if r["has_ledger"] and not r["reconciled"]),
-                "not_in_finance": sum(1 for r in rows if r["manual_balance"] is None and r["balance"] != 0)
+                "not_in_finance": sum(1 for r in rows if r["manual_balance"] is None and r["balance"] > 0)
                 if finance_as_of else 0,
             },
             "ignored": ignored, "finance_as_of": _iso(finance_as_of),
@@ -362,7 +366,8 @@ class LedgerIgnoreView(APIView):
 def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
     acc = a.account
     info = ledger.sales_invoices([acc.customer_id]) if acc.book == LedgerBook.MAIN and acc.customer_id else {}
-    names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == "opening" else f"ردیف {i.row_no}"))
+    names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == "opening" else
+                                  "اصلاح حسابدار" if i.kind == ledger.KIND_ADJUST else f"ردیف {i.row_no}"))
              for i in a.items}
     items = []
     for it in a.items:
@@ -393,6 +398,8 @@ def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
         },
         "as_of": as_of.isoformat(),
         "balance": _s(a.balance), "file_balance": _s(a.file_balance), "prepayment": _s(a.prepayment),
+        "arpa_balance": _s(a.arpa_balance), "adjustment": _s(a.adjustment),
+        "adjustments": [_adjustment_json(x) for x in a.account.adjustments.select_related("created_by", "updated_by")],
         "reconciled": a.reconciled, "oldest_open": _iso(a.oldest_open),
         "issues": [{"level": i.level, "message": i.message, "row": i.row_no} for i in a.issues],
         "items": items,
@@ -448,11 +455,96 @@ class LedgerAccountView(APIView):
                          "ignored": acc.ignored, "ignored_note": acc.ignored_note})
 
     def delete(self, request, pk):
-        acc = get_object_or_404(LedgerAccount.objects.prefetch_related("entries"), pk=pk)
+        acc = get_object_or_404(LedgerAccount.objects.prefetch_related("entries", "adjustments"), pk=pk)
         history.record(LedgerChange.Kind.DELETE, f"{acc.get_book_display()} · {acc.name}", request.user, acc.book,
                        {"accounts": history.dump_accounts([acc])})
         audit_log(request.user, acc, AuditLog.Action.DELETE, {"entries": {"before": acc.entries.count(), "after": 0}})
         acc.delete()
+        return Response(status=204)
+
+
+def _adjustment_json(x: LedgerAdjustment) -> dict:
+    who = x.updated_by or x.created_by
+    return {"id": x.pk, "account": x.account_id, "date": _iso(x.date), "amount": _s(x.amount_rial),
+            "reason": x.reason, "by": (who.get_full_name() or who.username) if who else "",
+            "created_at": x.created_at, "updated_at": x.updated_at}
+
+
+def _adjustment_input(data, current: LedgerAdjustment | None = None) -> dict:
+    """{date, amount (signed: + owes more, − owes less), reason} — the reason is required."""
+    out = {}
+    if current is None or "amount" in data:
+        try:
+            amount = Decimal(str(data.get("amount")).replace(",", "").strip())
+        except Exception:  # noqa: BLE001
+            raise ValidationError({"amount": "مبلغ را به ریال بنویسید."})
+        if not amount.is_finite() or amount == 0 or amount != amount.to_integral_value():
+            raise ValidationError({"amount": "مبلغ باید عددی غیر صفر به ریال باشد."})
+        out["amount_rial"] = amount
+    if current is None or "reason" in data:
+        reason = str(data.get("reason") or "").strip()
+        if not reason:
+            raise ValidationError({"reason": "دلیل این اصلاح را بنویسید."})
+        out["reason"] = reason[:400]
+    if current is None or "date" in data:
+        raw = str(data.get("date") or "").strip()
+        try:
+            out["date"] = date.fromisoformat(raw) if raw else timezone.localdate()
+        except ValueError:
+            raise ValidationError({"date": "تاریخ نامعتبر است."})
+    return out
+
+
+def _adjustment_summary(acc: LedgerAccount, x: LedgerAdjustment, verb: str) -> str:
+    sign = "اضافه" if x.amount_rial > 0 else "کم"
+    return f"{acc.name}: {verb} — {abs(int(x.amount_rial)):,} ریال {sign} ({x.reason})"
+
+
+class LedgerAdjustmentsView(APIView):
+    """An account's corrections; POST adds one."""
+
+    permission_classes = [LedgerManage]
+
+    def get(self, request, pk):
+        acc = get_object_or_404(LedgerAccount, pk=pk)
+        return Response([_adjustment_json(x) for x in acc.adjustments.select_related("created_by", "updated_by")])
+
+    def post(self, request, pk):
+        acc = get_object_or_404(LedgerAccount, pk=pk)
+        x = LedgerAdjustment.objects.create(account=acc, created_by=request.user, **_adjustment_input(request.data))
+        history.record(LedgerChange.Kind.ADJUST, _adjustment_summary(acc, x, "اصلاح تازه"), request.user, acc.book,
+                       {"pk": x.pk, "account": acc.pk, "before": None})
+        audit_log(request.user, acc, AuditLog.Action.UPDATE,
+                  {"adjustment": {"before": None, "after": f"{int(x.amount_rial):,} — {x.reason}"}})
+        return Response(_adjustment_json(x), status=201)
+
+
+class LedgerAdjustmentView(APIView):
+    """Change one correction, or take it away. Either can be undone for 72 hours."""
+
+    permission_classes = [LedgerManage]
+
+    def patch(self, request, pk):
+        x = get_object_or_404(LedgerAdjustment.objects.select_related("account"), pk=pk)
+        before = history.dump_adjustment(x)
+        old = f"{int(x.amount_rial):,} — {x.reason}"
+        for f, v in _adjustment_input(request.data, x).items():
+            setattr(x, f, v)
+        x.updated_by = request.user
+        x.save()
+        history.record(LedgerChange.Kind.ADJUST, _adjustment_summary(x.account, x, "ویرایش اصلاح"), request.user,
+                       x.account.book, {"pk": x.pk, "account": x.account_id, "before": before})
+        audit_log(request.user, x.account, AuditLog.Action.UPDATE,
+                  {"adjustment": {"before": old, "after": f"{int(x.amount_rial):,} — {x.reason}"}})
+        return Response(_adjustment_json(x))
+
+    def delete(self, request, pk):
+        x = get_object_or_404(LedgerAdjustment.objects.select_related("account"), pk=pk)
+        history.record(LedgerChange.Kind.ADJUST, _adjustment_summary(x.account, x, "حذف اصلاح"), request.user,
+                       x.account.book, {"pk": x.pk, "account": x.account_id, "before": history.dump_adjustment(x)})
+        audit_log(request.user, x.account, AuditLog.Action.UPDATE,
+                  {"adjustment": {"before": f"{int(x.amount_rial):,} — {x.reason}", "after": None}})
+        x.delete()
         return Response(status=204)
 
 

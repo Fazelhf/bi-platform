@@ -22,6 +22,11 @@ function isSystemAdmin(auth: { me: { role?: string; is_superuser?: boolean } | n
   return !!(auth.me?.is_superuser || auth.me?.role === "admin");
 }
 
+/** Who works مطالبات (apps.sales2.permissions.can_manage_ledger). */
+export function canWorkLedger(auth: { me: { role?: string; is_superuser?: boolean; department?: string } | null }): boolean {
+  return isSystemAdmin(auth) || (auth.me?.department === "finance" && auth.me?.role !== "viewer");
+}
+
 export function homeRouteFor(department: string): string {
   switch (department) {
     case "production":
@@ -326,6 +331,15 @@ const router = createRouter({
           name: "finance-cash-entry",
           component: () => import("@/views/finance/CashEntryView.vue"),
           meta: { module: "finance_cash", finance: true },
+        },
+        {
+          // مطالبات, finance's working page: آرپا's books, finance's corrections
+          // (اصلاح حسابدار), the ignore list and undo. فروش ۲ has the same
+          // figures as charts, to read.
+          path: "finance/receivables",
+          name: "finance-receivables",
+          component: () => import("@/views/finance/ReceivablesWorkView.vue"),
+          meta: { ledger: true },
         },
         // --- بودجه: expected against actual, actuals read from the cash ledger ---
         {
@@ -775,6 +789,9 @@ router.beforeEach(async (to) => {
   // Finance: cash position is the most sensitive figure in the platform, so
   // it is the finance department, the CEO and admins — nobody else. The API
   // enforces the same rule; this only keeps the URL from showing an error page.
+  // مطالبات to work: finance's own people and the system admin — the API's
+  // can_manage_ledger.
+  if (to.meta.ledger && !canWorkLedger(auth)) return sentHome(to);
   if (to.meta.finance) {
     const canFinance =
       auth.isExecutive || !!auth.me?.is_superuser || auth.department === "finance";

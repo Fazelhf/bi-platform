@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
+import { canWorkLedger } from "@/router";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
 import { usePresence } from "@/composables/usePresence";
@@ -319,6 +320,8 @@ const menuByRole = computed<Item[]>(() => {
           // their switch is open (onlyOpen below drops them otherwise).
           { name: "finance-commission", label: "پورسانت", icon: "formula" },
           { name: "finance-sales-receipts", label: "تأیید دریافت‌های فروش", icon: "check" },
+          // Working مطالبات: only when this login may (the system admin).
+          ...(canWorkLedger(auth) ? [{ name: "finance-receivables", label: "مطالبات", icon: "wallet" }] : []),
         ],
       },
     );
@@ -377,6 +380,9 @@ const menuByRole = computed<Item[]>(() => {
         ],
       },
     );
+    if (canWorkLedger(auth)) {
+      items.push({ name: "finance-receivables", label: "مطالبات", icon: "wallet" });
+    }
     if (auth.readsCompany) {
       items.push(
         {
@@ -429,6 +435,10 @@ const menuByRole = computed<Item[]>(() => {
   // production dashboard. Two rows at most: the orders, and — for پشتیبانی
   // and the factory only — the production plan.
   foldOrders(items);
+  // The system admin works مطالبات with finance; finance has it in its own list.
+  if (auth.department !== "finance" && !auth.isExecutive && canWorkLedger(auth)) {
+    items.push({ name: "finance-receivables", label: "مطالبات (مالی)", icon: "wallet" });
+  }
   if (auth.isExecutive || auth.isAdminPanelUser) {
     items.push({ name: "teamyar", label: "استقرار تیمیار", icon: "clipboard" });
   }
@@ -509,6 +519,7 @@ const pageTitle = computed(() => {
     "finance-cash-report": "نقدینگی", "finance-cash-entry": "ورود اطلاعات نقدینگی",
     "finance-budget": "داشبورد بودجه", "finance-budget-plan": "تعریف بودجه",
     "finance-commission": "پورسانت",
+    "finance-receivables": "مطالبات",
     "finance-sales-receipts": "تأیید دریافت‌های فروش",
     "finance-budget-variance": "انحراف بودجه",
     "finance-budget-actuals": "ورود ارقام واقعی بودجه",

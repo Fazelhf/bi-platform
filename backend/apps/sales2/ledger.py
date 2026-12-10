@@ -49,6 +49,8 @@ from apps.crm.matching import fold
 from apps.sales2.models import OFFICIAL_ACCOUNT, ZERO, LedgerAccount, LedgerBook, LedgerEntry
 
 Kind = LedgerEntry.Kind
+#: An item or credit that is finance's correction, not an آرپا row.
+KIND_ADJUST = "adjust"
 Method = LedgerEntry.Method
 
 BOOK_LABEL = dict(LedgerBook.choices)
@@ -667,6 +669,11 @@ class Analysis:
     balance: Decimal
     file_balance: Decimal | None
     issues: list[Issue]
+    #: آرپا's balance alone, and finance's corrections on top of it
+    #: (`balance` is the two together).
+    arpa_balance: Decimal = ZERO
+    adjustment: Decimal = ZERO
+    adjustments: list = field(default_factory=list)
 
     @property
     def open_items(self) -> list[Item]:
@@ -692,6 +699,9 @@ def _stated_amount(text: str) -> Decimal | None:
 def analyse(account: LedgerAccount, as_of: date | None = None, entries=None) -> Analysis:
     if entries is None:
         entries = list(account.entries.all())
+    adjustments = [x for x in account.adjustments.all() if as_of is None or x.date <= as_of] \
+        if account.pk else []
+    adjustments.sort(key=lambda x: (x.date, x.pk))
     entries = [e for e in entries if as_of is None or e.date <= as_of]
     entries.sort(key=lambda e: e.row_no)
     issues: list[Issue] = []
@@ -773,6 +783,18 @@ def analyse(account: LedgerAccount, as_of: date | None = None, entries=None) -> 
                                         f"{int(c.left - take):,} ریال به قدیمی‌ترین بدهی رفت.", c.row_no))
         pay(c, it, take, "named")
 
+    # Finance's corrections: one that adds is owed from its date like a
+    # فاکتور; one that takes off pays the oldest open item, like a دریافت.
+    for x in adjustments:
+        label = f"اصلاح حسابدار: {x.reason}"
+        if x.amount_rial > 0:
+            it = Item(f"adj:{x.pk}", KIND_ADJUST, "", x.date, x.amount_rial, 0, description=label)
+            items[it.key] = it
+            order.append(it)
+        elif x.amount_rial < 0:
+            credits.append(Credit(x.date, "", "", -x.amount_rial, KIND_ADJUST, "", "", 0, label,
+                                  left=-x.amount_rial))
+
     # 2. the rest pays the oldest open item first
     pending = sorted((c for c in credits if c.left > 0 and not c.earmarked), key=lambda c: (c.date, c.row_no))
     for c in pending:
@@ -783,16 +805,19 @@ def analyse(account: LedgerAccount, as_of: date | None = None, entries=None) -> 
                 pay(c, it, min(c.left, it.remaining), "fifo")
 
     prepayment = sum((c.left for c in credits), ZERO)
-    balance = account.opening_rial + sum((e.debit_rial - e.credit_rial for e in entries), ZERO)
+    arpa_balance = account.opening_rial + sum((e.debit_rial - e.credit_rial for e in entries), ZERO)
+    adjustment = sum((x.amount_rial for x in adjustments), ZERO)
+    balance = arpa_balance + adjustment
     if account.account_code and file_balance is None:
         # A whole-book import: آرپا's «مانده» runs over the whole حساب and
         # is checked when the file is read; the party's balance is its rows.
-        file_balance = balance
+        file_balance = arpa_balance
     owed = sum((i.remaining for i in order), ZERO)
     if owed - prepayment != balance:  # pragma: no cover — an invariant, not a branch
         issues.append(Issue("error", "جمع اقلام باز با مانده‌ی حساب نمی‌خواند."))
-    if file_balance is not None and file_balance != balance:
-        issues.append(Issue("error", f"مانده‌ی پایانی محاسبه‌شده {int(balance):,} و طبق آرپا {int(file_balance):,} است."))
+    if file_balance is not None and file_balance != arpa_balance:
+        issues.append(Issue("error", f"مانده‌ی پایانی محاسبه‌شده {int(arpa_balance):,} و طبق آرپا "
+                                     f"{int(file_balance):,} است."))
 
     # ---- a دریافت over several فاکتورها under one سند: check the stated sum
     by_doc: dict[tuple, list[Credit]] = {}
@@ -810,7 +835,8 @@ def analyse(account: LedgerAccount, as_of: date | None = None, entries=None) -> 
 
     return Analysis(account=account, as_of=as_of, items=order, credits=credits, entries=entries,
                     running=running, prepayment=prepayment, balance=balance,
-                    file_balance=file_balance, issues=issues)
+                    file_balance=file_balance, issues=issues,
+                    arpa_balance=arpa_balance, adjustment=adjustment, adjustments=adjustments)
 
 
 # ---------------------------------------------------------------------------
@@ -869,7 +895,7 @@ def accounts(book: str, ignored: bool | None = False):
     The accounts of `main` (رسمی), `second` (غیر رسمی) or `all`. Ignored
     parties are left out unless asked for.
     """
-    qs = LedgerAccount.objects.select_related("customer__owner").prefetch_related("entries")
+    qs = LedgerAccount.objects.select_related("customer__owner").prefetch_related("entries", "adjustments")
     if book in (LedgerBook.MAIN, LedgerBook.SECOND):
         qs = qs.filter(book=book)
     if ignored is not None:
@@ -988,6 +1014,7 @@ def report(book: str, as_of: date, months: int = 11, ignored: bool | None = Fals
                 "code": acc.party_code, "codes": {}, "accounts": [],
                 "buckets": {c["key"]: ZERO for c in cols},
                 "prepayment": ZERO, "balance": ZERO, "file_balance": ZERO,
+                "adjustment": ZERO, "adjustments": [],
                 "by_book": {}, "oldest_open": None,
                 "manual_balance": None, "manual_as_of": None,
                 "note": acc.note, "marketer": acc.marketer or owner,
@@ -1008,6 +1035,9 @@ def report(book: str, as_of: date, months: int = 11, ignored: bool | None = Fals
         row["balance"] += part_bal
         row["file_balance"] += (a.file_balance or ZERO) - (a.balance - part_bal)
         row["by_book"][acc.book] = row["by_book"].get(acc.book, ZERO) + part_bal
+        row["adjustment"] += a.adjustment
+        row["adjustments"] += [{"id": x.pk, "account": acc.pk, "date": x.date, "amount": x.amount_rial,
+                                "reason": x.reason} for x in a.adjustments]
         row["prior_balance"] += a.balance
         if acc.ignored:
             row["ignored"] = True
@@ -1167,13 +1197,13 @@ def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
     cols = data["columns"]
     headers = (["ردیف", "کد تفصیل", "نام طرف حساب", "تاریخ "] + [c["label"] for c in cols]
                + ["پیش دریافت", "مانده بدهکاران", "جمع", "توضیحات", "بازاریاب",
-                  "مانده طبق آرپا", "کنترل با آرپا", "طبق گزارش حسابداری", "اختلاف با حسابداری",
+                  "مانده طبق آرپا", "اصلاح حسابدار", "کنترل با آرپا", "طبق گزارش حسابداری", "اختلاف با حسابداری",
                   "آخرین ردیف دفتر", "فاکتور باز"])
     first_bucket = 5
     last_bucket = first_bucket + len(cols) - 1
     c_pre = last_bucket + 1
     c_bal, c_sum = c_pre + 1, c_pre + 2
-    c_arpa, c_check, c_manual, c_diff = c_pre + 5, c_pre + 6, c_pre + 7, c_pre + 8
+    c_arpa, c_adj, c_check, c_manual, c_diff = c_pre + 5, c_pre + 6, c_pre + 7, c_pre + 8, c_pre + 9
     L = get_column_letter
     body = []
     for i, r in enumerate(data["rows"], 1):
@@ -1186,6 +1216,7 @@ def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
                f"={L(c_bal)}{excel_row}",
                r["note"], r["marketer"],
                int(r["file_balance"]) if r["has_ledger"] else None,
+               _n(r.get("adjustment")),
                ("✓" if r["reconciled"] else "✗ " + "؛ ".join(x["message"] for x in r["issues"] if x["level"] == "error"))
                if r["has_ledger"] else "دفتر وارد نشده",
                _n(r["manual_balance"]),
@@ -1193,11 +1224,11 @@ def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
                jdate(r["last_date"]), r["open_items"] or None]
         )
     balances = {c_bal - 1, c_sum - 1, c_arpa - 1, c_manual - 1}
-    money = (set(range(first_bucket - 1, c_sum)) | {c_diff - 1}) - balances
+    money = (set(range(first_bucket - 1, c_sum)) | {c_diff - 1, c_adj - 1}) - balances
     widths = {0: 6, 1: 11, 2: 34, 3: 12, c_pre + 2: 30, c_pre + 3: 18, c_check - 1: 28}
     for k in range(first_bucket - 1, c_sum):
         widths[k] = 16
-    for k in (c_arpa - 1, c_manual - 1, c_diff - 1):
+    for k in (c_arpa - 1, c_adj - 1, c_manual - 1, c_diff - 1):
         widths[k] = 17
     end = _table(ws, headers, body, money_cols=money, widths=widths, start=2, total_label="مجموع",
                  sum_cols=money | balances, balance_cols=balances, color=color)
@@ -1240,9 +1271,15 @@ def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
         # … or finance does not list a party that owes.
         ws.conditional_formatting.add(
             f"{L(c_manual)}3:{L(c_manual)}{end}",
-            FormulaRule(formula=[f"AND(ISBLANK({L(c_manual)}3),N({L(c_bal)}3)<>0)"],
+            FormulaRule(formula=[f"AND(ISBLANK({L(c_manual)}3),N({L(c_bal)}3)>0)"],
                         fill=PatternFill("solid", fgColor="FFF1CC")))
+    from openpyxl.comments import Comment
+
     for i, r in enumerate(data["rows"], 1):
+        if r.get("adjustments"):
+            # Why: each correction and its date, on the cell itself.
+            ws.cell(row=i + 2, column=c_adj).comment = Comment("\n".join(
+                f"{jdate(x['date'])}: {int(x['amount']):,} — {x['reason']}" for x in r["adjustments"]), "حسابداری")
         if r["has_ledger"]:
             cell = ws.cell(row=i + 2, column=c_check)
             cell.fill = st["ok_fill"] if r["reconciled"] else st["bad_fill"]
@@ -1250,7 +1287,7 @@ def _collections_sheet(ws, data: dict, title: str, color: str = "1F4E79"):
     # The legend under the totals.
     note = ws.cell(row=end + 3, column=3, value=(
         "رنگ‌ها: ستون قرمز = ماه‌های قبل · ستون‌های کهربایی = بیش از سه ماه · "
-        "زرد در «طبق گزارش حسابداری» = مانده دارد ولی در گزارش حسابداری نیامده · "
+        "زرد در «طبق گزارش حسابداری» = بدهکار است ولی در گزارش حسابداری نیامده (گزارش حسابداری بستانکار ندارد) · "
         "قرمز در «اختلاف» = با گزارش حسابداری نمی‌خواند"))
     note.font = st["muted"]
 
@@ -1260,7 +1297,8 @@ def _detail_rows(analyses: list[Analysis], inv_info: dict, as_of: date):
     for a in analyses:
         acc = a.account
         who = [BOOK_SHORT[acc.book] + (f" {acc.account_code}" if acc.account_code else ""), acc.party_code, acc.name]
-        names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == Kind.OPENING else f"ردیف {i.row_no}"))
+        names = {i.key: (i.number or ("مانده قبل از دوره" if i.kind == Kind.OPENING else
+                                      "اصلاح حسابدار" if i.kind == KIND_ADJUST else f"ردیف {i.row_no}"))
                  for i in a.items}
         for it in a.items:
             info = inv_info.get((acc.customer_id, it.number)) if it.kind == Kind.INVOICE else None
@@ -1269,7 +1307,8 @@ def _detail_rows(analyses: list[Analysis], inv_info: dict, as_of: date):
             overdue = (as_of - due).days if open_ and due and as_of > due else None
             settled = it.settled_on
             inv_rows.append(who + [
-                "فاکتور" if it.kind == Kind.INVOICE else ("مانده قبل از دوره" if it.kind == Kind.OPENING else "سایر بدهکار"),
+                "فاکتور" if it.kind == Kind.INVOICE else ("مانده قبل از دوره" if it.kind == Kind.OPENING else
+                                                         "اصلاح حسابدار" if it.kind == KIND_ADJUST else "سایر بدهکار"),
                 it.number or "", jdate(it.date), it.doc_no, int(it.amount), _n(it.returned),
                 _n(it.paid - it.returned), int(it.remaining) if open_ else 0,
                 "باز" if open_ and not it.payments else ("جزئی" if open_ else "تسویه"),
@@ -1284,7 +1323,8 @@ def _detail_rows(analyses: list[Analysis], inv_info: dict, as_of: date):
         for c in a.credits:
             rec_rows.append(who + [
                 jdate(c.date), c.doc_no, c.fixed_no,
-                {Kind.RECEIPT: "دریافت", Kind.RETURN: "برگشت از فروش", Kind.OPENING: "مانده بستانکار قبل"}
+                {Kind.RECEIPT: "دریافت", Kind.RETURN: "برگشت از فروش", Kind.OPENING: "مانده بستانکار قبل",
+                 KIND_ADJUST: "اصلاح حسابدار"}
                 .get(c.kind, "سایر بستانکار"),
                 dict(Method.choices).get(c.method, "") if c.method else "", c.cheque_count or None,
                 int(c.amount), c.invoice_no,

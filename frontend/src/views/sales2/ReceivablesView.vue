@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import LedgerReceivables from "@/components/sales2/LedgerReceivables.vue";
+import ReceivablesCharts from "@/components/sales2/ReceivablesCharts.vue";
 
 /**
- * مطالبات — one view: accounting's own آرپا ledger, «رسمی» (دفتر اصلی) and
- * «غیر رسمی» (رول مارکت), aged like finance's «گزارش وصولی».
+ * مطالبات in فروش ۲ — to read, as charts, with every figure opening the
+ * parties behind it. Finance works the same figures on مالی › مطالبات.
  */
 </script>
 
 <template>
-  <LedgerReceivables />
+  <ReceivablesCharts />
 </template>

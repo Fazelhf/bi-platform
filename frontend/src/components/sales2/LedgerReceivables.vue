@@ -29,10 +29,21 @@ import {
  * size, age, finance's report, marketer, CRM link and account 001, and the
  * totals follow what is on screen. The view is remembered on this browser.
  *
- * Changing — imports, the ignore list, deleting — is for finance and the
- * system admin only (`can_manage`), and each change can be undone for 72
- * hours from «تاریخچه و بازگردانی».
+ * Changing — imports, the ignore list, اصلاح حسابدار, deleting — is for
+ * finance and the system admin only (`can_manage`), on مالی › مطالبات; each
+ * change can be undone for 72 hours from «تاریخچه و بازگردانی».
+ *
+ * `readonly` is فروش ۲'s list behind its charts: no changing at all, opened
+ * on the `preset` the chart clicked, with a way back.
  */
+const props = defineProps<{
+  readonly?: boolean;
+  preset?: {
+    title: string; book?: LedgerBookFilter; filters?: Partial<LedgerFilters>;
+    sortKey?: SortKey; sortDir?: SortDir; asOf?: string; months?: number; ignored?: boolean;
+  };
+}>();
+const emit = defineEmits<{ (e: "back"): void }>();
 const FA = new Intl.NumberFormat("fa-IR");
 const fa = (v: number | string | null | undefined) => FA.format(Math.round(Number(v ?? 0)));
 const blank = (v: number | string | null | undefined) => (Number(v ?? 0) ? fa(v) : "");
@@ -62,21 +73,21 @@ const BOOKS: { key: LedgerBookFilter; label: string }[] = [
 ];
 
 // ---- what the server is asked for ------------------------------------------
-const saved = loadView();
-const book = ref<LedgerBookFilter>("main");
-const asOf = ref(todayIso());
-const months = ref(saved.months ?? 11);
+const saved = props.readonly ? {} : loadView();
+const book = ref<LedgerBookFilter>(props.preset?.book ?? "main");
+const asOf = ref(props.preset?.asOf ?? todayIso());
+const months = ref(props.preset?.months ?? saved.months ?? 11);
 const q = ref("");
 const onlyOpen = ref(true);
 /** The ignore list itself, to bring a party back. */
-const showIgnored = ref(false);
+const showIgnored = ref(!!props.preset?.ignored);
 const data = ref<LedgerReport | null>(null);
 const loading = ref(true);
 const error = ref("");
 const panel = ref<"" | "import" | "history">("");
 const selected = ref<LedgerRow | null>(null);
 const exporting = ref(false);
-const canManage = computed(() => !!data.value?.can_manage);
+const canManage = computed(() => !props.readonly && !!data.value?.can_manage);
 // Bumped on every reload, so an open history list picks up what was just done.
 const stamp = ref(0);
 
@@ -91,7 +102,7 @@ async function load() {
     });
     stamp.value++;
     // Nothing brought in yet: the import is the only thing to do.
-    if (first && data.value.can_manage && !data.value.sources.some((s) => s.imported_at)) panel.value = "import";
+    if (first && canManage.value && !data.value.sources.some((s) => s.imported_at)) panel.value = "import";
   } catch (e) {
     error.value = apiError(e);
   } finally {
@@ -105,11 +116,11 @@ watch([book, asOf, months, onlyOpen, showIgnored], () => { selected.value = null
 onMounted(load);
 
 // ---- how it is looked at -----------------------------------------------------
-const filters = ref<LedgerFilters>({ ...NO_FILTERS, ...(saved.filters ?? {}) });
-const sortKey = ref<SortKey>(saved.sortKey ?? "balance");
-const sortDir = ref<SortDir>(saved.sortDir ?? "desc");
-const showFilters = ref(activeCount(filters.value) > 0);
-watch([filters, sortKey, sortDir, months], () => saveView({
+const filters = ref<LedgerFilters>({ ...NO_FILTERS, ...(saved.filters ?? {}), ...(props.preset?.filters ?? {}) });
+const sortKey = ref<SortKey>(props.preset?.sortKey ?? saved.sortKey ?? "balance");
+const sortDir = ref<SortDir>(props.preset?.sortDir ?? saved.sortDir ?? "desc");
+const showFilters = ref(!props.readonly && activeCount(filters.value) > 0);
+watch([filters, sortKey, sortDir, months], () => props.readonly || saveView({
   filters: filters.value, sortKey: sortKey.value, sortDir: sortDir.value, months: months.value,
 }), { deep: true });
 
@@ -155,8 +166,12 @@ const PRESETS: { label: string; hint: string; apply: () => void }[] = [
     apply: () => { filters.value = { ...NO_FILTERS, finance: "diff" }; sortKey.value = "diff"; sortDir.value = "desc"; },
   },
   {
-    label: "در گزارش حسابداری نیست", hint: "مانده دارند ولی حسابداری نیاورده",
+    label: "در گزارش حسابداری نیست", hint: "بدهکارند ولی حسابداری نیاورده",
     apply: () => { filters.value = { ...NO_FILTERS, finance: "missing" }; sortKey.value = "balance"; sortDir.value = "desc"; },
+  },
+  {
+    label: "اصلاح‌شده‌ها", hint: "حساب‌هایی که حسابداری بیرون از آرپا کم یا زیادشان کرده",
+    apply: () => { filters.value = { ...NO_FILTERS, adjusted: true }; sortKey.value = "balance"; sortDir.value = "desc"; },
   },
   {
     label: "پیش‌دریافت‌ها", hint: "بستانکار: بیش از بدهی پرداخت کرده‌اند",
@@ -202,7 +217,7 @@ const tiles = computed(() => {
     out.push({
       label: "در گزارش حسابداری نیست", value: `${FA.format(d.counts.not_in_finance)} حساب`,
       cls: d.counts.not_in_finance ? "text-amber-600" : "text-slate-400", sub: `گزارش ${jd(d.finance_as_of)}`,
-      hint: `مانده دارند ولی در گزارش وصولی ${jd(d.finance_as_of)} نیامده‌اند — بزنید تا فقط همین‌ها بیایند`,
+      hint: `بدهکارند ولی در گزارش وصولی ${jd(d.finance_as_of)} نیامده‌اند (آن گزارش بستانکار ندارد) — بزنید تا فقط همین‌ها بیایند`,
       active, toggle: () => { filters.value = { ...filters.value, finance: active ? "all" : "missing" }; showIgnored.value = false; },
     });
   }
@@ -280,6 +295,14 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
 
 <template>
   <div class="space-y-4">
+    <!-- Behind a chart: what was clicked, and the way back -->
+    <div v-if="readonly && preset" class="flex items-center gap-3">
+      <button
+        class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-700 hover:bg-slate-200 flex items-center gap-1"
+        @click="emit('back')"
+      >→ بازگشت به نمودارها</button>
+      <h2 class="font-bold text-ink">{{ preset.title }}</h2>
+    </div>
     <!-- What the figures stand on: each book's آرپا file and finance's sheet -->
     <header class="flex flex-wrap items-end gap-x-6 gap-y-2 px-1">
       <p class="text-xs text-slate-500">از دفتر آرپا؛ هر دریافت با فاکتوری که در شرحش آمده تسویه می‌شود و باقی با قدیمی‌ترین فاکتور باز.</p>
@@ -328,7 +351,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
         @click="panel = panel === 'import' ? '' : 'import'"
       >ورود فایل‌ها</button>
       <button
-        class="rounded-xl px-3 py-2 text-sm"
+        v-if="!readonly" class="rounded-xl px-3 py-2 text-sm"
         :class="panel === 'history' ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-700'"
         title="ورود فایل، کنار گذاشتن، حذف — هر کدام تا ۷۲ ساعت برگشت‌پذیر"
         @click="panel = panel === 'history' ? '' : 'history'"
@@ -392,7 +415,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
         >{{ p.label }}</button>
       </div>
 
-      <div v-if="showFilters" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 border-t border-slate-100 pt-3">
+      <div v-if="showFilters" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-2 border-t border-slate-100 pt-3">
         <label class="space-y-1">
           <span class="block text-[11px] text-slate-500">نوع مانده</span>
           <select v-model="filters.side" :class="SELECT" class="w-full">
@@ -440,6 +463,12 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
             <option value="linked">وصل به مشتری</option>
             <option value="unlinked">مشتری CRM نیست</option>
           </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-[11px] text-slate-500">اصلاح حسابدار</span>
+          <span class="flex items-center gap-2 bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink">
+            <input v-model="filters.adjusted" type="checkbox" /> فقط اصلاح‌شده
+          </span>
         </label>
         <label class="space-y-1">
           <span class="block text-[11px] text-slate-500">حساب ۰۰۱ دفتر اصلی</span>
@@ -505,6 +534,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
               <th class="text-center font-medium px-2">غیر رسمی</th>
             </template>
             <th class="text-center font-medium px-2">آرپا</th>
+            <th class="text-center font-medium px-2" title="کم یا زیادی که حسابداری بیرون از آرپا ثبت کرده">اصلاح</th>
             <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('manual')">گزارش حسابداری {{ arrow("manual") }}</th>
             <th class="text-center font-medium px-2 cursor-pointer hover:text-ink" @click="sortBy('diff')">اختلاف {{ arrow("diff") }}</th>
             <th class="text-right font-medium px-2">توضیحات</th>
@@ -563,8 +593,15 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
               <span v-else class="text-red-600" :title="r.issues.map((x) => x.message).join('\n')">✗ ناهماهنگ</span>
             </td>
             <td class="px-2 text-center ltr-nums">
+              <span
+                v-if="Number(r.adjustment)" class="rounded px-1.5"
+                :class="Number(r.adjustment) < 0 ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50'"
+                :title="r.adjustments.map((x) => `${jd(x.date)}: ${fa(x.amount)} — ${x.reason}`).join('\n')"
+              >{{ Number(r.adjustment) < 0 ? "−" : "+" }}{{ fa(Math.abs(Number(r.adjustment))) }}</span>
+            </td>
+            <td class="px-2 text-center ltr-nums">
               <span v-if="r.manual_balance !== null" class="text-slate-500">{{ bal(r.manual_balance) }}</span>
-              <span v-else-if="data.finance_as_of && Number(r.balance)" class="text-amber-600 bg-amber-50 rounded px-1.5">نیست</span>
+              <span v-else-if="data.finance_as_of && Number(r.balance) > 0" class="text-amber-600 bg-amber-50 rounded px-1.5">نیست</span>
             </td>
             <td class="px-2 text-center ltr-nums">
               <span
@@ -601,6 +638,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
               <td class="px-2 text-center ltr-nums">{{ balBlank(totals.main) }}</td>
               <td class="px-2 text-center ltr-nums">{{ balBlank(totals.second) }}</td>
             </template>
+            <td />
             <td />
             <td class="px-2 text-center ltr-nums text-slate-500">{{ blank(totals.manual) }}</td>
             <td :colspan="canManage ? 5 : 4" />

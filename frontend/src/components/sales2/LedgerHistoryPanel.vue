@@ -34,6 +34,7 @@ const ICON: Record<LedgerChange["kind"], { icon: string; cls: string }> = {
   restore: { icon: "↺", cls: "bg-emerald-50 text-emerald-700" },
   delete: { icon: "✕", cls: "bg-red-50 text-red-600" },
   edit: { icon: "✎", cls: "bg-amber-50 text-amber-700" },
+  adjust: { icon: "±", cls: "bg-orange-50 text-orange-700" },
 };
 
 async function load() {

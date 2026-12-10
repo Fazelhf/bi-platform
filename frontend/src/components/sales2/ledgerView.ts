@@ -20,10 +20,15 @@ export interface LedgerFilters {
   crm: "all" | "linked" | "unlinked";
   /** Only parties with something in دفتر اصلی's 12/008/001. */
   only001: boolean;
+  /** Only parties finance has corrected (اصلاح حسابدار). */
+  adjusted: boolean;
+  /** Only parties with something open in this month column («before» = ماه های قبل). */
+  bucket: string;
 }
 
 export const NO_FILTERS: LedgerFilters = {
   side: "all", min: 0, age: "all", finance: "all", marketer: "", crm: "all", only001: false,
+  adjusted: false, bucket: "",
 };
 
 export type SortKey =
@@ -69,7 +74,7 @@ export function applyFilters(rows: LedgerRow[], f: LedgerFilters, cols: LedgerCo
       const d = financeDiff(r);
       if (f.finance === "same" && (d === null || Math.abs(d) >= 1)) return false;
       if (f.finance === "diff" && (d === null || Math.abs(d) < 1)) return false;
-      if (f.finance === "missing" && (r.manual_balance !== null || b === 0)) return false;
+      if (f.finance === "missing" && (r.manual_balance !== null || b <= 0)) return false;
     }
     if (f.marketer) {
       const m = (r.marketer || "").trim();
@@ -78,6 +83,8 @@ export function applyFilters(rows: LedgerRow[], f: LedgerFilters, cols: LedgerCo
     if (f.crm === "linked" && !r.customer) return false;
     if (f.crm === "unlinked" && r.customer) return false;
     if (f.only001 && !r.account_codes.includes("12/008/001")) return false;
+    if (f.adjusted && !r.adjustments?.length) return false;
+    if (f.bucket && num(r.buckets[f.bucket]) <= 0) return false;
     return true;
   });
 }
