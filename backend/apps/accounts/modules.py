@@ -70,6 +70,19 @@ def _production(u) -> bool:
     return _authed(u) and (u.reads_company or u.department == "production")
 
 
+def _production_entry(u) -> bool:
+    # Recording the factory's day is production's own work. مدیر پشتیبانی
+    # sits in the production department on the chart, but signs orders and
+    # reads the dashboard — it does not enter production figures.
+    if not _production(u):
+        return False
+    if u.is_superuser:
+        return True
+    from apps.orders.roles import is_in, support_users
+
+    return not is_in(u, support_users())
+
+
 def _orders(u) -> bool:
     # Sales file the orders, the factory makes them, پشتیبانی and the CEO sign.
     if not _authed(u):
@@ -131,6 +144,8 @@ MODULES: list[Module] = [
     Module("roster", "تیم فروش", "فروش", _roster, grantable=False,
            hint="لیست کارشناسان بخش خود مدیر؛ فقط می‌شود بست."),
     Module("production", "تولید", "تولید", _production, api=("/api/production/",)),
+    Module("production_entry", "ورود اطلاعات تولید", "تولید", _production_entry, api=("/api/production/input/",),
+           hint="فرم روزانه‌ی تولید. مدیر پشتیبانی به‌طور پیش‌فرض ندارد."),
     Module("orders", "سفارش و تولید", "تولید", _orders, api=("/api/orders/",),
            hint="فرم سفارش، امضاها، برنامه تولید و ارسال."),
     Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),

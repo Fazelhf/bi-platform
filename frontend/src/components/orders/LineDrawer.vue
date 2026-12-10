@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { errorText, ordersApi, type Dispatch, type Line, type Me } from "@/api/orders";
 import { prompt, toast } from "@/composables/useUi";
@@ -17,7 +17,12 @@ const props = defineProps<{ line: Line }>();
 const emit = defineEmits<{ (e: "close"): void; (e: "changed"): void }>();
 const router = useRouter();
 const me = ref<Me | null>(null);
-onMounted(async () => { me.value = await ordersApi.me(); });
+const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") emit("close"); };
+onMounted(async () => {
+  window.addEventListener("keydown", onKey);
+  me.value = await ordersApi.me();
+});
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 
 const busy = ref(false);
 const err = ref("");
@@ -133,7 +138,7 @@ const DOT: Record<string, string> = {
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-[60] bg-black/20" dir="rtl" @click.self="emit('close')">
-      <aside class="absolute inset-y-0 right-0 w-full max-w-[480px] bg-surface shadow-pop flex flex-col">
+      <aside class="absolute inset-y-0 right-0 w-full sm:max-w-[480px] bg-surface shadow-pop flex flex-col">
         <!-- header -->
         <header class="px-5 pt-4 pb-3 border-b border-slate-100 space-y-3">
           <div class="flex items-start gap-3">
@@ -145,7 +150,7 @@ const DOT: Record<string, string> = {
               </p>
               <p class="text-sm text-slate-500">{{ specRest(line) }}</p>
             </div>
-            <button class="text-slate-400 hover:text-ink text-2xl leading-none" @click="emit('close')">×</button>
+            <button class="-m-2 w-10 h-10 grid place-items-center rounded-full bg-slate-100 text-slate-500 hover:text-ink text-xl leading-none" aria-label="بستن" @click="emit('close')">×</button>
           </div>
           <StageSteps :line="line" labels />
           <p class="text-sm font-medium" :class="statusTone(line)">
@@ -177,8 +182,8 @@ const DOT: Record<string, string> = {
             <input v-model="d.note" class="inp w-full" placeholder="یادداشت — برای رد یا برگشت لازم است" />
             <div class="flex gap-2">
               <button class="flex-1 bg-emerald-600 text-white rounded-xl py-2 disabled:opacity-50" :disabled="busy" @click="sign('approve')">تأیید و امضا</button>
-              <button class="bg-white text-orange-700 rounded-xl px-3 py-2" :disabled="busy" @click="sign('revision')">برگشت</button>
-              <button class="bg-white text-red-600 rounded-xl px-3 py-2" :disabled="busy" @click="sign('reject')">رد</button>
+              <button class="bg-surface text-orange-700 rounded-xl px-3 py-2" :disabled="busy" @click="sign('revision')">برگشت</button>
+              <button class="bg-surface text-red-600 rounded-xl px-3 py-2" :disabled="busy" @click="sign('reject')">رد</button>
             </div>
           </section>
           <p v-if="err" class="text-xs text-red-600 whitespace-pre-line">{{ err }}</p>
@@ -278,5 +283,5 @@ const DOT: Record<string, string> = {
 
 <style scoped>
 .lbl { @apply flex flex-col gap-1 text-xs text-slate-500; }
-.inp { @apply w-full bg-white rounded-lg px-2.5 py-2 text-sm text-ink outline-none border border-slate-200 focus:ring-2 focus:ring-slate-300; }
+.inp { @apply w-full bg-surface rounded-lg px-2.5 py-2 text-base lg:text-sm text-ink outline-none border border-slate-200 focus:ring-2 focus:ring-slate-300; }
 </style>

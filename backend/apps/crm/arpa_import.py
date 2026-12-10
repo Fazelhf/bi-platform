@@ -38,6 +38,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from django.core import serializers
 from django.db import models, transaction
 from django.dispatch import Signal
 from django.utils import timezone
@@ -482,6 +483,14 @@ class Importer:
         # آرپا's کد کالا is the catalogue's code behind its «pr-» prefix.
         self.products = dict(Product.objects.filter(code__startswith="pr-").values_list("code", "pk"))
         self.products_before = len(self.products)
+        # What «بازگشت» needs — see `ImportBatch.undo` and `revert`.
+        self.undo = {"created": [], "before": {}, "customers": []}
+
+    def remember(self, invoice: SalesInvoice) -> None:
+        """Keep the invoice and its lines as they stand, before the first change."""
+        if invoice.code not in self.undo["before"]:
+            self.undo["before"][invoice.code] = serializers.serialize(
+                "json", [invoice, *invoice.items.all()])
 
     # -- people -------------------------------------------------------------
     def rep(self, name) -> DimEmployee | None:
@@ -516,6 +525,7 @@ class Importer:
         self.refs[code] = customer.pk
         self.customers[customer.pk] = customer
         self.result.customers_created += 1
+        self.undo["customers"].append(customer.pk)
         self.result.queued_for_review = self.twins.queued
         return customer
 
@@ -563,7 +573,11 @@ class Importer:
         # has no بازاریاب: «بازاریاب بدون پورسانت» is where فروش سوری hides,
         # so it is always ruled by a manager first.
         elif group_channel and not (rep and rep.is_placeholder):
-            review, channel = "", group_channel
+            # A کارشناس who sells in one channel only decides it: آرپا's
+            # «مسوول فروش» is typed by hand and sometimes wrong (553 and 523
+            # of the second book, by a همکار کارشناس to همکار customers,
+            # carried «گروه فروش سازمانی» and showed up under B2B).
+            review, channel = "", (self.channels.for_employee(rep.pk) if rep else None) or group_channel
         else:
             # Which group sold it is exactly what is unknown, so it stays
             # blank until the manager who rules it «واقعی» says.
@@ -580,7 +594,7 @@ class Importer:
         elif review != Review.FAKE:
             r.by_channel[channel] += amount
 
-        if existing and existing.row_hash == digest and existing.review == review and (
+        if existing and existing.row_hash == digest and existing.review == review and existing.channel == channel and (
             "__lines" not in raw or existing.items.exists()
         ):
             r.unchanged += 1
@@ -588,6 +602,8 @@ class Importer:
                 sync_deal(existing)  # loaded before invoices became deals, or before deals had lines
             return
 
+        if existing:
+            self.remember(existing)
         customer = self.customer(raw, rep)
         name = fold(raw.get("نام طرف حساب"))
         fields = {
@@ -641,6 +657,7 @@ class Importer:
             invoice = existing
         else:
             invoice = SalesInvoice.objects.create(code=code, **fields)
+            self.undo["created"].append(code)
             r.created += 1
         if "__lines" in raw:
             self._write_lines(invoice, raw["__lines"])
@@ -718,6 +735,7 @@ def retire_vanished(importer: Importer) -> None:
         r.removed_skipped = len(gone)
         return
     for inv in gone:
+        importer.remember(inv)
         r.removed.append({
             "number": inv.number, "date": jalali.format_day(*jalali.from_gregorian(inv.issued_at)),
             "party": inv.party_name, "amount": float(inv.amount_rial),
@@ -738,7 +756,7 @@ def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) 
     names, rows = parse(data, filename)
     sha = hashlib.sha256(data).hexdigest()
     previous = ImportBatch.objects.filter(
-        source=ImportBatch.Source.ARPA, file_sha256=sha, book=book,
+        source=ImportBatch.Source.ARPA, file_sha256=sha, book=book, reverted_at__isnull=True,
     ).first()
 
     importer = Importer(book, user)
@@ -763,8 +781,18 @@ def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) 
             "removed": res.removed[:200],
             "removed_skipped": res.removed_skipped,
         }
+        batch.undo = importer.undo
         batch.save()
-        if not commit:
+        if commit:
+            # Only the last few uploads of a book can be undone; older
+            # snapshots are dropped so the table does not grow without end.
+            keep = ImportBatch.objects.filter(
+                source=ImportBatch.Source.ARPA, book=book, undo__isnull=False,
+            ).order_by("-created_at").values_list("pk", flat=True)[:UNDO_KEEP]
+            ImportBatch.objects.filter(
+                source=ImportBatch.Source.ARPA, book=book, undo__isnull=False,
+            ).exclude(pk__in=list(keep)).update(undo=None)
+        else:
             transaction.set_rollback(True)
 
     res.unknown_reps = importer.reps.unknown
@@ -785,4 +813,87 @@ def run(data: bytes, filename: str, book: str, user=None, commit: bool = False) 
                 logger.exception("arpa_imported listener failed", exc_info=reply)
             elif isinstance(reply, dict):
                 out.update(reply)
+    return out
+
+
+#: How many of a book's uploads keep what «بازگشت» needs.
+UNDO_KEEP = 5
+
+
+class RevertError(Exception):
+    pass
+
+
+def can_revert(batch: ImportBatch) -> bool:
+    """Only the book's latest upload still in force: a later one was built on top of it."""
+    if batch.undo is None or batch.reverted_at:
+        return False
+    return not ImportBatch.objects.filter(
+        source=batch.source, book=batch.book, reverted_at__isnull=True,
+        created_at__gt=batch.created_at,
+    ).exists()
+
+
+def _drop_customer(pk: int) -> None:
+    """A customer the upload created goes too — unless anyone has used it since."""
+    from django.db.models.deletion import Collector, ProtectedError
+    from apps.crm.models import CustomerMatchCandidate
+
+    customer = Customer.objects.filter(pk=pk).first()
+    if customer is None:
+        return
+    collector = Collector(using="default")
+    try:
+        collector.collect([customer])
+    except ProtectedError:  # فروش ۲ already has a document for them
+        return
+    hit = {m for m, objs in collector.data.items() if objs}
+    hit |= {qs.model for qs in collector.fast_deletes if qs.exists()}
+    if hit <= {Customer, CustomerExternalRef, CustomerMatchCandidate}:
+        customer.delete()
+
+
+def revert(batch: ImportBatch, user=None) -> dict:
+    """
+    «بازگشت» — put every invoice back as it stood before this upload.
+
+    Invoices it created go (with their deals), invoices it changed or removed
+    come back with their lines, customers it created go if nothing else uses
+    them. Then فروش ۲ follows, as after an import.
+    """
+    if not can_revert(batch):
+        raise RevertError("فقط آخرین ورودِ هر دفتر که سابقه‌ی بازگشت دارد برگردانده می‌شود.")
+    undo = batch.undo
+    with transaction.atomic():
+        removed = 0
+        for code in undo.get("created", []):
+            inv = SalesInvoice.objects.filter(code=code).first()
+            if inv:
+                inv.review = Review.FAKE  # so sync_deal takes its deal away
+                sync_deal(inv)
+                inv.delete()
+                removed += 1
+        restored = 0
+        for code, data in undo.get("before", {}).items():
+            objs = list(serializers.deserialize("json", data))
+            invoice = objs[0].object
+            SalesInvoice.objects.filter(code=code).exclude(pk=invoice.pk).delete()
+            SalesInvoiceItem.objects.filter(invoice_id=invoice.pk).delete()
+            invoice.deal_id = None  # its deal may be gone; sync_deal finds or makes it
+            for o in objs:
+                o.save()
+            sync_deal(SalesInvoice.objects.get(pk=invoice.pk))
+            restored += 1
+        for pk in undo.get("customers", []):
+            _drop_customer(pk)
+        batch.undo = None
+        batch.reverted_at = timezone.now()
+        batch.reverted_by = user
+        batch.save(update_fields=["undo", "reverted_at", "reverted_by", "updated_at"])
+    out = {"removed": removed, "restored": restored}
+    for _, reply in arpa_imported.send_robust(sender=Importer):
+        if isinstance(reply, Exception):
+            logger.exception("arpa_imported listener failed", exc_info=reply)
+        elif isinstance(reply, dict):
+            out.update(reply)
     return out

@@ -31,6 +31,7 @@ urlpatterns = [
     path("wipe/", views.CrmWipeView.as_view(), name="crm-wipe"),
     path("didar-import/", views.DidarImportView.as_view(), name="crm-didar-import"),
     path("arpa-import/", views.ArpaImportView.as_view(), name="crm-arpa-import"),
+    path("arpa-import/<int:pk>/revert/", views.ArpaImportRevertView.as_view(), name="crm-arpa-import-revert"),
     path("suspect-invoices/", views.SuspectInvoiceView.as_view(), name="crm-suspect-invoices"),
     path("geo/", views.CrmGeoView.as_view(), name="crm-geo"),
     path("pipeline/", views.PipelineBoardView.as_view(), name="crm-pipeline"),

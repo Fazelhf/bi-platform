@@ -100,7 +100,7 @@ onMounted(load);
       <p v-if="sheet.note" class="text-sm text-slate-500 px-1">{{ sheet.note }}</p>
 
       <div class="bg-surface rounded-card shadow-soft overflow-hidden">
-        <div class="grid grid-cols-[36px_minmax(0,1.6fr)_80px_minmax(0,1.2fr)_150px_minmax(0,1.3fr)] gap-3 px-4 py-2 text-xs text-slate-400 bg-slate-50">
+        <div class="hidden lg:grid grid-cols-[36px_minmax(0,1.6fr)_80px_minmax(0,1.2fr)_150px_minmax(0,1.3fr)] gap-3 px-4 py-2 text-xs text-slate-400 bg-slate-50">
           <span>ردیف</span><span>کالا</span><span>تعداد</span><span>خریدار</span><span>مسیر</span><span>وضعیت</span>
         </div>
         <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :selected="openId === l.id" @open="openId = l.id" />

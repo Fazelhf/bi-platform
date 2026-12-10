@@ -238,16 +238,24 @@ onMounted(load);
 
       <!-- the paper form -->
       <div class="bg-surface rounded-card shadow-soft">
-        <div class="grid cols gap-2 px-3 py-2 text-xs text-slate-400 bg-slate-50 rounded-t-card">
+        <div class="hidden lg:grid cols gap-2 px-3 py-2 text-xs text-slate-400 bg-slate-50 rounded-t-card">
           <span>ردیف</span><span>کالا</span><span>تعداد کارتن</span><span>در هر کارتن</span><span>تعداد رول</span>
           <span>خریدار</span><span>بازاریاب</span><span>تسویه</span><span />
         </div>
 
         <div v-for="(r, i) in form.rows" :key="i" class="border-t border-slate-100" :class="r.locked ? 'opacity-50 pointer-events-none' : ''">
-          <div class="grid cols gap-2 px-3 py-2 items-start">
-            <span class="text-sm text-slate-400 pt-2">{{ fa(i + 1) }}</span>
+          <!-- phone: row heading with its actions -->
+          <div class="lg:hidden flex items-center gap-4 px-3 pt-3 text-sm">
+            <span class="font-bold text-ink">ردیف {{ fa(i + 1) }}</span>
+            <span class="flex-1" />
+            <button type="button" class="text-slate-500 py-1" @click="copyRow(i)">کپی</button>
+            <button type="button" class="text-red-500 py-1" @click="removeRow(i)">حذف</button>
+          </div>
+          <div class="grid cols gap-x-2 gap-y-2.5 px-3 py-2 items-start">
+            <span class="hidden lg:block text-sm text-slate-400 pt-2">{{ fa(i + 1) }}</span>
 
-            <div class="min-w-0">
+            <div class="min-w-0 col-span-2 lg:col-span-1">
+              <span class="mlbl">کالا</span>
               <SuggestField
                 v-model="r.product_label" :search="ordersApi.products" :linked="!!r.product"
                 :invalid="invalid[i]?.product" placeholder="مثلاً ۷۹ ۲۴۰"
@@ -265,11 +273,12 @@ onMounted(load);
               </SuggestField>
             </div>
 
-            <input v-model.number="r.cartons" type="number" class="fld" placeholder="—" @input="recompute(r)" />
-            <input v-model.number="r.per_carton" type="number" class="fld" placeholder="—" @input="recompute(r)" />
-            <div>
+            <label class="block"><span class="mlbl">تعداد کارتن</span><input v-model.number="r.cartons" type="number" inputmode="numeric" class="fld" placeholder="—" @input="recompute(r)" /></label>
+            <label class="block"><span class="mlbl">در هر کارتن</span><input v-model.number="r.per_carton" type="number" inputmode="numeric" class="fld" placeholder="—" @input="recompute(r)" /></label>
+            <div class="col-span-2 lg:col-span-1">
+              <span class="mlbl">تعداد رول</span>
               <input
-                :value="r.rolls ?? ''" type="number" class="fld font-bold"
+                :value="r.rolls ?? ''" type="number" inputmode="numeric" class="fld font-bold"
                 :class="invalid[i]?.rolls ? 'ring-2 ring-red-300' : ''"
                 @input="onRolls(r, ($event.target as HTMLInputElement).value)"
               />
@@ -278,6 +287,8 @@ onMounted(load);
               </button>
             </div>
 
+            <div class="min-w-0 col-span-2 lg:col-span-1">
+            <span class="mlbl">خریدار</span>
             <SuggestField
               v-model="r.customer_name" :search="ordersApi.customers" :linked="!!r.customer"
               :invalid="invalid[i]?.customer" placeholder="نام مشتری"
@@ -288,7 +299,9 @@ onMounted(load);
                 <span class="block text-[11px] text-slate-400">{{ [item.city, item.owner_name].filter(Boolean).join(" · ") }}</span>
               </template>
             </SuggestField>
+            </div>
 
+            <label class="block"><span class="mlbl">بازاریاب</span>
             <select
               v-model="r.marketer" class="fld"
               @change="r.marketer_name = opts?.marketers.find((m) => m.id === r.marketer)?.name ?? ''"
@@ -296,42 +309,44 @@ onMounted(load);
               <option :value="null">—</option>
               <option v-for="m in opts?.marketers" :key="m.id" :value="m.id">{{ m.name }}</option>
             </select>
-            <input v-model="r.settlement" list="ord-settle" class="fld" placeholder="نقد / چک…" />
+            </label>
+            <label class="block"><span class="mlbl">تسویه</span><input v-model="r.settlement" list="ord-settle" class="fld" placeholder="نقد / چک…" /></label>
 
-            <div class="flex flex-col items-center gap-1 pt-1.5 text-slate-400">
+            <div class="hidden lg:flex flex-col items-center gap-1 pt-1.5 text-slate-400">
               <button type="button" class="hover:text-ink text-xs" title="کپی ردیف" @click="copyRow(i)">کپی</button>
               <button type="button" class="hover:text-red-600 text-xs" title="حذف ردیف" @click="removeRow(i)">حذف</button>
             </div>
           </div>
 
           <!-- spec: always open, so nobody misses it -->
-          <div class="mx-3 mb-3 mr-[40px] rounded-xl bg-slate-50 p-3 grid grid-cols-2 md:grid-cols-6 gap-2">
-            <label class="lbl">سایز<input v-model.number="r.width_mm" type="number" class="fld bg-white" /></label>
-            <label class="lbl">متراژ<input v-model.number="r.length_m" type="number" class="fld bg-white" /></label>
-            <label class="lbl">گرماژ<input v-model.number="r.grammage" type="number" list="ord-gram" class="fld bg-white" /></label>
-            <label class="lbl">نوع کاغذ<input v-model="r.paper_type" list="ord-paper" class="fld bg-white" /></label>
-            <label class="lbl">نوع چاپ<input v-model="r.print_type" list="ord-print" class="fld bg-white" /></label>
-            <label class="lbl">نوع کارتن<input v-model="r.carton_type" list="ord-carton" class="fld bg-white" /></label>
-            <label class="lbl md:col-span-2">متن یا آرم چاپ<input v-model="r.print_text" class="fld bg-white" placeholder="بانک رفاه" /></label>
+          <div class="mx-3 mb-3 lg:mr-[40px] rounded-xl bg-slate-50 p-3 grid grid-cols-2 md:grid-cols-6 gap-2">
+            <label class="lbl">سایز<input v-model.number="r.width_mm" type="number" inputmode="numeric" class="fld bg-surface" /></label>
+            <label class="lbl">متراژ<input v-model.number="r.length_m" type="number" class="fld bg-surface" /></label>
+            <label class="lbl">گرماژ<input v-model.number="r.grammage" type="number" list="ord-gram" class="fld bg-surface" /></label>
+            <label class="lbl">نوع کاغذ<input v-model="r.paper_type" list="ord-paper" class="fld bg-surface" /></label>
+            <label class="lbl">نوع چاپ<input v-model="r.print_type" list="ord-print" class="fld bg-surface" /></label>
+            <label class="lbl">نوع کارتن<input v-model="r.carton_type" list="ord-carton" class="fld bg-surface" /></label>
+            <label class="lbl md:col-span-2">متن یا آرم چاپ<input v-model="r.print_text" class="fld bg-surface" placeholder="بانک رفاه" /></label>
             <label class="lbl">اولویت
-              <select v-model="r.priority" class="fld bg-white">
+              <select v-model="r.priority" class="fld bg-surface">
                 <option v-for="p in opts?.priorities" :key="p.value" :value="p.value">{{ p.label }}</option>
               </select>
             </label>
             <label class="lbl">تحویل تا<JalaliDateField v-model="r.due_date" /></label>
-            <label class="lbl md:col-span-2">توضیحات<input v-model="r.note" class="fld bg-white" placeholder="بانک صادرات فارس" /></label>
+            <label class="lbl md:col-span-2">توضیحات<input v-model="r.note" class="fld bg-surface" placeholder="بانک صادرات فارس" /></label>
           </div>
         </div>
 
         <button class="w-full text-right px-4 py-2.5 border-t border-slate-100 text-sm text-sky-700 hover:bg-slate-50" @click="addRow">+ افزودن ردیف</button>
       </div>
 
-      <!-- footer -->
-      <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-3 sticky bottom-2">
-        <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="fld flex-1 min-w-[200px]" />
-        <span class="text-sm text-slate-500">{{ fa(form.rows.length) }} ردیف · <b class="text-ink">{{ fa(totalRolls) }}</b> رول</span>
-        <button class="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-xl" :disabled="saving" @click="save(false)">ذخیره پیش‌نویس</button>
-        <button class="bg-panel text-white rounded-xl px-5 py-2 text-sm disabled:opacity-50" :disabled="saving" @click="save(true)">
+      <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="sm:hidden fld bg-surface shadow-soft" />
+      <!-- footer: above the phone tab bar (bottom-4 is the app's convention) -->
+      <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-x-3 gap-y-2 sticky bottom-4">
+        <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="hidden sm:block fld sm:flex-1 sm:min-w-[200px]" />
+        <span class="w-full sm:w-auto text-sm text-slate-500">{{ fa(form.rows.length) }} ردیف · <b class="text-ink">{{ fa(totalRolls) }}</b> رول</span>
+        <button class="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 text-sm text-slate-600 bg-slate-100 sm:bg-transparent hover:bg-slate-100 rounded-xl" :disabled="saving" @click="save(false)">ذخیره پیش‌نویس</button>
+        <button class="flex-1 sm:flex-none bg-panel text-white rounded-xl px-5 py-2.5 sm:py-2 text-sm disabled:opacity-50" :disabled="saving" @click="save(true)">
           {{ saving ? "در حال ارسال…" : "ارسال برای امضا" }}
         </button>
       </div>
@@ -340,7 +355,13 @@ onMounted(load);
 </template>
 
 <style scoped>
-.cols { grid-template-columns: 28px minmax(0, 2.2fr) 78px 78px 92px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.9fr) 32px; }
-.fld { @apply w-full bg-slate-100 rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:ring-2 focus:ring-slate-300; }
+/* Phone: two columns with captions. Desktop: the paper form's one line. */
+.cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (min-width: 1024px) {
+  .cols { grid-template-columns: 28px minmax(0, 2.2fr) 78px 78px 92px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 0.9fr) 32px; }
+}
+/* 16px on phones, so iOS does not zoom into a field on focus. */
+.fld { @apply w-full bg-slate-100 rounded-lg px-2.5 py-2 lg:py-1.5 text-base lg:text-sm text-ink outline-none focus:ring-2 focus:ring-slate-300; }
+.mlbl { @apply block text-xs text-slate-500 mb-1 lg:hidden; }
 .lbl { @apply flex flex-col gap-1 text-xs text-slate-500; }
 </style>

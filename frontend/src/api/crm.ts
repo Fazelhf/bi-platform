@@ -1021,6 +1021,12 @@ export const crmApi = {
     return data;
   },
 
+  /** «بازگشت»: undo one upload — the invoices go back to how they were before it. */
+  async arpaImportRevert(id: number): Promise<{ removed: number; restored: number }> {
+    const { data } = await api.post(`/crm/arpa-import/${id}/revert/`);
+    return data;
+  },
+
   async arpaImports(): Promise<{ imports: ArpaImportRow[]; pending_suspect: number }> {
     const { data } = await api.get("/crm/arpa-import/");
     return data;
@@ -1115,6 +1121,10 @@ export interface ArpaImportRow {
   amount: number;
   date_from: string;
   date_to: string;
+  /** The book's newest upload still in force, with what undoing it needs. */
+  can_revert: boolean;
+  reverted_at: string | null;
+  reverted_by: string;
 }
 
 export interface SuspectInvoice {

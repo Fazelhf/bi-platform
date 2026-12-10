@@ -16,6 +16,7 @@ import { num, rial } from "@/utils/format";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import NavIcon from "@/components/NavIcon.vue";
+import { confirm, toast } from "@/composables/useUi";
 
 /**
  * ورود از آرپا — the sales invoices come in from accounting, nowhere else.
@@ -200,6 +201,27 @@ async function loadHistory() {
     pending.value = r.pending_suspect;
   } finally {
     loadingHistory.value = false;
+  }
+}
+
+const reverting = ref<number | null>(null);
+async function revertImport(h: ArpaImportRow) {
+  if (!(await confirm({
+    title: "بازگشت به نسخه‌ی قبل",
+    message: `ورود «${h.file_name}» (${h.book_display}) برگردانده می‌شود: ${num(h.created)} فاکتور جدیدش حذف و هر فاکتوری که تغییر داده یا برداشته به حالت پیش از آن برمی‌گردد. فروش ۲ هم همراه می‌شود.`,
+    okText: "بازگشت",
+    danger: true,
+  }))) return;
+  reverting.value = h.id;
+  try {
+    const r = await crmApi.arpaImportRevert(h.id);
+    toast.success(`برگردانده شد: ${num(r.removed)} فاکتور حذف و ${num(r.restored)} فاکتور بازگردانده شد.`);
+    crm.bump();
+    await Promise.all([loadHistory(), loadSuspect()]);
+  } catch (e: any) {
+    toast.error(e?.response?.data?.detail ?? "بازگشت انجام نشد.");
+  } finally {
+    reverting.value = null;
   }
 }
 
@@ -482,10 +504,11 @@ const tile = "bg-slate-50 rounded-xl p-3";
                 <th class="text-left font-medium py-2">سوری</th>
                 <th class="text-left font-medium py-2">مبلغ</th>
                 <th class="text-right font-medium py-2 pr-3">توسط</th>
+                <th class="py-2"></th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="h in history" :key="h.id" class="border-t border-slate-100">
+              <tr v-for="h in history" :key="h.id" class="border-t border-slate-100" :class="h.reverted_at ? 'opacity-50' : ''">
                 <td class="py-2 text-slate-500 whitespace-nowrap">{{ jdatetime(h.at) }}</td>
                 <td class="py-2 text-ink max-w-[180px] truncate" dir="auto">{{ h.file_name }}</td>
                 <td class="py-2 text-slate-500">{{ h.book_display }}</td>
@@ -497,6 +520,17 @@ const tile = "bg-slate-50 rounded-xl p-3";
                 <td class="py-2 text-left" :class="h.suspect ? 'text-amber-600' : 'text-slate-400'">{{ num(h.suspect) }}</td>
                 <td class="py-2 text-left text-ink whitespace-nowrap">{{ rial(h.amount) }}</td>
                 <td class="py-2 pr-3 text-slate-500">{{ h.by || "—" }}</td>
+                <td class="py-2 pl-1 text-left whitespace-nowrap">
+                  <span v-if="h.reverted_at" class="text-[11px] text-slate-400" :title="h.reverted_by ? `توسط ${h.reverted_by}` : ''">
+                    برگردانده شد · {{ jdatetime(h.reverted_at) }}
+                  </span>
+                  <button
+                    v-else-if="h.can_revert"
+                    class="text-[11px] px-2 py-1 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-300 disabled:opacity-50"
+                    :disabled="reverting !== null"
+                    @click="revertImport(h)"
+                  >{{ reverting === h.id ? "در حال بازگشت…" : "بازگشت" }}</button>
+                </td>
               </tr>
             </tbody>
           </table>

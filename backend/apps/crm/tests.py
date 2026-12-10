@@ -2287,6 +2287,56 @@ class ArpaUploadTests(APITestCase):
         self.assertIsNotNone(again["previous"])
         self.assertEqual(SalesInvoice.objects.count(), 2)
 
+    def test_single_channel_rep_decides_over_a_mistyped_responsible_group(self):
+        """553 of the second book: a همکار کارشناس's invoice to a همکار customer
+        typed «گروه فروش سازمانی» in آرپا showed up under B2B. The کارشناس's
+        own channel wins — and a plain re-upload heals invoices already in."""
+        from apps.crm.arpa_import import run
+
+        data = self._xlsx([self._row("553", 272160000, responsible="گروه فروش سازمانی")])
+        run(data, "a.xlsx", "main", commit=True)
+        self.assertEqual(SalesInvoice.objects.get(number="553").channel, SalesChannel.B2B)  # no roster yet
+
+        EmployeeChannel.objects.create(employee=self.rep, channel=SalesChannel.TEAM, is_active=True)
+        again = run(data, "a.xlsx", "main", commit=True)
+        self.assertEqual(again["updated"], 1)
+        self.assertEqual(SalesInvoice.objects.get(number="553").channel, SalesChannel.TEAM)
+
+    def test_revert_puts_the_previous_upload_back(self):
+        from apps.crm.arpa_import import run
+        from apps.crm.models import ImportBatch
+
+        # First upload: 352 and 353. Second: 352 changed, 353 gone from آرپا, 354 and a new party added.
+        run(self._xlsx([self._row("352", 1000), self._row("353", 2000)]), "a.xlsx", "main", commit=True)
+        before_deal = SalesInvoice.objects.get(number="352").deal.amount_rial
+        second = run(self._xlsx([self._row("352", 1500), self._row("354", 700, code="999001")]),
+                     "b.xlsx", "main", commit=True)
+        self.assertEqual((second["created"], second["updated"]), (1, 1))
+        self.assertFalse(SalesInvoice.objects.filter(number="353").exists())
+
+        self.client.force_authenticate(self.admin)
+        rows = self.client.get("/api/crm/arpa-import/").data["imports"]
+        self.assertEqual([r["can_revert"] for r in rows], [True, False])  # only the newest
+        r = self.client.post(f"/api/crm/arpa-import/{rows[1]['id']}/revert/")
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post(f"/api/crm/arpa-import/{rows[0]['id']}/revert/")
+        self.assertEqual(r.status_code, 200, r.data)
+
+        self.assertEqual(sorted(SalesInvoice.objects.values_list("number", flat=True)), ["352", "353"])
+        inv = SalesInvoice.objects.get(number="352")
+        self.assertEqual((inv.amount_rial, inv.deal.amount_rial), (1000, before_deal))
+        self.assertIsNotNone(SalesInvoice.objects.get(number="353").deal_id)
+        self.assertTrue(Customer.objects.filter(code="arpa-400822").exists())
+
+        rows = self.client.get("/api/crm/arpa-import/").data["imports"]
+        self.assertIsNotNone(rows[0]["reverted_at"])
+        self.assertEqual([r["can_revert"] for r in rows], [False, True])  # now the first can go too
+        # The same file again is a fresh upload, not «already read».
+        again = run(self._xlsx([self._row("352", 1500), self._row("354", 700, code="999001")]),
+                    "b.xlsx", "main", commit=False)
+        self.assertIsNone(again["previous"])
+        self.assertEqual(ImportBatch.objects.count(), 2)
+
     def test_changed_row_updates_and_preview_writes_nothing(self):
         from apps.crm.arpa_import import run
 

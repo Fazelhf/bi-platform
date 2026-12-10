@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 /**
  * A headline figure: the number counts up when it changes, the change against
@@ -40,6 +40,31 @@ watch(() => props.value, (to) => {
 }, { immediate: true });
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 
+/**
+ * The figure never gets cut to «۱۲۳…»: if it is wider than the tile it
+ * steps its font down until it fits (a billion in rials on a narrow tile).
+ */
+const num = ref<HTMLElement | null>(null);
+function fit() {
+  const el = num.value;
+  if (!el) return;
+  el.style.fontSize = "";
+  let px = parseFloat(getComputedStyle(el).fontSize);
+  while (el.scrollWidth > el.clientWidth + 1 && px > 12) {
+    px -= 1;
+    el.style.fontSize = `${px}px`;
+  }
+}
+let ro: ResizeObserver | null = null;
+onMounted(() => {
+  ro = new ResizeObserver(() => fit());
+  if (num.value) ro.observe(num.value);
+  fit();
+});
+onBeforeUnmount(() => ro?.disconnect());
+// Fit to the final figure, not to every frame of the count-up.
+watch(() => [props.value, props.format], () => nextTick(() => requestAnimationFrame(() => setTimeout(fit, 760))));
+
 const delta = computed(() => {
   const { value: v, prev: p } = props;
   if (v == null || p == null) return null;
@@ -66,7 +91,7 @@ const path = computed(() => {
     <span class="absolute top-0 right-0 h-full w-1 rounded-l" :style="{ background: accent }" />
     <span v-if="action" class="absolute top-3 left-3 text-[10px] text-sky-600 opacity-0 group-hover:opacity-100 transition-opacity">جزئیات ←</span>
     <p class="text-xs text-slate-500 truncate">{{ label }}</p>
-    <p class="text-xl lg:text-2xl font-extrabold text-ink mt-1 ltr-nums truncate">
+    <p ref="num" class="text-xl lg:text-2xl font-extrabold text-ink mt-1 ltr-nums whitespace-nowrap overflow-hidden leading-tight">
       <template v-if="value == null">—</template>
       <template v-else>{{ format(shown) }}</template>
     </p>

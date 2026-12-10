@@ -14,6 +14,7 @@
  * «فرصت فروش» or «قیف» would be a vocabulary to translate on every screen.
  */
 import { computed, onMounted, ref } from "vue";
+import { useWide } from "@/composables/useWide";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { useCrmStore } from "@/stores/crm";
@@ -39,7 +40,10 @@ const router = useRouter();
 
 usePresence();
 
-const collapsed = ref(localStorage.getItem("crmRailCollapsed") === "1");
+const railCollapsed = ref(localStorage.getItem("crmRailCollapsed") === "1");
+/** Icons-only is a computer thing: the phone drawer always shows labels. */
+const wide = useWide();
+const collapsed = computed(() => railCollapsed.value && wide.value);
 const mobileOpen = ref(false);
 
 /**
@@ -100,8 +104,8 @@ const userMenuRoot = ref<HTMLElement | null>(null);
 useClickOutside(userMenuRoot, () => (userMenu.value = false));
 
 function toggleRail() {
-  collapsed.value = !collapsed.value;
-  localStorage.setItem("crmRailCollapsed", collapsed.value ? "1" : "0");
+  railCollapsed.value = !railCollapsed.value;
+  localStorage.setItem("crmRailCollapsed", railCollapsed.value ? "1" : "0");
 }
 
 function go(name: string) {
@@ -127,14 +131,14 @@ const ui = useUiStore();
   <div class="min-h-screen md:flex md:gap-4 md:p-4" dir="rtl">
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 bg-black/40 z-40 md:hidden"
+      class="fixed inset-0 bg-black/40 z-[99] md:hidden"
       @click="mobileOpen = false"
     ></div>
 
     <!-- ===== Rail ===== -->
     <aside
       class="app-sidebar bg-surface flex flex-col shrink-0 transition-transform duration-200
-             fixed inset-y-0 right-0 z-50 w-64 h-screen
+             fixed inset-y-0 right-0 z-[100] w-72 max-w-[85vw] md:max-w-none pb-[env(safe-area-inset-bottom)] md:pb-0 h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:shadow-soft md:h-[calc(100vh-2rem)]"
       :class="[
         collapsed ? 'md:w-[74px]' : 'md:w-64',
@@ -225,7 +229,7 @@ const ui = useUiStore();
 
         <CrmSearch />
         <QuickAdd />
-        <ThemePicker />
+        <ThemePicker class="hidden sm:inline-flex" />
         <RefreshButton />
         <NotificationBell />
 

@@ -261,7 +261,7 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
     </div>
 
     <p v-if="error" class="bg-red-50 text-red-600 text-sm rounded-xl px-3 py-2">{{ error }}</p>
-    <div v-if="!d && !error" class="grid grid-cols-2 lg:grid-cols-6 gap-3">
+    <div v-if="!d && !error" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-3">
       <Skeleton v-for="i in 12" :key="i" class="h-24 rounded-card" />
       <Skeleton class="h-72 rounded-card col-span-2 lg:col-span-6" />
     </div>
@@ -273,7 +273,7 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
     <template v-if="d && k && p && opts">
       <div class="space-y-4 transition-opacity duration-200" :class="loading ? 'opacity-70' : ''">
         <!-- ===== KPI strip: every tile opens its own list ===== -->
-        <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
+        <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6 gap-3">
           <KpiTile label="فروش خالص" :value="k.net_rial" :prev="p.net_rial" :format="(n) => money(n)" :spark="spark('net_rial')" :accent="accent"
                    :sub="k.returns_rial ? `پس از ${money(k.returns_rial)} مرجوعی` : ''" action @click="openDetail('invoices')" />
           <KpiTile label="تعداد فاکتور" :value="k.invoices" :prev="p.invoices" :format="(n) => faNum(Math.round(n))" :spark="spark('invoices')" accent="#8b5cf6" action @click="openDetail('invoices')" />

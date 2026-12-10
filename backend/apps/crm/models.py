@@ -1094,6 +1094,16 @@ class ImportBatch(TimeStampedModel):
     date_to = models.DateField(null=True, blank=True)
     #: Warnings worth reading later — unknown salespeople, skipped rows.
     notes = models.JSONField(default=dict, blank=True)
+    #: What «بازگشت» needs to put the invoices back as they were before this
+    #: upload: codes it created, every invoice it changed or removed as it
+    #: stood before (serialized with its lines), customers it created. Kept
+    #: for the last few uploads of each book only; NULL = cannot be undone.
+    undo = models.JSONField(null=True, blank=True)
+    reverted_at = models.DateTimeField(null=True, blank=True)
+    reverted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
 
     class Meta:
         ordering = ("-created_at",)

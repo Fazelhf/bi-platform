@@ -302,6 +302,34 @@ class ProductionShiftInputTests(TestCase):
         self.assertEqual(_collect(self.period, only_approved=False).shifts, 2)
 
 
+class ProductionEntryAccessTests(TestCase):
+    """مدیر پشتیبانی sits in production but does not enter production figures."""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.period = DimPeriod.objects.create(jalali_year=1405, jalali_month=5)
+        U = get_user_model()
+        self.support = U.objects.create_user(
+            "support_mgr", password="Pass-12345!", role="manager", department="production",
+            job_title_fa="مدیر پشتیبانی")
+        self.prod = U.objects.create_user(
+            "prod_mgr_x", password="Pass-12345!", role="manager", department="production")
+
+    def test_support_manager_is_kept_out_of_the_entry_form_only(self):
+        from apps.accounts.modules import has
+
+        self.assertFalse(has(self.support, "production_entry"))
+        self.assertTrue(has(self.support, "production"))  # the dashboard stays
+        self.assertTrue(has(self.prod, "production_entry"))
+        self.client.force_authenticate(self.support)
+        self.assertEqual(self.client.get("/api/production/input/", {"period": self.period.pk}).status_code, 403)
+        self.client.force_authenticate(self.prod)
+        self.assertEqual(self.client.get("/api/production/input/", {"period": self.period.pk}).status_code, 200)
+
+
 class ProductionFormulaTests(TestCase):
     """شاخص, معادل وزنی, waste in kg, downtime in hours, print in metres, table 4 from table 1."""
 

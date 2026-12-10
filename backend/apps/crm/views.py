@@ -2999,9 +2999,26 @@ class ArpaImportView(GatedAPIView):
     def get(self, request):
         from apps.crm.models import ImportBatch, Review
 
+        batches = list(
+            ImportBatch.objects.filter(source=ImportBatch.Source.ARPA)
+            .select_related("uploaded_by", "reverted_by").defer("undo")[:40]
+        )
+        undoable = set(
+            ImportBatch.objects.filter(source=ImportBatch.Source.ARPA, undo__isnull=False)
+            .values_list("pk", flat=True)
+        )
+        # Only a book's newest upload still in force can be undone.
+        latest: dict[str, int] = {}
+        for b in batches:
+            if not b.reverted_at:
+                latest.setdefault(b.book, b.pk)
         rows = [
             {
                 "id": b.pk, "file_name": b.file_name, "book": b.book,
+                "can_revert": b.pk in undoable and latest.get(b.book) == b.pk,
+                "reverted_at": b.reverted_at.isoformat() if b.reverted_at else None,
+                "reverted_by": (getattr(b.reverted_by, "display_name_fa", "")
+                                or getattr(b.reverted_by, "username", "")) if b.reverted_by_id else "",
                 "book_display": b.get_book_display(), "at": b.created_at.isoformat(),
                 "by": getattr(b.uploaded_by, "display_name_fa", "") or getattr(b.uploaded_by, "username", ""),
                 "rows": b.rows, "created": b.created, "updated": b.updated,
@@ -3010,7 +3027,7 @@ class ArpaImportView(GatedAPIView):
                 "date_from": jalali_str(b.date_from) if b.date_from else "",
                 "date_to": jalali_str(b.date_to) if b.date_to else "",
             }
-            for b in ImportBatch.objects.filter(source=ImportBatch.Source.ARPA).select_related("uploaded_by")[:40]
+            for b in batches
         ]
         return Response({
             "imports": rows,
@@ -3035,6 +3052,24 @@ class ArpaImportView(GatedAPIView):
         except ArpaFileError as exc:
             return Response({"detail": str(exc)}, status=400)
         return Response(result)
+
+
+class ArpaImportRevertView(GatedAPIView):
+    """POST — «بازگشت»: undo one آرپا upload, putting the invoices back as before it."""
+
+    permission_classes = [SystemAdminOnly]
+
+    def post(self, request, pk):
+        from apps.crm.arpa_import import RevertError, revert
+        from apps.crm.models import ImportBatch
+
+        batch = ImportBatch.objects.filter(pk=pk, source=ImportBatch.Source.ARPA).first()
+        if batch is None:
+            return Response({"detail": "ورود پیدا نشد."}, status=404)
+        try:
+            return Response(revert(batch, request.user))
+        except RevertError as exc:
+            return Response({"detail": str(exc)}, status=400)
 
 
 class SuspectInvoiceView(GatedAPIView):

@@ -4,6 +4,7 @@ from django.db.models import F, Sum
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -532,6 +533,17 @@ ROLL_SOURCE = {"prod-57": "actual_pos", "prod-79": "actual_journal",
                "prod-receipt": "actual_receipt", "prod-print": "print_sqm"}
 
 
+class ProductionEntryModule(BasePermission):
+    """«ورود اطلاعات تولید» as a module: closed by default for مدیر پشتیبانی."""
+
+    message = "ورود اطلاعات تولید برای شما باز نیست."
+
+    def has_permission(self, request, view):
+        from apps.accounts.modules import has
+
+        return has(request.user, "production_entry")
+
+
 class ProductionInputView(APIView):
     """
     One endpoint that mirrors the production workbook's four input tables:
@@ -540,7 +552,7 @@ class ProductionInputView(APIView):
     GET returns everything for a period; POST upserts everything at once.
     """
 
-    permission_classes = [DepartmentEntryPermission]
+    permission_classes = [DepartmentEntryPermission, ProductionEntryModule]
     entry_department = "production"
 
     def _bench(self, period):

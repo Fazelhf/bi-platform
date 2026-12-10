@@ -1,0 +1,1 @@
+import{j as i,q as r}from"./vue-DWBKqlRN.js";function o(a){const e=window.matchMedia(a),n=i(e.matches),t=()=>n.value=e.matches;return e.addEventListener("change",t),r(()=>e.removeEventListener("change",t)),n}function u(){return o("(min-width: 768px)")}function c(){return o("(max-width: 639px)")}export{c as a,u};

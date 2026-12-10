@@ -9,6 +9,7 @@
  * API would answer 403.
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { useWide } from "@/composables/useWide";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { useAdminStore } from "@/stores/admin";
 import { useAuthStore } from "@/stores/auth";
@@ -29,7 +30,10 @@ const router = useRouter();
 
 usePresence();
 
-const collapsed = ref(localStorage.getItem("adminRailCollapsed") === "1");
+const railCollapsed = ref(localStorage.getItem("adminRailCollapsed") === "1");
+/** Icons-only is a computer thing: the phone drawer always shows labels. */
+const wide = useWide();
+const collapsed = computed(() => railCollapsed.value && wide.value);
 const mobileOpen = ref(false);
 const paletteOpen = ref(false);
 
@@ -89,8 +93,8 @@ function go(name: string) {
 }
 
 function toggleRail() {
-  collapsed.value = !collapsed.value;
-  localStorage.setItem("adminRailCollapsed", collapsed.value ? "1" : "0");
+  railCollapsed.value = !railCollapsed.value;
+  localStorage.setItem("adminRailCollapsed", railCollapsed.value ? "1" : "0");
 }
 
 // ---- keyboard shortcuts (power users) ----
@@ -145,14 +149,14 @@ const { scrolled } = useIosNavbar();
   <div class="min-h-screen bg-canvas md:flex md:gap-4 md:p-4" dir="rtl">
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 bg-black/40 z-40 md:hidden"
+      class="fixed inset-0 bg-black/40 z-[99] md:hidden"
       @click="mobileOpen = false"
     ></div>
 
     <!-- ===== Rail ===== -->
     <aside
       class="app-sidebar app-sidebar--dark bg-panel text-white flex flex-col shrink-0 transition-transform duration-200
-             fixed inset-y-0 right-0 z-50 w-64 h-screen
+             fixed inset-y-0 right-0 z-[100] w-72 max-w-[85vw] md:max-w-none pb-[env(safe-area-inset-bottom)] md:pb-0 h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:h-[calc(100vh-2rem)]"
       :class="[
         collapsed ? 'md:w-[74px]' : 'md:w-64',

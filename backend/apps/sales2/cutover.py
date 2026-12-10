@@ -331,6 +331,11 @@ def _refresh(doc: SalesDocument, inv: SalesInvoice, report: Report) -> None:
         # «بازاریاب بدون پورسانت» now reads as «فروش بدون بازاریاب».
         doc.salesperson_id = inv.owner_id
         doc.save(update_fields=["salesperson", "updated_at"])
+    if (inv.channel or "") != doc.channel:
+        # A manager's ruling, or the import's rule that a single-channel
+        # کارشناس decides the channel, moved it; the dashboards read it here.
+        doc.channel = inv.channel or ""
+        doc.save(update_fields=["channel", "updated_at"])
     if (doc.net_rial, doc.vat_rial, doc.total_rial) == (net, vat, total) and doc.due_date == inv.due_date:
         return
     doc.net_rial, doc.vat_rial, doc.total_rial = net, vat, total

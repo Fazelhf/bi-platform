@@ -303,7 +303,7 @@ const router = createRouter({
           path: "production/entry",
           name: "production-entry",
           component: () => import("@/views/ProductionInputView.vue"),
-          meta: { module: "production", department: "production" },
+          meta: { module: "production_entry", department: "production" },
         },
 
         // --- مالی: cash in / cash out, and the credit behind some of it ---
@@ -693,6 +693,9 @@ function sentHome(to: { name?: unknown }) {
   const auth = useAuthStore();
   const home = homeRouteFor(auth.department);
   const mod = router.resolve({ name: home }).meta.module as string | undefined;
+  // Production whose entry form is closed (مدیر پشتیبانی) lands on the dashboard.
+  if (home === "production-entry" && mod && !auth.hasModule(mod) && auth.hasModule("production")
+      && to.name !== "production-dashboard") return { name: "production-dashboard" };
   if (home === to.name || (mod && !auth.hasModule(mod))) return { name: "profile-me" };
   return { name: home };
 }

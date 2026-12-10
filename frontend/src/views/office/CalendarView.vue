@@ -11,6 +11,7 @@ import { store } from "@/lib/storage";
 import { apiError } from "@/components/crm/formError";
 import { confirm, toast } from "@/composables/useUi";
 import NavIcon from "@/components/NavIcon.vue";
+import { usePhone } from "@/composables/useWide";
 import { MONTH_NAMES, faDigits, isoToJalali, jalaliToIso, monthLength, todayIso } from "@/utils/jalali";
 import EventDialog from "@/components/office/calendar/EventDialog.vue";
 import CalendarSettingsPanel from "@/components/office/calendar/CalendarSettingsPanel.vue";
@@ -57,6 +58,15 @@ const today = ref(todayIso());
 const cursor = ref(today.value);
 const view = ref<View>((store.get("calendar.view") as View) || "week");
 watch(view, (v) => store.set("calendar.view", v));
+
+/**
+ * On a phone the week and year grids do not fit: the calendar reads like a
+ * phone calendar instead — a month of dots, the chosen day's list under it.
+ */
+const phone = usePhone();
+const PHONE_VIEWS: View[] = ["day", "month", "agenda", "invites"];
+const viewList = computed(() => (phone.value ? VIEWS.filter((v) => PHONE_VIEWS.includes(v.id)) : VIEWS));
+watch(phone, (p) => { if (p && !PHONE_VIEWS.includes(view.value)) view.value = "month"; }, { immediate: true });
 
 /** The window the current view draws, [from, to). */
 const window_ = computed(() => {
@@ -554,13 +564,13 @@ const chipTitle = (e: CalendarEvent) =>
         <button class="rounded-lg px-3 py-1.5 border border-slate-200 hover:bg-slate-50 text-sm" @click="cursor = today">امروز</button>
         <button class="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center" aria-label="قبلی" @click="shift(-1)"><NavIcon name="chevron" :size="18" class="rotate-180" /></button>
         <button class="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center" aria-label="بعدی" @click="shift(1)"><NavIcon name="chevron" :size="18" /></button>
-        <h2 class="text-lg font-bold text-ink">{{ title }}</h2>
-        <span v-if="data && view !== 'day' && view !== 'invites'" class="text-xs text-slate-500" :title="workdayHint">{{ faDigits(workdayCount) }} روز کاری</span>
+        <h2 class="text-base sm:text-lg font-bold text-ink">{{ title }}</h2>
+        <span v-if="data && view !== 'day' && view !== 'invites'" class="hidden sm:inline text-xs text-slate-500" :title="workdayHint">{{ faDigits(workdayCount) }} روز کاری</span>
         <span v-if="loading" class="text-xs text-slate-400">…</span>
         <span class="flex-1"></span>
-        <div class="relative">
+        <div class="relative w-full sm:w-auto order-last sm:order-none">
           <NavIcon name="search" :size="15" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-          <input v-model="q" placeholder="جستجوی برنامه" class="bg-slate-100 rounded-xl pr-8 pl-3 py-1.5 text-sm w-44 focus:w-60 transition-all focus:outline-none" />
+          <input v-model="q" placeholder="جستجوی برنامه" class="bg-slate-100 rounded-xl pr-8 pl-3 py-2 sm:py-1.5 text-base sm:text-sm w-full sm:w-44 sm:focus:w-60 transition-all focus:outline-none" />
           <ul v-if="results.length" class="absolute z-30 left-0 mt-1 w-72 max-w-[calc(100vw-3rem)] bg-surface rounded-xl shadow-pop max-h-80 overflow-y-auto text-sm">
             <li v-for="e in results" :key="e.id">
               <button class="w-full text-right px-3 py-2 hover:bg-slate-50 flex gap-2 items-center" @click="pick(e)">
@@ -571,11 +581,11 @@ const chipTitle = (e: CalendarEvent) =>
             </li>
           </ul>
         </div>
-        <div class="flex rounded-xl bg-slate-100 p-0.5 text-sm">
-          <button v-for="v in VIEWS" :key="v.id" class="rounded-lg px-3 py-1 transition"
+        <div class="flex rounded-xl bg-slate-100 p-0.5 text-sm w-full sm:w-auto order-last sm:order-none">
+          <button v-for="v in viewList" :key="v.id" class="flex-1 sm:flex-none rounded-lg px-3 py-1.5 sm:py-1 transition whitespace-nowrap"
                   :class="view === v.id ? 'bg-surface shadow text-ink font-semibold' : 'text-slate-500'" @click="view = v.id">{{ v.label }}</button>
         </div>
-        <button class="w-9 h-9 rounded-full hover:bg-slate-100 text-slate-600 flex items-center justify-center" aria-label="دریافت ICS" title="خروجی تقویم من (ICS) برای Outlook / Google" @click="exportIcs"><NavIcon name="download" :size="18" /></button>
+        <button class="hidden sm:flex w-9 h-9 rounded-full hover:bg-slate-100 text-slate-600 items-center justify-center" aria-label="دریافت ICS" title="خروجی تقویم من (ICS) برای Outlook / Google" @click="exportIcs"><NavIcon name="download" :size="18" /></button>
         <button class="w-9 h-9 rounded-full hover:bg-slate-100 text-slate-600 flex items-center justify-center" aria-label="تنظیمات تقویم" title="تنظیمات تقویم" @click="showSettings = true"><NavIcon name="settings" :size="19" /></button>
         <button v-if="canWrite" class="lg:hidden bg-panel text-white rounded-xl px-3 py-1.5 text-sm" @click="create(cursor)">+ برنامه</button>
       </div>
@@ -645,6 +655,44 @@ const chipTitle = (e: CalendarEvent) =>
           </div>
         </div>
       </div>
+
+      <!-- Month, phone: a month of dots, then the chosen day's list -->
+      <template v-else-if="view === 'month' && phone">
+        <div class="office-card p-2">
+          <div class="grid grid-cols-7 text-center">
+            <span v-for="w in WEEKDAYS_SHORT" :key="w" class="text-[11px] text-slate-400 py-1.5">{{ w }}</span>
+            <button v-for="d in monthCells" :key="d" class="relative h-11 flex flex-col items-center justify-start pt-1"
+                    :class="isoToJalali(d)!.jm !== curMonth ? 'opacity-35' : ''" @click="cursor = d">
+              <span class="w-8 h-8 rounded-full grid place-items-center text-[15px]"
+                    :class="d === cursor ? 'bg-panel text-white font-bold' : d === today ? 'bg-sky-100 text-sky-700 font-bold' : isOff(d) ? 'text-rose-500' : 'text-ink'">{{ dayNum(d) }}</span>
+              <span class="flex gap-0.5 h-1.5 mt-0.5">
+                <span v-for="e in on(d).slice(0, 3)" :key="e.key" class="w-1.5 h-1.5 rounded-full" :style="{ background: e.color }"></span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="office-card">
+          <div class="flex items-center gap-2 px-4 pt-3 pb-2">
+            <b class="text-ink">{{ WEEKDAYS[weekdayOf(cursor)] }} {{ dayNum(cursor) }} {{ MONTH_NAMES[isoToJalali(cursor)!.jm - 1] }}</b>
+            <span v-if="info(cursor)?.off" class="text-xs text-rose-500 truncate">{{ info(cursor)!.off }}</span>
+            <span class="flex-1"></span>
+            <button v-if="canWrite" class="text-sm text-sky-600 py-1" @click="create(cursor)">+ برنامه</button>
+          </div>
+          <div class="divide-y divide-slate-100">
+            <button v-for="e in on(cursor)" :key="`${e.key}-p`" class="w-full flex items-stretch gap-3 text-right px-4 py-3 active:bg-slate-50" @click="openEvent(e)">
+              <span class="w-1 rounded-full shrink-0" :style="{ background: e.color }"></span>
+              <span class="flex-1 min-w-0">
+                <span class="block text-ink truncate" :class="rsvp(e) === 'declined' ? 'line-through opacity-60' : ''">{{ e.title }}</span>
+                <span class="block text-xs text-slate-500 truncate">
+                  {{ isTimed(e) ? `${timeOf(e.start)} – ${timeOf(e.end)}` : "تمام روز" }}<template v-if="e.location"> · {{ e.location }}</template> · {{ e.calendar_name }}
+                </span>
+              </span>
+              <span v-if="e.priority === 'urgent'" class="self-center text-[11px] rounded-full px-2 py-0.5 bg-rose-100 text-rose-700">فوری</span>
+            </button>
+            <p v-if="!on(cursor).length" class="px-4 pb-4 pt-1 text-sm text-slate-400">برنامه‌ای برای این روز نیست.</p>
+          </div>
+        </div>
+      </template>
 
       <!-- Month -->
       <div v-else-if="view === 'month'" class="office-card p-2 overflow-x-auto">
@@ -728,15 +776,15 @@ const chipTitle = (e: CalendarEvent) =>
 
       <!-- Agenda -->
       <div v-else class="office-card divide-y divide-slate-100">
-        <div v-for="g in agenda" :key="g.d" class="flex gap-4 p-3">
-          <button class="w-20 shrink-0 text-right" @click="goDay(g.d)">
+        <div v-for="g in agenda" :key="g.d" class="flex gap-3 sm:gap-4 p-3">
+          <button class="w-14 sm:w-20 shrink-0 text-right" @click="goDay(g.d)">
             <div class="text-2xl font-bold" :class="g.d === today ? 'text-sky-600' : 'text-ink'">{{ dayNum(g.d) }}</div>
             <div class="text-xs text-slate-500">{{ MONTH_NAMES[isoToJalali(g.d)!.jm - 1] }} · {{ WEEKDAYS[weekdayOf(g.d)] }}</div>
           </button>
           <div class="flex-1 space-y-1.5">
             <button v-for="e in g.list" :key="`${e.key}-${g.d}`" class="w-full flex items-center gap-3 text-right rounded-lg px-2 py-1.5 hover:bg-slate-50 text-sm" @click="openEvent(e)">
               <span class="w-3 h-3 rounded-full shrink-0" :style="{ background: e.color }"></span>
-              <span class="w-28 shrink-0 text-xs text-slate-500">{{ isTimed(e) ? `${timeOf(e.start)} – ${timeOf(e.end)}` : "تمام روز" }}</span>
+              <span class="w-20 sm:w-28 shrink-0 text-[11px] sm:text-xs text-slate-500">{{ isTimed(e) ? `${timeOf(e.start)} – ${timeOf(e.end)}` : "تمام روز" }}</span>
               <span class="flex-1 truncate">{{ e.title }}<span v-if="e.location" class="text-slate-400"> · {{ e.location }}</span></span>
               <span v-if="e.priority !== 'normal'" class="text-[11px] rounded-full px-2 py-0.5" :class="e.priority === 'urgent' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'">{{ PRIORITY_LABELS[e.priority] }}</span>
               <span class="text-[11px] text-slate-400 hidden sm:inline">{{ e.calendar_name }}</span>

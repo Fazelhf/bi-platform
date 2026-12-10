@@ -604,7 +604,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
     <!-- Mobile backdrop -->
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 bg-black/40 z-40 md:hidden"
+      class="fixed inset-0 bg-black/40 z-[99] md:hidden"
       @click="mobileOpen = false"
     ></div>
 
@@ -612,7 +612,7 @@ onBeforeUnmount(() => window.clearInterval(badgeTimer));
     <aside
       data-tour="sidebar"
       class="app-sidebar bg-surface shadow-soft flex flex-col shrink-0 transition-transform duration-200
-             fixed inset-y-0 right-0 z-50 w-64 rounded-none h-screen
+             fixed inset-y-0 right-0 z-[100] w-72 max-w-[85vw] md:max-w-none pb-[env(safe-area-inset-bottom)] md:pb-0 rounded-none h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:h-[calc(100vh-2rem)]"
       :class="[
         collapsed ? 'md:w-[76px]' : 'md:w-64',

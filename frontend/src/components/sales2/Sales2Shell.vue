@@ -9,6 +9,7 @@
  * route guard and the API (apps.sales2.permissions) both say so.
  */
 import { computed, ref } from "vue";
+import { useWide } from "@/composables/useWide";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
 import { usePresence } from "@/composables/usePresence";
@@ -29,7 +30,10 @@ const router = useRouter();
 
 usePresence();
 
-const collapsed = ref(localStorage.getItem("sales2RailCollapsed") === "1");
+const railCollapsed = ref(localStorage.getItem("sales2RailCollapsed") === "1");
+/** Icons-only is a computer thing: the phone drawer always shows labels. */
+const wide = useWide();
+const collapsed = computed(() => railCollapsed.value && wide.value);
 const mobileOpen = ref(false);
 
 /** The documents in the order a sale produces them, then the files they draw on. */
@@ -77,8 +81,8 @@ const userMenuRoot = ref<HTMLElement | null>(null);
 useClickOutside(userMenuRoot, () => (userMenu.value = false));
 
 function toggleRail() {
-  collapsed.value = !collapsed.value;
-  localStorage.setItem("sales2RailCollapsed", collapsed.value ? "1" : "0");
+  railCollapsed.value = !railCollapsed.value;
+  localStorage.setItem("sales2RailCollapsed", railCollapsed.value ? "1" : "0");
 }
 
 function go(name: string) {
@@ -97,12 +101,12 @@ const ui = useUiStore();
 
 <template>
   <div class="min-h-screen md:flex md:gap-4 md:p-4" dir="rtl">
-    <div v-if="mobileOpen" class="fixed inset-0 bg-black/40 z-40 md:hidden" @click="mobileOpen = false"></div>
+    <div v-if="mobileOpen" class="fixed inset-0 bg-black/40 z-[99] md:hidden" @click="mobileOpen = false"></div>
 
     <!-- ===== Rail ===== -->
     <aside
       class="app-sidebar bg-surface flex flex-col shrink-0 transition-transform duration-200
-             fixed inset-y-0 right-0 z-50 w-64 h-screen
+             fixed inset-y-0 right-0 z-[100] w-72 max-w-[85vw] md:max-w-none pb-[env(safe-area-inset-bottom)] md:pb-0 h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:shadow-soft md:h-[calc(100vh-2rem)]"
       :class="[
         collapsed ? 'md:w-[74px]' : 'md:w-64',
@@ -166,13 +170,13 @@ const ui = useUiStore();
         <button class="md:hidden text-slate-500 p-1" aria-label="منو" @click="mobileOpen = true">
           <NavIcon name="grid" :size="22" />
         </button>
-        <h1 class="font-bold text-ink">{{ pageTitle }}</h1>
+        <h1 class="font-bold text-ink whitespace-nowrap truncate min-w-0">{{ pageTitle }}</h1>
         <span class="hidden sm:inline-flex items-center text-[11px] bg-amber-50 text-amber-700 rounded-full px-2.5 py-1 shrink-0">
           آزمایشی · فقط مدیر سامانه
         </span>
         <!-- The spacer doubles as the iOS skin's desktop tab slot (IosTabBar). -->
         <div class="flex-1 ios-tabslot"></div>
-        <ThemePicker />
+        <ThemePicker class="hidden sm:inline-flex" />
         <RefreshButton />
         <NotificationBell />
         <div ref="userMenuRoot" class="relative shrink-0">

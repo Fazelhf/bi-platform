@@ -19,6 +19,7 @@
  * the workspace answers «چیزی هست؟» without a click.
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useWide } from "@/composables/useWide";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { workApi } from "@/api/officeWork";
 import { socialApi, type TeamMember } from "@/api/social";
@@ -44,7 +45,10 @@ const router = useRouter();
 
 usePresence();
 
-const collapsed = ref(localStorage.getItem("officeRailCollapsed") === "1");
+const railCollapsed = ref(localStorage.getItem("officeRailCollapsed") === "1");
+/** Icons-only is a computer thing: the phone drawer always shows labels. */
+const wide = useWide();
+const collapsed = computed(() => railCollapsed.value && wide.value);
 const mobileOpen = ref(false);
 const section = computed(() => sectionFor(route.name as string));
 
@@ -98,8 +102,8 @@ const userMenuRoot = ref<HTMLElement | null>(null);
 useClickOutside(userMenuRoot, () => (userMenu.value = false));
 
 function toggleRail() {
-  collapsed.value = !collapsed.value;
-  localStorage.setItem("officeRailCollapsed", collapsed.value ? "1" : "0");
+  railCollapsed.value = !railCollapsed.value;
+  localStorage.setItem("officeRailCollapsed", railCollapsed.value ? "1" : "0");
 }
 
 function go(name: string) {
@@ -128,14 +132,14 @@ const tabItems = computed(() =>
   >
     <div
       v-if="mobileOpen"
-      class="fixed inset-0 bg-black/40 z-40 md:hidden"
+      class="fixed inset-0 bg-black/40 z-[99] md:hidden"
       @click="mobileOpen = false"
     ></div>
 
     <!-- ===== Rail ===== -->
     <aside
       class="app-sidebar bg-surface flex flex-col shrink-0 transition-transform duration-200
-             fixed inset-y-0 right-0 z-50 w-64 h-screen
+             fixed inset-y-0 right-0 z-[100] w-72 max-w-[85vw] md:max-w-none pb-[env(safe-area-inset-bottom)] md:pb-0 h-screen
              md:sticky md:top-4 md:z-auto md:rounded-card md:shadow-soft md:h-[calc(100vh-2rem)]"
       :class="[
         collapsed ? 'md:w-[74px]' : 'md:w-64',
@@ -292,7 +296,7 @@ const tabItems = computed(() =>
           <div id="office-actions" class="flex items-center gap-2"></div>
 
           <TourButton :page-title="section.label" />
-          <ThemePicker />
+          <ThemePicker class="hidden sm:inline-flex" />
           <RefreshButton />
           <span data-tour="office-bell" class="inline-flex"><NotificationBell /></span>
 
