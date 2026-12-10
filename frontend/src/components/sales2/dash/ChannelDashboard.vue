@@ -266,10 +266,6 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
       <Skeleton class="h-72 rounded-card col-span-2 lg:col-span-6" />
     </div>
 
-    <div v-if="channel === 'b2b'" class="bg-amber-50 text-amber-800 text-xs rounded-xl px-4 py-2.5">
-      فروش B2B هنوز با آرپا مغایرت دارد و در حال تطبیق است؛ ارقام این تب را با احتیاط بخوانید.
-    </div>
-
     <template v-if="d && k && p && opts">
       <div class="space-y-4 transition-opacity duration-200" :class="loading ? 'opacity-70' : ''">
         <!-- ===== KPI strip: every tile opens its own list ===== -->

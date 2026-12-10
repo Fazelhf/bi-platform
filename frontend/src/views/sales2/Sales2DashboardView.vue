@@ -49,7 +49,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeMenu));
     <div class="flex items-start justify-between gap-3">
       <div>
         <h1 class="text-xl font-extrabold text-ink">داشبورد فروش</h1>
-        <p class="text-xs text-slate-400 mt-0.5">همه‌ی ارقام از فاکتورهای آرپا؛ فروش بدون بازاریاب جزو فروش همکار است. روی هر عدد و نمودار بزنید تا جزئیاتش باز شود.</p>
+        <p class="text-xs text-slate-400 mt-0.5">همه‌ی ارقام از فاکتورهای آرپا؛ فروش بدون بازاریاب جزو فروش همکار است. B2B و بانکی با مالیات (فقط دفتر اصلی؛ رول مارکت مالیات ندارد)، همکار بدون مالیات — مثل فروش ۱. روی هر عدد و نمودار بزنید تا جزئیاتش باز شود.</p>
       </div>
       <div class="old-menu relative shrink-0">
         <button class="text-xs text-slate-500 hover:text-ink border border-slate-200 bg-surface rounded-lg px-2.5 py-1.5"

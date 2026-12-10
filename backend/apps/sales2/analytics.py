@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Min, Sum
+from django.db.models import Case, Count, DecimalField, ExpressionWrapper, F, Min, Sum, When
 
 from apps.core import jalali
 from apps.sales2 import services
@@ -35,6 +35,17 @@ ZERO = Decimal(0)
 
 CHANNELS = ("team", "b2b", "organizational")
 CHANNEL_LABELS = {"team": "فروش همکار", "b2b": "فروش B2B", "organizational": "فروش بانکی"}
+#: Channels whose sales are counted as «مبلغ برگه» (`total_rial`), exactly
+#: as فروش ۱ enters and checks them against آرپا; همکار stays «مبلغ فروش»
+#: (net). «مبلغ برگه» is VAT included on دفتر اصلی and equal to the net on
+#: رول مارکت, which charges no VAT — so a B2B/بانکی sale carries VAT only when
+#: it was booked in دفتر اصلی. Every «فروش» figure below — `net_rial` in the
+#: rows — is on this basis, so B2B here is the same number as in فروش ۱.
+#: Margin and cost coverage stay on the VAT-free figure (`pure_net`).
+GROSS_CHANNELS = ("b2b", "organizational")
+_SALE = Case(When(channel__in=GROSS_CHANNELS, then=F("total_rial")), default=F("net_rial"))
+_LINE_SALE = Case(When(document__channel__in=GROSS_CHANNELS, then=F("total_rial")),
+                  default=F("net_rial"))
 #: Under this share of sales carrying a cost, a margin would be a guess.
 MIN_COST_COVERAGE = 50.0
 
@@ -150,8 +161,18 @@ INV_FIELDS = ("id", "number", "doc_date", "channel", "salesperson_id",
               "net_rial", "total_rial", "cost_rial")
 
 
+def _rows(qs) -> list[dict]:
+    """Invoice rows, `net_rial` on the channel's basis (see `GROSS_CHANNELS`)."""
+    out = list(qs.values(*INV_FIELDS))
+    for i in out:
+        i["pure_net"] = i["net_rial"]
+        if i["channel"] in GROSS_CHANNELS:
+            i["net_rial"] = i["total_rial"]
+    return out
+
+
 def _invoices(start, end, channel, rep, province) -> list[dict]:
-    return list(_docs(Kind.INVOICE, start, end, channel, rep, province).values(*INV_FIELDS))
+    return _rows(_docs(Kind.INVOICE, start, end, channel, rep, province))
 
 
 def _first_purchase(customer_ids) -> dict[int, date]:
@@ -265,7 +286,7 @@ def _headline(rng: Range, channel, rep, province, invs=None) -> dict:
     invs = invs if invs is not None else _invoices(start, end, channel, rep, province)
     net = sum((i["net_rial"] for i in invs), ZERO)
     returns = _docs(Kind.RETURN, start, end, channel, rep, province) \
-        .aggregate(s=Sum("net_rial"))["s"] or ZERO
+        .aggregate(s=Sum(_SALE))["s"] or ZERO
     customers = {i["customer_id"] for i in invs}
     firsts = _first_purchase(customers)
     new = sum(1 for c in customers if firsts.get(c) and firsts[c] >= start)
@@ -273,7 +294,7 @@ def _headline(rng: Range, channel, rep, province, invs=None) -> dict:
     costs = _line_costs([i["id"] for i in invs])
     costed_net = sum((n for n, _ in costs.values()), ZERO)
     cost = sum((c for _, c in costs.values()), ZERO)
-    coverage = _pct(costed_net, net) or 0.0
+    coverage = _pct(costed_net, sum((i["pure_net"] for i in invs), ZERO)) or 0.0
     margin = _pct(costed_net - cost, costed_net) if coverage >= MIN_COST_COVERAGE else None
 
     inv_filter = _docs(Kind.INVOICE, date(2000, 1, 1), end, channel, rep, province)
@@ -353,8 +374,9 @@ def report(rng: Range, channel: str = "all", rep: int | None = None,
         r = reps.setdefault(i["salesperson_id"], {
             "id": i["salesperson_id"], "name": i["salesperson__full_name_fa"] or "بدون کارشناس",
             "net": ZERO, "invoices": 0, "customers": set(), "new": set(),
-            "costed": ZERO, "cost": ZERO})
+            "costed": ZERO, "cost": ZERO, "pure": ZERO})
         r["net"] += i["net_rial"]
+        r["pure"] += i["pure_net"]
         r["invoices"] += 1
         r["customers"].add(i["customer_id"])
         if firsts.get(i["customer_id"]) and firsts[i["customer_id"]] >= start:
@@ -370,16 +392,17 @@ def report(rng: Range, channel: str = "all", rep: int | None = None,
         missing = [rid for rid in t_rep if rid not in reps and t_rep[rid]]
         for e in DimEmployee.objects.filter(id__in=missing).values("id", "full_name_fa"):
             reps[e["id"]] = {"id": e["id"], "name": e["full_name_fa"], "net": ZERO, "invoices": 0,
-                             "customers": set(), "new": set(), "costed": ZERO, "cost": ZERO}
+                             "customers": set(), "new": set(), "costed": ZERO, "cost": ZERO,
+                             "pure": ZERO}
     rolls_by_rep = {
         r["document__salesperson_id"]: (r["q"] or ZERO, r["n"] or ZERO)
         for r in SalesDocumentLine.objects.filter(document_id__in=[i["id"] for i in invs], unit="رول")
-        .values("document__salesperson_id").annotate(q=Sum("quantity"), n=Sum("net_rial"))
+        .values("document__salesperson_id").annotate(q=Sum("quantity"), n=Sum(_LINE_SALE))
     }
     rep_rows = []
     for rid, r in reps.items():
         rq, rn = rolls_by_rep.get(rid, (ZERO, ZERO))
-        coverage = _pct(r["costed"], r["net"]) or 0
+        coverage = _pct(r["costed"], r["pure"]) or 0
         ok = coverage >= MIN_COST_COVERAGE
         c = calls.get(rid, [0, 0])
         rep_rows.append({
@@ -438,7 +461,7 @@ def report(rng: Range, channel: str = "all", rep: int | None = None,
     merged: dict[tuple, dict] = {}
     for r in (SalesDocumentLine.objects.filter(document_id__in=[i["id"] for i in invs])
               .values("product__category__name_fa", "product_name", "unit")
-              .annotate(n=Sum("net_rial"), q=Sum("quantity"), c=Count("document", distinct=True),
+              .annotate(n=Sum(_LINE_SALE), q=Sum("quantity"), c=Count("document", distinct=True),
                         k=Count("document__customer", distinct=True))):
         key = (_cat(r["product__category__name_fa"]), r["product_name"], r["unit"])
         m = merged.setdefault(key, {"category": key[0], "name": key[1], "unit": key[2],
@@ -572,7 +595,7 @@ def invoice_list(rng: Range, channel: str = "all", rep: int | None = None,
             lines = lines.filter(product__category__name_fa__in=_cat_spellings(category)) if category != "سایر" \
                 else lines.filter(product__category__isnull=True)
         qs = qs.filter(id__in=lines.values("document_id"))
-    rows = list(qs.order_by("-doc_date", "-id").values(*INV_FIELDS))
+    rows = _rows(qs.order_by("-doc_date", "-id"))
     if weekday is not None:
         rows = [r for r in rows if jalali.weekday(r["doc_date"]) == weekday]
     total = sum((r["net_rial"] for r in rows), ZERO)
@@ -714,7 +737,7 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
                  "price_rial": _f(r["n"] / r["q"]) if r["q"] else None, "invoices": r["c"]}
                 for r in (SalesDocumentLine.objects.filter(document_id__in=[i["id"] for i in invs])
                           .values("product__category__name_fa", "product_name", "unit")
-                          .annotate(q=Sum("quantity"), n=Sum("net_rial"),
+                          .annotate(q=Sum("quantity"), n=Sum(_LINE_SALE),
                                     c=Count("document", distinct=True))
                           .order_by("-n"))]
         rolls = [r for r in rows if r["unit"] == "رول"]

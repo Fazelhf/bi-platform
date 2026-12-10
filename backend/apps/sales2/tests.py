@@ -1569,11 +1569,12 @@ class AnalyticsTests(Sales2Base):
 
     def test_blank_channel_counts_as_team(self):
         self.assertEqual(self.get(channel="team")["kpis"]["gross_rial"], 10000)
-        self.assertEqual(self.get(channel="b2b")["kpis"]["gross_rial"], 5000)
+        # B2B is counted «مبلغ برگه» — VAT included — as فروش ۱ enters it.
+        self.assertEqual(self.get(channel="b2b")["kpis"]["gross_rial"], 5500)
         everything = self.get()
-        self.assertEqual(everything["kpis"]["gross_rial"], 15000)
+        self.assertEqual(everything["kpis"]["gross_rial"], 15500)
         split = {c["key"]: c["net_rial"] for c in everything["channels"]}
-        self.assertEqual(split, {"team": 10000, "b2b": 5000, "organizational": 0})
+        self.assertEqual(split, {"team": 10000, "b2b": 5500, "organizational": 0})
 
     def test_rep_narrows_everything_and_lists_invoices(self):
         d = self.get(rep=self.rep.id)
