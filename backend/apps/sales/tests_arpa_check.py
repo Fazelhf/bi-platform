@@ -151,6 +151,26 @@ class ArpaCheckTests(APITestCase):
         self.entered(self.d1, 5_225)  # مبلغ برگه, VAT included
         self.assertEqual(self.day(self.get(), self.d1)["status"], "diff")
 
+    def test_banking_and_b2b_are_checked_with_vat(self):
+        # Their sheets are entered as «مبلغ برگه»: comparing against the net
+        # figure made every day a false ۱۰٪ difference.
+        for channel in ("organizational", "b2b"):
+            dept = periods.channel_department(channel)
+            periods.set_grain(self.month, dept, "day")
+            d1, d2 = periods.units_of(self.month, dept)[:2]
+            FactSalesMonthly.objects.all().delete()
+            SalesInvoice.objects.all().delete()
+            self.invoice(d1, 4_750, vat=475)
+            self.invoice(d2, -1_000, vat=-100, kind=SalesInvoice.Kind.RETURN)
+            FactSalesMonthly.objects.create(period=d1, employee=self.mahsa, channel=channel,
+                                            revenue_rial=D(5_225), status=ApprovalStatus.APPROVED)
+            data = self.get(channel=channel)
+            self.assertTrue(data["with_vat"], channel)
+            self.assertEqual(self.day(data, d1)["status"], "match", channel)
+            self.assertEqual(D(data["totals"]["arpa"]), D(5_225 - 1_100), channel)
+            self.assertEqual(D(data["customers"][0]["amount"]), D(4_125), channel)
+        self.assertFalse(self.get()["with_vat"])  # همکار stays net
+
     def test_only_this_persons_column_is_compared(self):
         self.entered(self.d1, 5_000)
         self.entered(self.d1, 99_000, employee=self.saba)

@@ -13,7 +13,9 @@ import { num, rial } from "@/utils/format";
  *     something on either side, the entered figure beside the invoices, and
  *     the invoices themselves one click away.
  *
- * Amounts are آرپا's «مبلغ فروش»: net of discount, VAT excluded. Exact Rial
+ * Amounts are on the basis the channel's sheet is entered in: «مبلغ فروش»
+ * (VAT excluded) for همکار, «مبلغ برگه» (VAT included) for بانکی and B2B —
+ * the server says which in `with_vat`. Exact Rial
  * figures, not «۱٫۲ میلیارد», wherever two numbers are being compared — a
  * rounded figure would hide exactly the difference this is here to show.
  */
@@ -76,6 +78,11 @@ const share = (v: unknown) => {
   const total = n(data.value?.totals.arpa);
   return total ? Math.round((n(v) / total) * 1000) / 10 : 0;
 };
+const basis = computed(() =>
+  data.value?.with_vat
+    ? { short: "با مالیات", long: "«مبلغ برگه» آرپا است: پس از تخفیف و با مالیات و عوارض" }
+    : { short: "بدون مالیات", long: "«مبلغ فروش» آرپا است: پس از تخفیف و بدون مالیات" },
+);
 
 function toggle(id: number) {
   const s = new Set(open.value);
@@ -99,7 +106,7 @@ function toggle(id: number) {
       <!-- What it adds up to -->
       <section class="px-5 pt-4 grid grid-cols-2 sm:grid-cols-4 gap-3" data-tour="arpa-totals">
         <div class="rounded-xl border border-brand-200 bg-brand-50/60 px-3.5 py-2.5">
-          <p class="text-[11px] text-slate-500">فروش طبق آرپا</p>
+          <p class="text-[11px] text-slate-500">فروش طبق آرپا ({{ basis.short }})</p>
           <p class="text-base font-bold text-brand-700 mt-0.5">{{ rial(n(data.totals.arpa)) }}</p>
           <p class="text-[10px] text-slate-400 ltr-nums mt-0.5">{{ exact(data.totals.arpa) }} ریال</p>
         </div>
@@ -150,7 +157,7 @@ function toggle(id: number) {
             <tr class="text-[11px] text-slate-400">
               <th class="text-right font-medium px-5 py-2">مشتری</th>
               <th class="text-right font-medium px-3 py-2">فاکتور</th>
-              <th class="text-right font-medium px-3 py-2">مبلغ فروش (بدون مالیات)</th>
+              <th class="text-right font-medium px-3 py-2">مبلغ فروش ({{ basis.short }})</th>
               <th class="text-right font-medium px-3 py-2">سهم</th>
               <th class="text-right font-medium px-3 py-2">آخرین فاکتور</th>
             </tr>
@@ -256,7 +263,7 @@ function toggle(id: number) {
       </template>
 
       <footer class="px-5 py-3 mt-2 border-t border-slate-100 text-[11px] text-slate-400 leading-5">
-        مبلغ‌ها «مبلغ فروش» آرپا است: پس از تخفیف و بدون مالیات؛ مرجوعی‌ها کسر شده‌اند.
+        مبلغ‌ها {{ basis.long }}؛ مرجوعی‌ها کسر شده‌اند.
         فروش سوری/مشکوک و فاکتورهای فی‌مابین حساب نشده‌اند.
         اختلاف تا {{ fa(data.tolerance_pct) }}٪ گرد کردن حساب می‌شود و «یکی است» نشان داده می‌شود.
       </footer>

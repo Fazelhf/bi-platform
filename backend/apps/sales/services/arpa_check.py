@@ -14,10 +14,13 @@ Two answers come out of it:
   weekly channel), the figure entered against the invoices issued in it, and
   whether they agree.
 
-The figure compared is آرپا's «مبلغ فروش» (`amount_rial`): net of discount,
-VAT excluded, returns negative. It is the same basis on every channel — a
-day entered with VAT shows as a difference, so it gets corrected rather than
-quietly accepted. Invoices that are not sales are left out exactly as every
+The figure compared is the one the channel's own sheet is entered in. فروش
+همکار is entered as آرپا's «مبلغ فروش» (`amount_rial`: net of discount, VAT
+excluded); فروش بانکی (PSP) and B2B are entered as «مبلغ برگه» (`total_rial`:
+the same with VAT). Comparing those two channels against the net figure made
+every one of their days a ۱۰٪ «مغایرت» that was not one, so each channel is
+checked on its own basis (`GROSS_CHANNELS`). Returns are negative either way.
+Invoices that are not sales are left out exactly as every
 other report leaves them out: فروش سوری / مشکوک (`counted()`) and billing to
 the sister company (`is_intercompany`).
 """
@@ -32,6 +35,19 @@ from apps.core.periods import channel_department, units_of
 #: Two figures «agree» when they differ by at most this share of the larger —
 #: room for rounding, not for a missing invoice.
 TOLERANCE = Decimal("0.01")
+
+#: Channels whose sheet is entered VAT included («مبلغ برگه»). Every other
+#: channel is entered net of VAT («مبلغ فروش»).
+GROSS_CHANNELS = frozenset({"organizational", "b2b"})
+
+
+def with_vat(channel: str) -> bool:
+    return channel in GROSS_CHANNELS
+
+
+def amount_of(inv, channel: str) -> Decimal:
+    """An invoice's figure on the basis `channel`'s sheet is entered in."""
+    return inv.total_rial if with_vat(channel) else inv.amount_rial
 
 
 def agree(entered: Decimal, arpa: Decimal) -> bool:
@@ -79,6 +95,10 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
     end = period.end_date or max(u.end_date for u in units if u.end_date)
 
     invoices = list(invoices_for(employee, start, end))
+    vat = with_vat(channel)
+
+    def amount(inv) -> Decimal:
+        return amount_of(inv, channel)
 
     # ---- who they sold to --------------------------------------------------
     buyers: dict[str, dict] = {}
@@ -89,7 +109,7 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
             "invoices": 0, "returns": 0, "amount": Decimal(0), "last": None,
         })
         row["invoices" if inv.kind == inv.Kind.SALE else "returns"] += 1
-        row["amount"] += inv.amount_rial
+        row["amount"] += amount(inv)
         row["last"] = max(row["last"], inv.issued_at) if row["last"] else inv.issued_at
     customers = sorted(buyers.values(), key=lambda r: (-r["amount"], r["name"]))
 
@@ -110,10 +130,10 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
     # pointed at, so whoever reconciles the day looks.
     twins = defaultdict(int)
     for inv in invoices:
-        twins[(inv.issued_at, _customer_key(inv)[0], inv.amount_rial)] += 1
+        twins[(inv.issued_at, _customer_key(inv)[0], amount(inv))] += 1
 
     def is_twin(inv) -> bool:
-        return twins[(inv.issued_at, _customer_key(inv)[0], inv.amount_rial)] > 1
+        return twins[(inv.issued_at, _customer_key(inv)[0], amount(inv))] > 1
 
     days = []
     for unit in units:
@@ -124,7 +144,7 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
             for inv in invs
         ]
         in_unit.sort(key=lambda i: (i.issued_at, i.number))
-        arpa = sum((i.amount_rial for i in in_unit), Decimal(0))
+        arpa = sum((amount(i) for i in in_unit), Decimal(0))
         fact = facts.get(unit.id)
         entered = fact["revenue"] if fact else Decimal(0)
         state = status_of(entered, arpa)
@@ -145,7 +165,7 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
                 {
                     "number": i.number, "date": i.issued_at.isoformat(),
                     "kind": i.kind, "customer": _customer_key(i)[1],
-                    "amount": i.amount_rial, "book": i.book,
+                    "amount": amount(i), "book": i.book,
                     "maybe_duplicate": is_twin(i),
                 }
                 for i in in_unit
@@ -156,7 +176,7 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
     for d in days:
         counts[d["status"]] += 1
     entered_total = sum((d["entered"] for d in days), Decimal(0))
-    arpa_total = sum((i.amount_rial for i in invoices), Decimal(0))
+    arpa_total = sum((amount(i) for i in invoices), Decimal(0))
     return {
         "employee": {"id": employee.id, "name": employee.full_name_fa},
         "period": {"id": period.id, "label": period.label,
@@ -164,6 +184,8 @@ def check(employee, period: DimPeriod, channel: str) -> dict:
         "channel": channel,
         "grain": units[0].kind if units else PeriodKind.MONTH,
         "tolerance_pct": float(TOLERANCE * 100),
+        # Which آرپا figure every amount here is: «مبلغ برگه» or «مبلغ فروش».
+        "with_vat": vat,
         "totals": {
             "arpa": arpa_total,
             "entered": entered_total,

@@ -12,6 +12,8 @@ export interface ArpaCheck {
   channel: string;
   grain: string;
   tolerance_pct: number;
+  /** true: amounts are «مبلغ برگه» (VAT included) — بانکی and B2B; false: «مبلغ فروش». */
+  with_vat?: boolean;
   totals: {
     arpa: Money; entered: Money; diff: Money; agree: boolean;
     invoices: number; returns: number; customers: number;
