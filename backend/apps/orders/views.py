@@ -163,6 +163,7 @@ def line_dict(l: OrderLine, user, detail=False) -> dict:
         out["events"] = [
             {"id": e.id, "action": e.action, "action_label": e.get_action_display(),
              "stage": e.stage, "actor": str(e.actor or ""), "as_role": e.as_role,
+             "actor_id": e.actor_id,
              "note": e.note, "changes": e.changes, "at": _d(e.at)}
             for e in l.events.all()
         ]
@@ -269,7 +270,16 @@ def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
             line.save(update_fields=["row"])
 
 
+class OrdersOrPlan(BasePermission):
+    message = "بخش سفارش‌ها برای شما باز نیست."
+
+    def has_permission(self, request, view):
+        return can_use(request.user) or can_plan(request.user)
+
+
 class MeView(Base):
+    permission_classes = [OrdersOrPlan]
+
     def get(self, request):
         u = request.user
         return Response({
@@ -280,6 +290,9 @@ class MeView(Base):
             "is_factory": roles.is_factory(u), "is_dispatcher": roles.is_dispatcher(u),
             "can_plan": can_plan(u),
             "sales_manager": _user(roles.sales_manager_for(u)) if can_create(u) else None,
+            # Who signs first, per channel the sheet can be in.
+            "sales_managers": {c: _user(roles.sales_manager_for(u, c)) for c in roles.channels_for(u)}
+            if can_create(u) else {},
             "sees_all": roles.sees_everything(u),
         })
 
@@ -293,6 +306,8 @@ PRESETS = {
 
 
 class OptionsView(Base):
+    permission_classes = [OrdersOrPlan]
+
     def get(self, request):
         from apps.production.models import DimMachine
 
@@ -309,7 +324,7 @@ class OptionsView(Base):
             "stages": [{"value": v, "label": l} for v, l in Stage.choices],
             "sources": [{"value": v, "label": l} for v, l in Source.choices],
             "presets": presets,
-            "marketers": [{"id": u.id, "name": str(u)} for u in marketers],
+            "marketers": [{"id": u.id, "name": str(u), "channels": roles.channels_for(u)} for u in marketers],
             "grammages": [48, 55, 60, 65, 70, 80],
         })
 
@@ -420,15 +435,45 @@ class SheetListView(Base):
             raise ValidationError({"channel": "کانال نامعتبر است."})
         sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300])
         _write_lines(sheet, data.get("lines") or [], u)
+        settle_channel(sheet, u, data.get("channel"))
         if data.get("submit"):
             workflow.submit(sheet, u)
         return Response(sheet_detail(sheet.pk, u), status=201)
 
 
+def settle_channel(sheet: OrderSheet, user, asked: str | None = None) -> None:
+    """
+    The sheet's channel is not picked: it is the channel of whoever sells.
+    A کارشناس or مدیر فروش sells in one channel — theirs. Someone outside
+    sales (مدیر سیستم, مدیرعامل) entering for a کارشناس gets the channel of
+    the rows' بازاریاب. Only while the sheet has not been sent.
+    """
+    if sheet.number:
+        return
+    mine = roles.channels_for(user)
+    channel = mine[0] if len(mine) == 1 else None
+    if channel is None:
+        marketer = next((l.marketer for l in sheet.lines.select_related("marketer").order_by("row")
+                         if l.marketer_id), None)
+        if marketer is not None:
+            theirs = roles.channels_for(marketer)
+            if len(theirs) == 1:
+                channel = theirs[0]
+    if channel is None and asked in SalesChannel.values:
+        channel = asked
+    if channel and channel != sheet.channel:
+        sheet.channel = channel
+        sheet.save(update_fields=["channel"])
+
+
 def sheet_detail(pk, user) -> dict:
     s = get_object_or_404(_sheet_qs(), pk=pk)
     lines = _line_qs().filter(sheet=s)
+    signers = set(LineEvent.objects.filter(line__sheet=s, action="approved").values_list("actor_id", flat=True))
     return {**sheet_summary(s), "lines": [line_dict(l, user, detail=True) for l in lines],
+            # Each signer's handwritten signature, once — for the printed form.
+            "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers)
+                           .exclude(signature_image="").values_list("pk", "signature_image")},
             "editable": any(l.stage in EDITABLE_STAGES for l in s.lines.all())
             and (s.created_by_id == user.pk or user.is_superuser)}
 
@@ -454,6 +499,7 @@ class SheetDetailView(Base):
         s.save()
         if "lines" in data:
             _write_lines(s, data["lines"], request.user)
+        settle_channel(s, request.user, data.get("channel"))
         if data.get("submit"):
             workflow.submit(s, request.user)
         return Response(sheet_detail(pk, request.user))
@@ -558,14 +604,29 @@ def _jobs_qs():
 
 
 def can_plan(user) -> bool:
-    """The production plan is the factory's and پشتیبانی's page, nobody else's."""
-    return roles.is_factory(user) or roles.is_support(user)
+    """The production plan: the factory's and پشتیبانی's page by default
+    (module «برنامه تولید»), opened or closed for anyone in دسترسی‌ها."""
+    from apps.accounts.modules import _production_plan, allows
+
+    return allows(user, "production_plan", _production_plan(user))
 
 
-class JobListView(Base):
+class PlanAccess(BasePermission):
+    message = "برنامه تولید برای شما باز نیست."
+
+    def has_permission(self, request, view):
+        return can_plan(request.user)
+
+
+class PlanBase(APIView):
+    """برنامه تولید is its own module: it does not need «سفارش‌ها» open."""
+    permission_classes = [PlanAccess]
+
+
+class JobListView(PlanBase):
     def get(self, request):
         if not can_plan(request.user):
-            raise PermissionDenied("برنامه تولید فقط برای کارخانه و پشتیبانی است.")
+            raise PermissionDenied("برنامه تولید برای شما باز نیست.")
         qs = _jobs_qs()
         p = request.query_params
         if p.get("status"):
@@ -583,7 +644,7 @@ class JobListView(Base):
         return Response([job_dict(j, with_line=True) for j in qs[:500]])
 
 
-class JobActionView(Base):
+class JobActionView(PlanBase):
     def post(self, request, pk, action):
         from apps.production.models import DimMachine
 

@@ -1,4 +1,5 @@
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -111,6 +112,43 @@ class MePasswordView(APIView):
         return Response({"ok": True, "detail": "رمز عبور تغییر کرد."})
 
 
+def valid_signature(sig: str) -> bool:
+    return sig.startswith(("data:image/png", "data:image/jpeg", "data:image/webp")) and len(sig) <= 400_000
+
+
+class SignatureView(APIView):
+    """
+    PUT/DELETE /api/auth/signature/<user_id>/ — مدیرعامل / مدیر سامانه puts
+    someone's signature on file for them ({"image": data-url}). Everyone can
+    also set their own on the profile page.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _target(self, request, user_id):
+        from apps.accounts.modules import can_manage
+
+        u = request.user
+        if u.pk != user_id and not can_manage(u):
+            raise PermissionDenied("فقط مدیرعامل یا مدیر سامانه امضای دیگران را ثبت می‌کند.")
+        return get_object_or_404(User, pk=user_id)
+
+    def put(self, request, user_id):
+        t = self._target(request, user_id)
+        sig = (request.data or {}).get("image") or ""
+        if not valid_signature(sig):
+            raise ValidationError("تصویر امضا نامعتبر یا بزرگ است.")
+        t.signature_image = sig
+        t.save(update_fields=["signature_image"])
+        return Response({"id": t.pk, "signature_image": t.signature_image})
+
+    def delete(self, request, user_id):
+        t = self._target(request, user_id)
+        t.signature_image = ""
+        t.save(update_fields=["signature_image"])
+        return Response({"id": t.pk, "signature_image": ""})
+
+
 class MeView(APIView):
     """The current user's identity + capabilities, for role-aware UI."""
 
@@ -132,8 +170,13 @@ class MeView(APIView):
             if img and (not img.startswith("data:image/") or len(img) > 300_000):
                 return Response({"avatar_image": "تصویر نامعتبر یا بزرگ است."}, status=400)
             u.avatar_image = img
+        if "signature_image" in request.data:
+            sig = request.data["signature_image"] or ""
+            if sig and not valid_signature(sig):
+                return Response({"signature_image": "تصویر امضا نامعتبر یا بزرگ است."}, status=400)
+            u.signature_image = sig
         u.save(update_fields=[
-            "display_name_fa", "job_title_fa", "phone", "avatar_color", "avatar_image",
+            "display_name_fa", "job_title_fa", "phone", "avatar_color", "avatar_image", "signature_image",
         ])
         return Response(self._payload(u))
 
@@ -152,6 +195,7 @@ class MeView(APIView):
             "initials": u.initials,
             "avatar_color": u.avatar_color,
             "avatar_image": u.avatar_image,
+            "signature_image": u.signature_image,
             "role": u.role,
             "department": u.department,
             "is_superuser": u.is_superuser,

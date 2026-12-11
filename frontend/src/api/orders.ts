@@ -12,7 +12,7 @@ export interface Allocation { factory: number; tehran: number; produce: number }
 
 export interface LineEvent {
   id: number; action: string; action_label: string; stage: string;
-  actor: string; as_role: string; note: string; changes: Record<string, any>; at: string;
+  actor: string; actor_id?: number | null; as_role: string; note: string; changes: Record<string, any>; at: string;
 }
 
 export interface JobOutput { id: number; date: string; qty: number; shift: string; note: string; by: string }
@@ -56,12 +56,18 @@ export interface SheetSummary {
   rolls: number; customers: string[]; stages: { stage: Stage; label: string; count: number }[];
 }
 
-export interface Sheet extends SheetSummary { lines: Line[]; editable: boolean }
+export interface Sheet extends SheetSummary {
+  lines: Line[]; editable: boolean;
+  /** Signer id → their handwritten signature (data-URL), for the printed form. */
+  signatures?: Record<string, string>;
+}
 
 export interface Me {
   can_create: boolean; channels: { value: string; label: string }[];
   is_ceo: boolean; is_support: boolean; is_factory: boolean; is_dispatcher: boolean; can_plan: boolean;
   sales_manager: { id: number; name: string } | null; sees_all: boolean;
+  /** First signer for each channel the sheet can be in. */
+  sales_managers?: Record<string, { id: number; name: string } | null>;
 }
 
 export interface Options {
@@ -70,7 +76,7 @@ export interface Options {
   stages: { value: Stage; label: string }[];
   sources: { value: string; label: string }[];
   presets: Record<"paper_type" | "print_type" | "carton_type" | "settlement", string[]>;
-  marketers: { id: number; name: string }[];
+  marketers: { id: number; name: string; channels: string[] }[];
   grammages: number[];
 }
 

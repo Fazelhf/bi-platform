@@ -6,7 +6,8 @@ import { faDigits, jalaliLabel } from "@/utils/jalali";
 
 /**
  * The paper form, printed from the system: same columns as the one that
- * used to be filled by hand, with the signatures as names and dates.
+ * used to be filled by hand, with each signer's real signature (where it is
+ * on file) above their name and the date.
  */
 const route = useRoute();
 const sheet = ref<Sheet | null>(null);
@@ -27,7 +28,8 @@ const signatures = computed(() => ROLES.map((role) => {
   const signed = perLine.flat().sort((a, b) => a.at.localeCompare(b.at));
   const last = signed[signed.length - 1];
   const rowsSigned = perLine.filter((x) => x.length).length;
-  return { role, name: last?.actor ?? "", at: last?.at ?? "", partial: rowsSigned > 0 && rowsSigned < lines.length };
+  const image = last?.actor_id ? sheet.value?.signatures?.[String(last.actor_id)] ?? "" : "";
+  return { role, name: last?.actor ?? "", at: last?.at ?? "", image, partial: rowsSigned > 0 && rowsSigned < lines.length };
 }));
 
 function supply(l: Sheet["lines"][number]): string {
@@ -74,6 +76,7 @@ const f = (v: number | string | null | undefined) => (v === null || v === undefi
     <div class="signs">
       <div v-for="s in signatures" :key="s.role" class="sign">
         <p class="role">امضای {{ s.role }}</p>
+        <img v-if="s.image" :src="s.image" alt="" class="sig" />
         <p v-if="s.name" class="name">{{ s.name }}</p>
         <p v-if="s.at" class="at">{{ jalaliLabel(s.at, true) }}{{ s.partial ? " (بخشی از ردیف‌ها)" : "" }}</p>
         <p v-if="!s.name" class="at">—</p>
@@ -96,6 +99,7 @@ thead th { background: #eee; font-weight: 700; }
 .sign { border-top: 1px dashed #555; padding-top: 6px; min-height: 22mm; text-align: center; }
 .role { font-weight: 700; }
 .name { font-size: 13px; margin-top: 6px; }
+.sig { display: block; margin: 4px auto 0; max-height: 16mm; max-width: 60mm; object-fit: contain; }
 .at { color: #444; }
 .foot { margin-top: 10px; color: #666; font-size: 10px; text-align: center; }
 @media print {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   errorText, ordersApi, type CustomerHit, type Me, type Options, type ProductHit,
@@ -110,8 +110,27 @@ function onRolls(r: Row, v: string) {
 
 const totalRolls = computed(() => form.rows.reduce((s, r) => s + (Number(r.rolls) || 0), 0));
 
+/**
+ * The channel follows whoever sells: a کارشناس's own, or — for someone
+ * outside sales entering for one — the first row's بازاریاب's.
+ */
+const CHANNEL_LABEL: Record<string, string> = {
+  team: "فروش همکار", organizational: "فروش بانکی", b2b: "فروش B2B", psp: "فروش PSP",
+};
+watch(
+  () => [me.value?.channels.length, form.rows.find((r) => r.marketer)?.marketer] as const,
+  () => {
+    if (!me.value || sheetNumber.value || me.value.channels.length === 1) return;
+    const mk = opts.value?.marketers.find((m) => m.id === form.rows.find((r) => r.marketer)?.marketer);
+    if (mk?.channels.length === 1) form.channel = mk.channels[0];
+  },
+);
+const channelLabel = computed(() =>
+  me.value?.channels.find((c) => c.value === form.channel)?.label ?? CHANNEL_LABEL[form.channel] ?? "");
+
 const chain = computed(() => {
-  const mgr = me.value?.sales_manager;
+  // The channel's own مدیر فروش, not the person typing the sheet in.
+  const mgr = me.value?.sales_managers?.[form.channel] ?? me.value?.sales_manager;
   const self = mgr && mgr.id === auth.me?.id;
   return [
     self ? "شما (مدیر فروش)" : mgr ? mgr.name : "مدیر فروش",
@@ -215,10 +234,8 @@ onMounted(load);
       <h2 class="font-bold text-ink">
         {{ editId ? (sheetNumber ? `اصلاح برگه ${sheetNumber}` : "پیش‌نویس سفارش") : "برگه سفارش جدید" }}
       </h2>
-      <select v-if="me && me.channels.length > 1 && !sheetNumber" v-model="form.channel" class="bg-slate-100 rounded-lg px-2 py-1.5 text-sm text-ink outline-none">
-        <option v-for="c in me.channels" :key="c.value" :value="c.value">{{ c.label }}</option>
-      </select>
-      <span v-else-if="me" class="text-sm text-slate-500">{{ me.channels.find((c) => c.value === form.channel)?.label }}</span>
+      <!-- Not picked: the seller's own channel (the server decides the same way). -->
+      <span v-if="me" class="text-sm text-slate-500">{{ channelLabel }}</span>
       <span class="flex-1" />
       <span class="text-xs text-slate-400">
         امضا: <span v-for="(c, i) in chain" :key="i"><span class="text-slate-600">{{ c }}</span><span v-if="i < chain.length - 1"> ← </span></span>

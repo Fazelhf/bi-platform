@@ -157,7 +157,7 @@ def submit(sheet: OrderSheet, user) -> list[OrderLine]:
         validate_line(line)
     if not sheet.number:
         sheet.number = next_number("SO")
-    manager = roles.sales_manager_for(sheet.created_by)
+    manager = roles.sales_manager_for(sheet.created_by, sheet.channel)
     sheet.sales_manager = manager
     sheet.submitted_at = sheet.submitted_at or timezone.now()
     sheet.save()

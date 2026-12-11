@@ -217,6 +217,7 @@ export interface Me {
   /** The account's own id — served so the client never has to guess it. */
   id: number;
   avatar_image?: string;
+  signature_image?: string;
   username: string;
   display_name_fa: string;
   job_title_fa: string;

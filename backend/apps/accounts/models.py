@@ -60,6 +60,10 @@ class User(AbstractUser):
     # Profile photo stored as a small resized data-URL (no media files / no
     # Pillow needed) — the client resizes to ~160px before upload.
     avatar_image = models.TextField(blank=True)
+    # The person's real handwritten signature, as a small data-URL (PNG with
+    # a transparent background, resized by the client). Printed under what
+    # they sign — order forms first, other papers later.
+    signature_image = models.TextField(blank=True)
     last_seen = models.DateTimeField(null=True, blank=True)
 
     # Which CRM dataset this account is looking at. Per-account rather than
@@ -165,6 +169,42 @@ class User(AbstractUser):
 
     def __str__(self) -> str:
         return self.display_name_fa or self.get_username()
+
+
+class RoleModuleAccess(models.Model):
+    """
+    A module's setting for everyone with one access level in one department
+    («کارشناس · فروش همکار») — see apps.accounts.modules. A person's own
+    ModuleAccess row wins over it; no row means the built-in rule.
+    """
+
+    role = models.CharField(max_length=20)
+    department = models.CharField(max_length=20, blank=True)
+    module = models.CharField(max_length=40)
+    allowed = models.BooleanField()
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["role", "department", "module"],
+                                               name="uniq_role_dept_module")]
+
+    def __str__(self) -> str:
+        return f"{self.role}/{self.department} - {self.module} - {self.allowed}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from apps.accounts.modules import forget_roles
+
+        forget_roles()
+
+    def delete(self, *args, **kwargs):
+        out = super().delete(*args, **kwargs)
+        from apps.accounts.modules import forget_roles
+
+        forget_roles()
+        return out
 
 
 class ModuleAccess(models.Model):

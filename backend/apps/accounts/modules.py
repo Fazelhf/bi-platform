@@ -7,8 +7,10 @@ module, and the CEO (or an administrator) can open or close any of them for
 any account from «تنظیمات سایت › دسترسی‌ها».
 
 A module with no setting for an account behaves exactly as before — the
-`default` below is the rule that was always there. A setting overrides it
-both ways:
+`default` below is the rule that was always there. Settings come in two
+layers, the narrower winning: one for a **role** (an access level within a
+department — «کارشناس · فروش همکار», `RoleModuleAccess`), and one for a
+single **person** (`ModuleAccess`). Either overrides the rule both ways:
 
 * **closed** — the menu hides it, the page will not open, and the API under
   its `api` prefixes answers 403 (`ModuleAccessMiddleware`) — reading and
@@ -96,6 +98,16 @@ def _orders(u) -> bool:
     return is_support(u)
 
 
+def _production_plan(u) -> bool:
+    # The factory plans and records the jobs; پشتیبانی splits each order
+    # between stock and production. Nobody else, until a switch says so.
+    if not _authed(u):
+        return False
+    from apps.orders.roles import is_factory, is_support
+
+    return is_factory(u) or is_support(u)
+
+
 def _commercial(u) -> bool:
     return _authed(u) and (u.reads_company or u.is_superuser or u.department == "commercial")
 
@@ -146,8 +158,12 @@ MODULES: list[Module] = [
     Module("production", "تولید", "تولید", _production, api=("/api/production/",)),
     Module("production_entry", "ورود اطلاعات تولید", "تولید", _production_entry, api=("/api/production/input/",),
            hint="فرم روزانه‌ی تولید. مدیر پشتیبانی به‌طور پیش‌فرض ندارد."),
-    Module("orders", "سفارش و تولید", "تولید", _orders, api=("/api/orders/",),
-           hint="فرم سفارش، امضاها، برنامه تولید و ارسال."),
+    Module("orders", "سفارش‌ها", "تولید", _orders, api=("/api/orders/",),
+           # The plan's own endpoints, and the two the plan page reads too.
+           api_except=("/api/orders/jobs/", "/api/orders/me/", "/api/orders/options/"),
+           hint="فرم سفارش، امضاها و ارسال."),
+    Module("production_plan", "برنامه تولید", "تولید", _production_plan, api=("/api/orders/jobs/",),
+           hint="کارهای تولید: زمان‌بندی، شروع، ثبت تولید و پایان. پیش‌فرض: کارخانه و پشتیبانی."),
     Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),
     Module("commercial", "بازرگانی داخلی", "بازرگانی", _commercial,
            api=("/api/commercial/",), api_except=("/api/commercial/foreign/",)),
@@ -192,12 +208,33 @@ CHANNEL_MODULE = {"team": "sales_team", "organizational": "sales_org", "b2b": "s
 
 # -- reading the settings ----------------------------------------------------
 
+ROLES_VERSION_KEY = "modules:roles:version"
+
+
 def _cache_key(uid) -> str:
-    return f"modules:v1:{uid}"
+    # The role settings' version is part of the key: changing a role's
+    # switch reaches every member at once, without knowing who they are.
+    return f"modules:v2:{cache.get(ROLES_VERSION_KEY, 0)}:{uid}"
+
+
+def role_settings(role: str, department: str) -> dict[str, bool]:
+    """{module: open?} set for this role in this department."""
+    from apps.accounts.models import RoleModuleAccess
+
+    return dict(RoleModuleAccess.objects.filter(role=role, department=department)
+                .values_list("module", "allowed"))
+
+
+def personal(user) -> dict[str, bool]:
+    """This one person's own settings, without their role's."""
+    from apps.accounts.models import ModuleAccess
+
+    return dict(ModuleAccess.objects.filter(user_id=user.pk).values_list("module", "allowed"))
 
 
 def overrides(user) -> dict[str, bool]:
-    """{module: open?} for the keys this account has a setting for."""
+    """{module: open?} for every key set for this account — by role or by name,
+    the person's own setting winning."""
     if not _authed(user):
         return {}
     got = getattr(user, "_module_overrides", None)
@@ -205,9 +242,7 @@ def overrides(user) -> dict[str, bool]:
         return got
     got = cache.get(_cache_key(user.pk))
     if got is None:
-        from apps.accounts.models import ModuleAccess
-
-        got = dict(ModuleAccess.objects.filter(user_id=user.pk).values_list("module", "allowed"))
+        got = {**role_settings(user.role, user.department or ""), **personal(user)}
         cache.set(_cache_key(user.pk), got, CACHE_TTL)
     user._module_overrides = got
     return got
@@ -215,6 +250,23 @@ def overrides(user) -> dict[str, bool]:
 
 def forget(user_id) -> None:
     cache.delete(_cache_key(user_id))
+
+
+def forget_roles() -> None:
+    """A role's switch changed: every account's cached settings are stale."""
+    try:
+        cache.incr(ROLES_VERSION_KEY)
+    except ValueError:
+        cache.set(ROLES_VERSION_KEY, 1, None)
+
+
+def role_default(user, key: str) -> bool:
+    """What the account gets before its own setting: its role's, else the rule."""
+    o = role_settings(user.role, user.department or "").get(key)
+    m = BY_KEY.get(key)
+    if o is None or m is None or (o and not m.grantable):
+        return default(user, key)
+    return o
 
 
 def default(user, key: str) -> bool:

@@ -217,11 +217,15 @@ const primary = computed<Item[]>(() => {
 
 /** The orders rows, for whoever has the module. */
 function orderItems(): Item[] {
-  if (!auth.hasModule("orders")) return [];
-  const out: Item[] = [
-    { name: "orders-home", label: "سفارش‌ها", icon: "stamp", badge: () => ordersCount.value },
-  ];
-  if (ordersMe.value?.can_plan) out.push({ name: "orders-production", label: "برنامه تولید", icon: "calendar" });
+  // Two modules now: «سفارش‌ها» and «برنامه تولید», each opened or closed
+  // on its own in دسترسی‌ها.
+  const out: Item[] = [];
+  if (auth.hasModule("orders")) {
+    out.push({ name: "orders-home", label: "سفارش‌ها", icon: "stamp", badge: () => ordersCount.value });
+  }
+  if (auth.hasModule("production_plan")) {
+    out.push({ name: "orders-production", label: "برنامه تولید", icon: "calendar" });
+  }
   return out;
 }
 

@@ -1,8 +1,12 @@
 """
 «دسترسی‌ها»: the CEO's switchboard of who opens which module.
 
-GET  /api/auth/modules/            the catalog and every account's state
+GET  /api/auth/modules/            the catalog, every account and every role
 PUT  /api/auth/modules/<user_id>/  {"module": true | false | null}
+PUT  /api/auth/modules/role/       {"role": …, "department": …, "settings": {"module": true | false | null}}
+
+A role is an access level within a department («کارشناس · فروش همکار»):
+its switch reaches everyone in it who has no setting of their own.
 
 `null` drops the setting so the module follows its rule again. Nobody sets
 their own switches (closing «تنظیمات» on yourself is a lock-out with no way
@@ -17,7 +21,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts import modules
-from apps.accounts.models import ModuleAccess
+from apps.accounts.models import ModuleAccess, RoleModuleAccess
 
 User = get_user_model()
 
@@ -28,7 +32,7 @@ def _check(request):
 
 
 def _row(u) -> dict:
-    over = modules.overrides(u)
+    over = modules.personal(u)
     return {
         "id": u.pk,
         "name": u.display_name_fa or u.get_username(),
@@ -36,9 +40,33 @@ def _row(u) -> dict:
         "role": u.role,
         "department": u.department,
         "job_title": u.job_title_fa,
-        "defaults": {m.key: m.default(u) for m in modules.MODULES},
+        # «طبق نقش»: the role's setting where there is one, else the rule.
+        "signature_image": u.signature_image,
+        "defaults": {m.key: modules.role_default(u, m.key) for m in modules.MODULES},
         "overrides": {k: v for k, v in over.items() if k in modules.BY_KEY},
     }
+
+
+def _roles(users) -> list[dict]:
+    """Every role × department someone holds, with what the rule gives its
+    members (`mixed` when the chart makes it differ person to person) and
+    the role's own settings."""
+    groups: dict[tuple[str, str], list] = {}
+    for u in users:
+        groups.setdefault((u.role, u.department or ""), []).append(u)
+    out = []
+    for (role, dept), members in sorted(groups.items()):
+        rule = {}
+        for m in modules.MODULES:
+            vals = {bool(m.default(u)) for u in members}
+            rule[m.key] = vals.pop() if len(vals) == 1 else "mixed"
+        out.append({
+            "role": role, "department": dept,
+            "members": [u.display_name_fa or u.get_username() for u in members],
+            "rule": rule,
+            "settings": {k: v for k, v in modules.role_settings(role, dept).items() if k in modules.BY_KEY},
+        })
+    return out
 
 
 class ModuleBoardView(APIView):
@@ -53,6 +81,10 @@ class ModuleBoardView(APIView):
                 for m in modules.MODULES
             ],
             "users": [_row(u) for u in users],
+            # Your own role is not on the board: closing «تنظیمات» on it
+            # would lock you out (the server refuses it anyway).
+            "roles": [r for r in _roles(users)
+                      if (r["role"], r["department"]) != (request.user.role, request.user.department or "")],
         })
 
 
@@ -72,7 +104,7 @@ class ModuleUserView(APIView):
                 raise ValidationError(f"ماژول ناشناخته: {key}")
             # A setting equal to the rule is no setting: dropping it keeps the
             # account following the rule if the rule itself changes later.
-            if value is None or bool(value) == m.default(target) or (value and not m.grantable):
+            if value is None or bool(value) == modules.role_default(target, key) or (value and not m.grantable):
                 ModuleAccess.objects.filter(user=target, module=key).delete()
             else:
                 ModuleAccess.objects.update_or_create(
@@ -81,6 +113,36 @@ class ModuleUserView(APIView):
         modules.forget(target.pk)
         target = User.objects.get(pk=target.pk)
         return Response(_row(target))
+
+
+class ModuleRoleView(APIView):
+    def put(self, request):
+        _check(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        role, dept = data.get("role"), data.get("department") or ""
+        if not role:
+            raise ValidationError("نقش مشخص نیست.")
+        members = list(User.objects.filter(is_active=True, is_superuser=False, role=role, department=dept))
+        if any(u.pk == request.user.pk for u in members):
+            # Closing «تنظیمات» on your own role locks you out with no way back.
+            raise PermissionDenied("دسترسی نقشی را که خودتان در آن هستید نمی‌توانید عوض کنید.")
+        for key, value in (data.get("settings") or {}).items():
+            m = modules.BY_KEY.get(key)
+            if m is None:
+                raise ValidationError(f"ماژول ناشناخته: {key}")
+            rule = {bool(m.default(u)) for u in members}
+            # Equal to the rule for every member: no setting, so the role keeps
+            # following the rule if the rule itself changes later.
+            if value is None or (rule == {bool(value)}) or (value and not m.grantable):
+                RoleModuleAccess.objects.filter(role=role, department=dept, module=key).delete()
+            else:
+                RoleModuleAccess.objects.update_or_create(
+                    role=role, department=dept, module=key,
+                    defaults={"allowed": bool(value), "updated_by": request.user})
+        modules.forget_roles()
+        users = (User.objects.filter(is_active=True, is_superuser=False)
+                 .exclude(pk=request.user.pk))
+        return Response({"roles": _roles(users), "users": [_row(u) for u in users.filter(role=role, department=dept)]})
 
 
 class ModuleAccessMiddleware:

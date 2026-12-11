@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SignatureField from "@/components/signature/SignatureField.vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { socialApi, type Note, type TeamMember } from "@/api/social";
@@ -188,6 +189,13 @@ watch(() => route.params.id, load);
             </label>
             <button v-if="form.avatar_image" class="px-3 py-1.5 text-sm rounded-lg text-rose-500 hover:bg-rose-50" @click="form.avatar_image = ''">حذف عکس</button>
           </div>
+        </div>
+
+        <!-- Signature: your own, for printed forms. -->
+        <div v-if="isMe && auth.me?.id">
+          <label class="block text-xs text-slate-500 mb-1">امضای شما (در نسخه‌ی چاپی برگه‌ها)</label>
+          <SignatureField :user-id="auth.me.id" :image="auth.me.signature_image"
+                          @saved="(img) => auth.me && (auth.me.signature_image = img)" />
         </div>
 
         <div>

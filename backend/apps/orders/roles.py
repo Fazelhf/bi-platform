@@ -78,8 +78,37 @@ def _seats(user):
     )
 
 
-def sales_manager_for(user):
-    """Who signs as this person's مدیر فروش (may be themselves)."""
+def _channel_head(channel: str):
+    """The head of the sales unit that sells in `channel`: the unit whose
+    `sales_channel` it is, climbing until a unit has a head («بانکی» has
+    none, so «فروش سازمان و نهادهای بانکی» signs)."""
+    from apps.hr.models import OrgUnit
+
+    for unit in OrgUnit.objects.filter(is_active=True, sales_channel=channel):
+        while unit is not None:
+            heads = _unit_heads(unit)
+            if heads:
+                return heads[0]
+            unit = unit.parent
+    dept = {c: d for d, c in _DEPT_CHANNEL.items()}.get(channel)
+    if dept:
+        return User.objects.filter(is_active=True, role="manager", department=dept).first()
+    return None
+
+
+def sales_manager_for(user, channel: str | None = None):
+    """
+    Who signs as مدیر فروش (may be the user themself).
+
+    With the sheet's `channel` — the normal case — it is the head of that
+    channel's sales unit, whoever typed the sheet in. Climbing the
+    submitter's own seat instead sent a sheet that مدیر سیستم (head of
+    انفورماتیک) entered for a کارشناس to himself, never to مدیر فروش.
+    """
+    if channel:
+        head = _channel_head(channel)
+        if head is not None:
+            return head
     for seat in _seats(user):
         unit = seat.unit
         while unit is not None:
