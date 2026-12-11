@@ -17,7 +17,7 @@ export interface LedgerFilters {
   finance: "all" | "same" | "diff" | "missing";
   /** A marketer's name; "" = all, "—" = none written. */
   marketer: string;
-  crm: "all" | "linked" | "unlinked";
+  crm: "all" | "linked" | "unlinked" | "doubt";
   /** Only parties with something in دفتر اصلی's 12/008/001. */
   only001: boolean;
   /** Only parties finance has corrected (اصلاح حسابدار). */
@@ -99,6 +99,7 @@ export function applyFilters(rows: LedgerRow[], f: LedgerFilters, cols: LedgerCo
     }
     if (f.crm === "linked" && !r.customer) return false;
     if (f.crm === "unlinked" && r.customer) return false;
+    if (f.crm === "doubt" && !r.link_doubt) return false;
     if (f.only001 && !r.account_codes.includes("12/008/001")) return false;
     if (f.adjusted && !r.adjustments?.length) return false;
     if (f.bucket && num(r.buckets[f.bucket]) <= 0) return false;

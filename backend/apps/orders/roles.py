@@ -149,7 +149,9 @@ def is_in(user, people: list) -> bool:
 
 
 def is_ceo(user) -> bool:
-    return user.is_superuser or is_in(user, ceo_users())
+    """Signs as مدیرعامل: the CEO access level only. مدیر سامانه (a superuser)
+    does not — the signature is the CEO's, by name, on the printed form."""
+    return is_in(user, ceo_users())
 
 
 def is_support(user) -> bool:
@@ -164,8 +166,9 @@ def is_factory(user) -> bool:
 
 
 def is_dispatcher(user) -> bool:
-    """Sends the goods out: پشتیبانی (ارسال، انبار تهران) and the factory head."""
-    return user.is_superuser or is_support(user) or is_in(user, factory_users())
+    """Sends the goods out — when, in which parts: پشتیبانی only. The factory
+    makes; it does not ship."""
+    return user.is_superuser or is_support(user)
 
 
 def sees_everything(user) -> bool:

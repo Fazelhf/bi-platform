@@ -79,11 +79,32 @@ async function sign(action: "approve" | "reject" | "revision") {
   }
 }
 
-// -- dispatch (پشتیبانی) ------------------------------------------------------
+// -- production (کارخانه): «تولید شد» on the row, no برنامه تولید needed ---------
+const canMake = computed(() => !!me.value?.is_factory);
+const openJob = computed(() => (props.line.jobs ?? []).find((j) => !["done", "cancelled"].includes(j.status)) ?? null);
+const made = reactive({ qty: 0, date: todayIso(), note: "" });
+watch(openJob, (j) => { made.qty = j ? Math.max(j.qty - j.produced, 0) : 0; }, { immediate: true });
+async function recordMade() {
+  if (!openJob.value) return;
+  busy.value = true;
+  err.value = "";
+  try {
+    await ordersApi.produced(props.line.id, { qty: +made.qty, date: made.date, note: made.note });
+    toast.success("تولید ثبت شد و برای ارسال به پشتیبانی رفت");
+    made.note = "";
+    emit("changed");
+  } catch (e) {
+    err.value = errorText(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+// -- dispatch (پشتیبانی): when, and in which parts ------------------------------
 const canShip = computed(() => !!me.value?.is_dispatcher);
-const ship = reactive<Record<number, { date: string; qty: number; carrier: string }>>({});
+const ship = reactive<Record<number, { date: string; qty: number; part: number; carrier: string }>>({});
 function form(x: Dispatch) {
-  return (ship[x.id] ??= { date: x.planned_on ?? todayIso(), qty: x.qty, carrier: "" });
+  return (ship[x.id] ??= { date: x.planned_on ?? todayIso(), qty: x.qty, part: x.qty, carrier: "" });
 }
 async function dispatchAct(x: Dispatch, action: "plan" | "ship" | "deliver") {
   const f = form(x);
@@ -91,8 +112,8 @@ async function dispatchAct(x: Dispatch, action: "plan" | "ship" | "deliver") {
   err.value = "";
   try {
     await ordersApi.dispatchAction(x.id, action,
-      action === "plan" ? { date: f.date } : action === "ship" ? { date: todayIso(), qty: f.qty, carrier: f.carrier } : { date: todayIso() });
-    toast.success(action === "plan" ? "زمان ارسال اعلام شد" : action === "ship" ? "ارسال ثبت شد" : "تحویل ثبت شد");
+      action === "plan" ? { date: f.date, qty: f.part } : action === "ship" ? { date: todayIso(), qty: f.qty, carrier: f.carrier } : { date: todayIso() });
+    toast.success(action === "plan" ? (f.part < x.qty ? "زمان این پارت اعلام شد؛ باقی جدا ماند" : "زمان ارسال اعلام شد") : action === "ship" ? "ارسال ثبت شد" : "تحویل ثبت شد");
     emit("changed");
   } catch (e) {
     err.value = errorText(e);
@@ -217,6 +238,20 @@ const DOT: Record<string, string> = {
                 {{ j.machine_name }}<template v-if="j.planned_date"> · {{ jalaliLabel(j.planned_date) }}</template>
               </p>
             </div>
+            <!-- کارخانه records what it made; it goes to پشتیبانی to ship. -->
+            <div v-if="canMake && openJob" class="rounded-xl bg-emerald-50/60 p-3 space-y-2">
+              <div class="flex items-end gap-2">
+                <label class="lbl w-24">تولید شد<input v-model.number="made.qty" type="number" min="1" class="inp" /></label>
+                <label class="lbl flex-1">تاریخ<JalaliDateField v-model="made.date" :clearable="false" /></label>
+              </div>
+              <div class="flex items-end gap-2">
+                <label class="lbl flex-1">توضیح<input v-model="made.note" class="inp" placeholder="اختیاری" /></label>
+                <button class="bg-emerald-600 text-white rounded-xl px-3 py-2" :disabled="busy || !made.qty" @click="recordMade">ثبت تولید</button>
+              </div>
+              <p class="text-[11px] text-slate-500">
+                مانده‌ی تولید: {{ fa(openJob.qty - openJob.produced) }} رول · ثبت که شود، همان مقدار برای ارسال به پشتیبانی می‌رود.
+              </p>
+            </div>
           </section>
 
           <!-- dispatch -->
@@ -238,6 +273,7 @@ const DOT: Record<string, string> = {
               </p>
               <div v-if="canShip && x.status === 'ready'" class="space-y-2 pt-1">
                 <div class="flex items-end gap-2">
+                  <label class="lbl w-24" title="کمتر از کل بزنید تا بقیه پارت جدا با زمان خودش بماند">این پارت<input v-model.number="form(x).part" type="number" min="1" :max="x.qty" class="inp" /></label>
                   <label class="lbl flex-1">زمان ارسال<JalaliDateField v-model="form(x).date" :clearable="false" /></label>
                   <button class="bg-slate-100 rounded-xl px-3 py-2 text-ink" :disabled="busy" @click="dispatchAct(x, 'plan')">اعلام زمان</button>
                 </div>

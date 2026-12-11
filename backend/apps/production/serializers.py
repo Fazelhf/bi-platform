@@ -46,6 +46,8 @@ class ProductionSerializer(serializers.ModelSerializer):
     machine_name = serializers.CharField(source="machine.name_fa", read_only=True)
     machine_kind = serializers.CharField(source="machine.kind", read_only=True)
     period_label = serializers.CharField(source="period.label", read_only=True)
+    period_start = serializers.DateField(source="period.start_date", read_only=True)
+    submitted_by_name = serializers.SerializerMethodField()
     total_downtime_hours = serializers.DecimalField(
         max_digits=8, decimal_places=2, read_only=True
     )
@@ -74,8 +76,13 @@ class ProductionSerializer(serializers.ModelSerializer):
             "downtime_nowork_hours", "total_downtime_hours",
             "weighted_equivalent", "index_output",
             "status", "updated_at",
+            "period_start", "submitted_by", "submitted_by_name", "description", "print_design",
         ]
-        read_only_fields = ["status"]
+        read_only_fields = ["status", "submitted_by"]
+
+    def get_submitted_by_name(self, obj) -> str:
+        u = obj.submitted_by
+        return (u.display_name_fa or u.get_username()) if u else ""
 
 
 class ProductionCostSerializer(serializers.ModelSerializer):

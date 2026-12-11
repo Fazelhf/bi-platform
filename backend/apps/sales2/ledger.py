@@ -563,6 +563,44 @@ def save_book(parsed: BookParsed, book: str, user=None, filename: str = "") -> B
     return result
 
 
+def link_doubtful(acc, customer_name: str) -> bool:
+    """
+    Linked to a CRM customer whose name has little in common with the
+    party's — the code matched but the people do not (116001: «رول مارکت»
+    in آرپا, «امید رایتی» in CRM).
+    """
+    from apps.crm.matching import name_key
+
+    if not acc.customer_id or not customer_name:
+        return False
+    a, b = name_key(acc.party_name or acc.name), name_key(customer_name)
+    return bool(a and b) and not _share_words(a, b)
+
+
+def link_suggestions(acc, limit: int = 6) -> list[dict]:
+    """CRM customers whose name is closest to the party's, best first."""
+    from difflib import SequenceMatcher
+
+    from apps.crm.matching import name_key
+    from apps.crm.models import Customer
+
+    key = name_key(acc.party_name or acc.name)
+    if not key:
+        return []
+    words = {w for w in key.split() if len(w) >= 3}
+    scored = []
+    for cid, name in Customer.objects.filter(merged_into__isnull=True).values_list("id", "name_fa"):
+        k = name_key(name)
+        if not k:
+            continue
+        common = len(words & {w for w in k.split() if len(w) >= 3})
+        if not common and not _similar(key, k):
+            continue
+        scored.append((common + SequenceMatcher(None, key, k).ratio(), cid, name))
+    scored.sort(reverse=True)
+    return [{"id": cid, "name": name} for _, cid, name in scored[:limit]]
+
+
 def arpa_code(customer) -> str:
     from apps.crm.models import CustomerExternalRef, ExternalSource
 
@@ -1005,8 +1043,10 @@ def report(book: str, as_of: date, months: int = 11, ignored: bool | None = Fals
         row = rows.get(key)
         if row is None:
             owner = acc.customer.owner.full_name_fa if acc.customer_id and acc.customer.owner_id else ""
+            cname = acc.customer.name_fa if acc.customer_id else ""
             row = rows[key] = {
                 "id": acc.pk, "customer": acc.customer_id, "name": acc.name,
+                "customer_name": cname, "link_doubt": link_doubtful(acc, cname),
                 "book": acc.book if book != "all" else "all",
                 "account_codes": [],
                 "ignored": acc.ignored, "ignored_note": acc.ignored_note,

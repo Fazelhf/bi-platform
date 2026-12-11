@@ -196,6 +196,11 @@ export const inboxApi = {
     const { data } = await api.post(`/sales/sales-monthly/${id}/${action}/`, { note });
     return data;
   },
+  /** A day at once: every line of it, one message to whoever entered them. */
+  async decideProductionBatch(ids: number[], action: "approve" | "reject" | "request-revision", note = "") {
+    const { data } = await api.post("/production/production/decide/", { ids, action, note });
+    return data;
+  },
   async decideProduction(id: number, action: "approve" | "reject" | "request-revision", note = "") {
     const { data } = await api.post(`/production/production/${id}/${action}/`, { note });
     return data;

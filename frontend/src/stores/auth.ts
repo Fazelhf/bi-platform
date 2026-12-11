@@ -30,6 +30,8 @@ export const useAuthStore = defineStore("auth", {
     isExecutive: (s) => s.me?.role === "executive" || s.me?.is_superuser,
     /** May this account open the Admin Panel? Mirrors the server's rule. */
     isAdminPanelUser: (s) => !!s.me?.is_admin_panel_user,
+    /** مدیر سامانه himself (not the CEO, who may also be a superuser). */
+    isSystemAdmin: (s) => s.me?.role === "admin" || (!!s.me?.is_superuser && s.me?.role !== "executive"),
     department: (s): string => s.me?.department ?? "",
     /**
      * Reads every section's figures (not CRM): the CEO, and the finance

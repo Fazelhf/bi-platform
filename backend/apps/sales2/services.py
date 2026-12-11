@@ -197,10 +197,16 @@ class Balance:
     cheques_pending: Decimal
     credit_limit: Decimal | None
     on_hold: bool
+    #: The balance from مطالبات (آرپا's ledger, finance's corrections, parties
+    #: set aside), plus what was recorded here after its last row — when the
+    #: customer has a ledger. None: no ledger, the documents decide.
+    ledger: Decimal | None = None
 
     @property
     def balance(self) -> Decimal:
         """مانده بدهی — what the customer owes after everything they paid."""
+        if self.ledger is not None:
+            return self.ledger
         return self.invoiced - self.returned - self.paid
 
     @property
@@ -229,7 +235,30 @@ class Balance:
             "credit_limit_rial": None if self.credit_limit is None else str(self.credit_limit),
             "available_rial": None if self.available is None else str(self.available),
             "on_hold": self.on_hold,
+            "from_ledger": self.ledger is not None,
         }
+
+
+def _ledger_balance(customer) -> Decimal | None:
+    """
+    The customer's مطالبات figure (apps.sales2.owed) when one of their
+    ledger accounts has been imported, brought up to date with what this
+    system recorded after the ledger's last row.
+    """
+    from django.db.models import Max
+
+    from apps.sales2 import owed
+    from apps.sales2.models import LedgerAccount
+
+    accs = LedgerAccount.objects.filter(customer=customer, imported_at__isnull=False)
+    last = accs.aggregate(d=Max("last_date"))["d"]
+    if last is None:
+        return None
+    base = owed.snapshot()["by_customer"].get(customer.pk, ZERO)
+    docs = SalesDocument.objects.filter(customer=customer, status=Status.ISSUED, doc_date__gt=last)
+    after = (_sum(docs.filter(kind=Kind.INVOICE), "total_rial") - _sum(docs.filter(kind=Kind.RETURN), "total_rial")
+             - _sum(paid_receipts().filter(customer=customer, received_on__gt=last), "amount_rial"))
+    return base + after
 
 
 def customer_balance(customer) -> Balance:
@@ -248,6 +277,7 @@ def customer_balance(customer) -> Balance:
         ),
         credit_limit=account.credit_limit_rial if account else None,
         on_hold=bool(account and account.on_hold),
+        ledger=_ledger_balance(customer),
     )
 
 

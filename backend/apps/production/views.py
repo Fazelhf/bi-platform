@@ -141,6 +141,51 @@ class ProductionViewSet(viewsets.ModelViewSet):
         notify_decision(request.user, fact, "rejected", self._detail(fact))
         return Response(self.get_serializer(fact).data)
 
+    @action(detail=False, methods=["post"], permission_classes=[ApprovalPermission], url_path="decide")
+    def decide(self, request):
+        """
+        کارتابل decides a day at once: {ids, action: approve|reject|request-revision,
+        note}. Each row as if decided on its own, but the person who entered
+        them gets one message for the day, not one per برش / چاپ.
+        """
+        from django.db import transaction
+
+        ids = request.data.get("ids") or []
+        verb = request.data.get("action")
+        note = (request.data.get("note") or "").strip()
+        status, audit_action, word = {
+            "approve": (ApprovalStatus.APPROVED, AuditLog.Action.APPROVE, "approved"),
+            "reject": (ApprovalStatus.REJECTED, AuditLog.Action.REJECT, "rejected"),
+            "request-revision": (ApprovalStatus.NEEDS_REVISION, AuditLog.Action.REVISION, "revision"),
+        }.get(verb, (None, None, None))
+        if status is None or not ids:
+            return Response({"detail": "ردیف یا اقدام مشخص نیست."}, status=400)
+        facts = list(FactProduction.objects.select_related("machine", "period", "submitted_by")
+                     .filter(pk__in=ids, status=ApprovalStatus.SUBMITTED))
+        for f in facts:
+            self.check_object_permissions(request, f)
+        groups: dict = {}
+        with transaction.atomic():
+            for f in facts:
+                f.status = status
+                fields = ["status", "updated_at"]
+                if status == ApprovalStatus.APPROVED:
+                    f.approved_by = request.user
+                    fields.append("approved_by")
+                f.save(update_fields=fields)
+                audit_log(request.user, f, audit_action,
+                          {"note": {"before": None, "after": note}} if note else None)
+                groups.setdefault((f.submitted_by_id, f.period_id), []).append(f)
+        for rows in groups.values():
+            first = rows[0]
+            what = "، ".join(dict.fromkeys(f"{r.machine.name_fa}" for r in rows))
+            detail = f"تولید {first.period.label} ({what})" + (f" — {note}" if note else "")
+            notify_decision(request.user, first, word, detail)
+        if status == ApprovalStatus.APPROVED:
+            for period in {f.period for f in facts}:
+                compute_period_kpis(period)
+        return Response({"decided": len(facts)})
+
     @action(detail=True, methods=["post"], permission_classes=[ApprovalPermission],
             url_path="request-revision")
     def request_revision(self, request, pk=None):
@@ -149,7 +194,8 @@ class ProductionViewSet(viewsets.ModelViewSet):
         fact.save(update_fields=["status", "updated_at"])
         audit_log(request.user, fact, AuditLog.Action.REVISION,
                   {"note": {"before": None, "after": request.data.get("note", "")}})
-        notify_decision(request.user, fact, "revision", self._detail(fact))
+        note = (request.data.get("note") or "").strip()
+        notify_decision(request.user, fact, "revision", self._detail(fact) + (f" — {note}" if note else ""))
         return Response(self.get_serializer(fact).data)
 
 

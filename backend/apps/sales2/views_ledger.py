@@ -26,7 +26,7 @@ from decimal import Decimal
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -389,6 +389,10 @@ def _analysis_json(a: ledger.Analysis, as_of: date) -> dict:
     return {
         "account": {
             "id": acc.pk, "book": acc.book, "book_label": acc.get_book_display(), "customer": acc.customer_id,
+            "customer_name": acc.customer.name_fa if acc.customer_id else "",
+            "link_doubt": ledger.link_doubtful(acc, acc.customer.name_fa if acc.customer_id else ""),
+            "suggestions": ledger.link_suggestions(acc) if not acc.customer_id or ledger.link_doubtful(
+                acc, acc.customer.name_fa) else [],
             "name": acc.name, "party_code": acc.party_code, "party_name": acc.party_name,
             "account_code": acc.account_code, "ignored": acc.ignored, "ignored_note": acc.ignored_note,
             "note": acc.note, "marketer": acc.marketer,
@@ -429,6 +433,27 @@ class LedgerAccountView(APIView):
     def patch(self, request, pk):
         acc = get_object_or_404(LedgerAccount, pk=pk)
         before = {f: getattr(acc, f) for f in ("note", "marketer", "party_code", "ignored", "ignored_note")}
+        if "customer" in request.data:
+            # Which CRM customer this party is: link, change or unlink — the
+            # system admin's job.
+            from apps.crm.models import Customer
+            from apps.sales2.permissions import is_system_admin
+
+            if not is_system_admin(request.user):
+                raise PermissionDenied("اتصال به مشتری CRM فقط با مدیر سامانه است.")
+
+            cid = request.data.get("customer")
+            new = get_object_or_404(Customer, pk=cid) if cid else None
+            if (new.pk if new else None) != acc.customer_id:
+                old = acc.customer.name_fa if acc.customer_id else "—"
+                snap = history.edit_snapshot(acc, ("customer_id",))
+                acc.customer = new
+                acc.save(update_fields=["customer", "updated_at"])
+                history.record(LedgerChange.Kind.EDIT,
+                               f"{acc.name}: مشتری CRM {old} ← {new.name_fa if new else 'بدون اتصال'}",
+                               request.user, acc.book, snap)
+                audit_log(request.user, acc, AuditLog.Action.UPDATE,
+                          {"customer": {"before": old, "after": new.name_fa if new else ""}})
         snap_flags = history.flags_snapshot([acc])
         snap_edit = history.edit_snapshot(acc, ("note", "marketer", "party_code", "ignored_note"))
         for f, n in (("note", 400), ("marketer", 100), ("party_code", 32), ("ignored_note", 200)):
@@ -452,7 +477,8 @@ class LedgerAccountView(APIView):
         audit_log(request.user, acc, AuditLog.Action.UPDATE,
                   {f: {"before": before[f], "after": getattr(acc, f)} for f in before if before[f] != getattr(acc, f)})
         return Response({"id": acc.pk, "note": acc.note, "marketer": acc.marketer, "party_code": acc.party_code,
-                         "ignored": acc.ignored, "ignored_note": acc.ignored_note})
+                         "ignored": acc.ignored, "ignored_note": acc.ignored_note, "customer": acc.customer_id,
+                         "customer_name": acc.customer.name_fa if acc.customer_id else ""})
 
     def delete(self, request, pk):
         acc = get_object_or_404(LedgerAccount.objects.prefetch_related("entries", "adjustments"), pk=pk)

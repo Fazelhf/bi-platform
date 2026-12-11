@@ -77,6 +77,7 @@ function openDoc(id: number, kind: string) {
       <div class="bg-surface rounded-card shadow-soft p-4">
         <p class="text-xs text-slate-500">مانده بدهی</p>
         <p class="text-xl font-bold text-ink ltr-nums mt-1">{{ fa(c.balance.balance_rial) }}</p>
+        <p v-if="c.balance.from_ledger" class="text-[11px] text-slate-400 mt-0.5">طبق مطالبات (دفتر آرپا و اصلاح حسابدار)</p>
       </div>
       <div class="bg-surface rounded-card shadow-soft p-4">
         <p class="text-xs text-slate-500">چک‌های وصول‌نشده</p>

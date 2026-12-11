@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { sales2Api } from "@/api/sales2";
 import { useRoute, useRouter } from "vue-router";
 import AdminFormulasView from "@/views/admin/AdminFormulasView.vue";
 import AdminAppearanceView from "@/views/admin/AdminAppearanceView.vue";
@@ -34,6 +35,17 @@ const tabs = computed(() => ALL_TABS.filter((t) =>
 const active = computed(() => (route.query.tab as string) || tabs.value[0]?.key || "appearance");
 const activeComp = computed(() => tabs.value.find((t) => t.key === active.value)?.comp ?? tabs.value[0]?.comp);
 
+// Housekeeping that is the managers' to fix, not the dashboard's to show:
+// debtors in مطالبات not linked to a CRM customer.
+const unlinked = ref<{ count: number; rial: string } | null>(null);
+onMounted(async () => {
+  if (!auth.isSystemAdmin) return;  // linking is the system admin's job
+  try {
+    unlinked.value = (await sales2Api.summary()).receivable_unlinked ?? null;
+  } catch { /* no فروش ۲ access: nothing to show */ }
+});
+const billions = (v: string) => (Number(v) / 1e9).toLocaleString("fa-IR", { maximumFractionDigits: 1 });
+
 function select(key: string) {
   router.replace({ name: "settings", query: { tab: key } });
 }
@@ -42,6 +54,16 @@ function select(key: string) {
 <template>
   <div class="space-y-4">
     <h1 class="text-xl font-bold text-ink">تنظیمات سایت</h1>
+
+    <router-link v-if="unlinked?.count" :to="{ name: 'finance-receivables', query: { list: 'unlinked' } }"
+                 class="flex flex-wrap items-center gap-2 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 hover:bg-amber-100">
+      <span>⚠</span>
+      <span>
+        {{ unlinked.count.toLocaleString("fa-IR") }} بدهکار مطالبات ({{ billions(unlinked.rial) }} میلیارد ریال) به مشتری CRM وصل نیست؛
+        در داشبورد و پرونده‌ی مشتری دیده نمی‌شوند.
+      </span>
+      <span class="font-medium underline">وصل کردن ←</span>
+    </router-link>
 
     <!-- Sub-tabs. Scrolls horizontally on narrow screens instead of wrapping. -->
     <div class="flex gap-1 bg-surface rounded-2xl shadow-soft p-1.5 max-w-full overflow-x-auto md:w-fit">

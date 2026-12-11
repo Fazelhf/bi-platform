@@ -33,7 +33,7 @@ from apps.sales2.models import (
     SalesDocumentLine,
     Warehouse,
 )
-from apps.sales2.permissions import Sales2Access
+from apps.sales2.permissions import Sales2Access, is_system_admin
 from apps.sales2.serializers import (
     CustomerAccountSerializer,
     DeliverySerializer,
@@ -632,20 +632,19 @@ class SummaryView(APIView):
         today = timezone.localdate()
         jy, jm, _ = jalali.from_gregorian(today)
         month_start = jalali.to_gregorian(jy, jm, 1)
+        from apps.sales2 import owed
+
         docs = SalesDocument.objects.filter(status=Status.ISSUED)
-        month = docs.filter(doc_date__gte=month_start, doc_date__lte=today)
+        # Sales figures leave out فروش سوری and فی ما بین, as every report does.
+        month = docs.counted().filter(doc_date__gte=month_start, doc_date__lte=today)
         inv_m = month.filter(kind=Kind.INVOICE)
         receipts = services.paid_receipts()
         cheques = receipts.filter(method=Receipt.Method.CHEQUE, cheque_status__in=services.PENDING_CHEQUE)
 
         all_inv = docs.filter(kind=Kind.INVOICE)
-        receivable = (
-            Decimal(_s(all_inv)) - Decimal(_s(docs.filter(kind=Kind.RETURN)))
-            - Decimal(_s(receipts, "amount_rial"))
-        )
-        overdue = Decimal(0)
-        for inv in all_inv.filter(due_date__lt=today):
-            overdue += Decimal(services.invoice_settlement(inv)["remaining_rial"])
+        # مطالبات: the same figure as فروش ۲ › مطالبات — آرپا's ledger with
+        # finance's corrections, the parties set aside left out.
+        snap = owed.snapshot(today)
 
         top = (
             inv_m.values("customer_id", "customer_name")
@@ -662,8 +661,11 @@ class SummaryView(APIView):
             "month_received_rial": _s(
                 receipts.filter(received_on__gte=month_start, received_on__lte=today), "amount_rial"
             ),
-            "receivable_rial": str(receivable),
-            "overdue_rial": str(overdue),
+            "receivable_rial": str(snap["total"]),
+            "overdue_rial": str(snap["old"]),
+            # For the system admin, who links them (تنظیمات shows it).
+            **({"receivable_unlinked": {"count": snap["unlinked_count"], "rial": str(snap["unlinked"])}}
+               if is_system_admin(request.user) else {}),
             "cheques_pending_rial": _s(cheques, "amount_rial"),
             "cheques_due_week": ReceiptSerializer(
                 cheques.filter(cheque_due_date__lte=today + timedelta(days=7))

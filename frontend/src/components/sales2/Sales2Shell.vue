@@ -171,9 +171,6 @@ const ui = useUiStore();
           <NavIcon name="grid" :size="22" />
         </button>
         <h1 class="font-bold text-ink whitespace-nowrap truncate min-w-0">{{ pageTitle }}</h1>
-        <span class="hidden sm:inline-flex items-center text-[11px] bg-amber-50 text-amber-700 rounded-full px-2.5 py-1 shrink-0">
-          آزمایشی · فقط مدیر سامانه
-        </span>
         <!-- The spacer doubles as the iOS skin's desktop tab slot (IosTabBar). -->
         <div class="flex-1 ios-tabslot"></div>
         <ThemePicker class="hidden sm:inline-flex" />

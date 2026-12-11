@@ -15,6 +15,7 @@ urlpatterns = [
     path("decide/", v.DecideView.as_view()),
     path("lines/", v.LineListView.as_view()),
     path("lines/<int:pk>/cancel/", v.LineCancelView.as_view()),
+    path("lines/<int:pk>/produced/", v.LineProducedView.as_view()),
     path("jobs/", v.JobListView.as_view()),
     path("jobs/<int:pk>/<str:action>/", v.JobActionView.as_view()),
     path("dispatches/", v.DispatchListView.as_view()),

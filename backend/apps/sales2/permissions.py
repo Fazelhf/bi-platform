@@ -54,6 +54,15 @@ def can_manage_ledger(user) -> bool:
     )
 
 
+def is_system_admin(user) -> bool:
+    """مدیر سامانه himself — not the CEO, who may also be a superuser."""
+    from apps.accounts.models import Role
+
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return user.role == Role.ADMIN or (user.is_superuser and user.role != Role.EXECUTIVE)
+
+
 class LedgerManage(BasePermission):
     """Reading needs فروش ۲; every write to the ledger also needs finance or admin."""
 

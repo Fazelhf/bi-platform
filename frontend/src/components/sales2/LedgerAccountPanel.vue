@@ -5,13 +5,14 @@ import { apiError } from "@/components/crm/formError";
 import { confirm, toast } from "@/composables/useUi";
 import { faDigits, isoToJalali } from "@/utils/jalali";
 import LedgerAdjustments from "./LedgerAdjustments.vue";
+import LedgerCustomerLink from "./LedgerCustomerLink.vue";
 
 /**
  * One customer's account, settled: every فاکتور with what paid it and when,
  * every دریافت with the فاکتورها it went to, the ledger itself with آرپا's
  * «مانده» beside the computed one, and every place they disagree.
  */
-const props = defineProps<{ accounts: number[]; customer: number | null; asOf: string; canManage?: boolean }>();
+const props = defineProps<{ accounts: number[]; customer: number | null; asOf: string; canManage?: boolean; canLink?: boolean }>();
 const emit = defineEmits<{ (e: "close"): void; (e: "changed"): void }>();
 
 const FA = new Intl.NumberFormat("fa-IR");
@@ -166,6 +167,8 @@ const paidPct = (x: LedgerDetail["items"][number]) =>
           <p class="font-bold ltr-nums text-slate-600">{{ d.account.manual_balance === null ? "—" : bal(d.account.manual_balance) }}</p>
         </div>
       </div>
+
+      <LedgerCustomerLink v-if="canLink" :account="d.account" can-manage @changed="load(); emit('changed')" />
 
       <LedgerAdjustments :detail="d" :can-manage="canManage" @changed="load(); emit('changed')" />
 

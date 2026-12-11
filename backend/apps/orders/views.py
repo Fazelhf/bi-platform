@@ -156,7 +156,7 @@ def line_dict(l: OrderLine, user, detail=False) -> dict:
         "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
         "can_cancel": l.stage not in CLOSED_STAGES and (
             (l.sheet.created_by_id == user.pk and l.stage != Stage.EXECUTION)
-            or roles.is_ceo(user) or roles.is_support(user)
+            or roles.is_ceo(user) or roles.is_support(user) or user.is_superuser
         ),
     }
     if detail:
@@ -539,6 +539,22 @@ class DecideView(Base):
         return Response({"ok": True, "sheets": sorted(sheets)})
 
 
+class LineProducedView(Base):
+    """POST {qty, date?, note?} — کارخانه: «تولید شد», on the row, without برنامه تولید."""
+
+    def post(self, request, pk):
+        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        try:
+            qty = int(request.data.get("qty") or 0)
+        except (TypeError, ValueError):
+            raise ValidationError("مقدار نامعتبر است.")
+        raw = request.data.get("date")
+        when = date.fromisoformat(raw) if raw else timezone.localdate()
+        workflow.record_produced(line, request.user, qty, when, (request.data.get("note") or "")[:200])
+        workflow.refresh_done(line, request.user)
+        return Response(sheet_detail(line.sheet_id, request.user))
+
+
 class LineCancelView(Base):
     def post(self, request, pk):
         line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
@@ -691,7 +707,7 @@ class DispatchActionView(Base):
         when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
         if action == "plan":
             workflow.plan_dispatch(disp, u, date.fromisoformat(d["date"]) if d.get("date") else None,
-                                   d.get("note", ""))
+                                   d.get("note", ""), d.get("qty"))
         elif action == "ship":
             workflow.ship(disp, u, when, d.get("qty"), d.get("carrier", ""), d.get("note", ""))
         elif action == "deliver":

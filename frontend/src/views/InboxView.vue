@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { inboxApi, type CashSheet, type SalesSheet } from "@/api/platform";
+import { ordersApi, type Inbox as OrdersInbox } from "@/api/orders";
 import { useAuthStore } from "@/stores/auth";
 import { toast, prompt } from "@/composables/useUi";
 import DashboardSkeleton from "@/components/DashboardSkeleton.vue";
@@ -21,6 +22,8 @@ const auth = useAuthStore();
 const sheets = ref<SalesSheet[]>([]);
 const production = ref<any[]>([]);
 const cash = ref<CashSheet[]>([]);
+/** Order sheets with rows waiting on my signature (or my revision). */
+const orders = ref<OrdersInbox["sheets"]>([]);
 const loading = ref(true);
 const busy = ref<string>("");
 const salesPreview = ref<SalesSheet | null>(null);
@@ -33,19 +36,25 @@ const visibleProduction = computed(() =>
   auth.isExecutive || auth.department === "production" ? production.value : [],
 );
 const seesCash = computed(() => auth.isExecutive || auth.department === "finance");
+const ordersWaiting = computed(() => orders.value.reduce((n, s) => n + s.lines.length, 0));
 const totalPending = computed(
-  () => sheets.value.length + visibleProduction.value.length + cash.value.length,
+  () => sheets.value.length + productionDayCount.value + cash.value.length + ordersWaiting.value,
 );
+const productionDayCount = computed(() => new Set(visibleProduction.value.map((r) => `${r.period}-${r.submitted_by ?? ""}`)).size);
 
 async function load() {
   loading.value = true;
   try {
-    [sheets.value, production.value, cash.value] = await Promise.all([
+    const ordersReq = auth.hasModule("orders")
+      ? ordersApi.inbox().then((r) => r.sheets).catch(() => [])
+      : Promise.resolve([]);
+    [sheets.value, production.value, cash.value, orders.value] = await Promise.all([
       inboxApi.salesSheets(),
       auth.isExecutive || auth.department === "production"
         ? inboxApi.pendingProduction()
         : Promise.resolve([]),
       seesCash.value ? inboxApi.cashSheets() : Promise.resolve([]),
+      ordersReq,
     ]);
   } finally {
     loading.value = false;
@@ -86,6 +95,66 @@ async function decideSheet(sheet: SalesSheet, action: Action) {
         : "انجام نشد یا دسترسی ندارید.",
     );
     await load();
+  } finally {
+    busy.value = "";
+  }
+}
+
+// Production arrives per machine and shift; the manager judges a day.
+const openDay = ref("");
+const SHIFT_FA: Record<string, string> = { day: "روز", night: "شب" };
+type ProdDay = { key: string; label: string; start: string; by: string; rows: any[]; machines: string };
+const productionDays = computed(() => {
+  const m = new Map<string, ProdDay>();
+  for (const r of visibleProduction.value) {
+    const key = `${r.period}-${r.submitted_by ?? ""}`;
+    const g: ProdDay = m.get(key) ?? { key, label: r.period_label, start: r.period_start ?? "", by: r.submitted_by_name ?? "", rows: [], machines: "" };
+    g.rows.push(r);
+    m.set(key, g);
+  }
+  return [...m.values()]
+    .map((g) => ({ ...g, machines: [...new Set(g.rows.map((r) => r.machine_name))].join("، ") }))
+    .sort((a, b) => a.start.localeCompare(b.start));
+});
+
+async function decideDay(g: { key: string; label: string; rows: any[] }, action: Action) {
+  let note = "";
+  if (action !== "approve") {
+    const r = await prompt({
+      title: action === "reject" ? `رد تولید ${g.label}` : `برگشت تولید ${g.label} برای اصلاح`,
+      message: action === "reject" ? "دلیل رد:" : "چه چیزی اصلاح شود؟",
+      placeholder: "مثلاً: تولید برش ۲ با گزارش انبار نمی‌خواند",
+    });
+    if (r === null) return;
+    note = r;
+  }
+  busy.value = `day-${g.key}`;
+  try {
+    await inboxApi.decideProductionBatch(g.rows.map((r) => r.id), action, note);
+    toast.success(`تولید ${g.label} ${VERB[action]}.`);
+    await load();
+  } catch {
+    toast.error("انجام نشد یا دسترسی ندارید.");
+  } finally {
+    busy.value = "";
+  }
+}
+
+/** Send one line of the day back, saying what to fix; the rest stay to approve. */
+async function fixRow(r: any) {
+  const note = await prompt({
+    title: `اصلاح ${r.machine_name} — ${r.period_label}`,
+    message: "چه چیزی اصلاح شود؟",
+    placeholder: "مثلاً: ضایعات اشتباه وارد شده",
+  });
+  if (note === null) return;
+  busy.value = `production-${r.id}`;
+  try {
+    await inboxApi.decideProduction(r.id, "request-revision", note);
+    toast.success(`${r.machine_name} برای اصلاح برگشت.`);
+    await load();
+  } catch {
+    toast.error("انجام نشد یا دسترسی ندارید.");
   } finally {
     busy.value = "";
   }
@@ -228,6 +297,31 @@ onMounted(load);
     <DashboardSkeleton v-if="loading" :cards="0" :charts="0" :rows="5" />
 
     <template v-else>
+      <!-- ============ Orders: rows waiting on my signature → the orders section ============ -->
+      <div v-if="orders.length" class="bg-surface rounded-card shadow-soft p-4">
+        <div class="flex items-center gap-2 mb-3">
+          <h2 class="text-sm font-semibold text-ink">سفارش‌ها — منتظر امضای شما</h2>
+          <span class="flex-1" />
+          <router-link :to="{ name: 'orders-home' }" class="text-xs text-sky-600 hover:underline">همه در بخش سفارش‌ها ←</router-link>
+        </div>
+        <div class="divide-y divide-slate-100">
+          <router-link v-for="s in orders" :key="s.id" :to="{ name: 'orders-sheet', params: { id: s.id } }"
+                       class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 hover:bg-slate-50 rounded-lg px-2 -mx-2">
+            <span class="font-medium text-ink ltr-nums">{{ s.number || "پیش‌نویس" }}</span>
+            <span class="text-xs text-slate-500">{{ s.channel_label }} · {{ s.created_by?.name }}</span>
+            <span class="flex-1" />
+            <span class="text-xs text-slate-600">
+              {{ s.lines.map((l) => `${l.customer_name} (${num(l.rolls)} رول)`).slice(0, 3).join("، ") }}<template v-if="s.lines.length > 3"> …</template>
+            </span>
+            <span class="text-xs rounded-full px-2 py-0.5"
+                  :class="s.lines.some((l) => l.stage === 'revision') ? 'bg-orange-100 text-orange-700' : 'bg-amber-100 text-amber-700'">
+              {{ s.lines.some((l) => l.stage === "revision") ? "برگشت برای اصلاح" : `امضا به‌عنوان ${s.lines[0]?.my_role ?? ""}` }}
+              · {{ num(s.lines.length) }} ردیف
+            </span>
+          </router-link>
+        </div>
+      </div>
+
       <!-- ============ Sales: one row per sheet ============ -->
       <div v-if="sheets.length" class="bg-surface rounded-card shadow-soft p-4">
         <h2 class="text-sm font-semibold text-ink">فروش — در انتظار تایید</h2>
@@ -301,56 +395,62 @@ onMounted(load);
         </div>
       </div>
 
-      <!-- ============ Production pending ============ -->
-      <div v-if="visibleProduction.length" class="bg-surface rounded-card shadow-soft p-4">
-        <h2 class="text-sm font-semibold text-ink mb-3">تولید — در انتظار تایید</h2>
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="text-slate-400 border-b border-slate-100">
-              <th class="text-right font-medium py-2">خط تولید</th>
-              <th class="text-left font-medium py-2">تولید</th>
-              <th class="text-left font-medium py-2">شیفت</th>
-              <th class="text-left font-medium py-2">دوره</th>
-              <th class="text-left font-medium py-2 w-72">وضعیت / اقدام</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in visibleProduction" :key="r.id" class="border-b border-slate-50 hover:bg-slate-50/60 transition-colors">
-              <td class="py-2">{{ r.machine_name }}</td>
-              <td class="py-2 text-left ltr-nums">{{ num(r.output_units) }}</td>
-              <td class="py-2 text-left ltr-nums">{{ num(r.active_shifts) }}</td>
-              <td class="py-2 text-left">{{ r.period_label }}</td>
-              <td class="py-2 text-left whitespace-nowrap">
-                <div class="flex items-center justify-end gap-1">
-                  <button
-                    :class="[btn, 'border-slate-300 text-slate-600 hover:bg-slate-50']"
-                    @click="productionPreview = r"
-                  >پیش‌نمایش</button>
-                  <template v-if="canDecide">
-                    <button
-                      :class="[btn, 'border-green-600 text-green-700 hover:bg-green-50']"
-                      :disabled="busy === `production-${r.id}`"
-                      @click="decideProduction(r, 'approve')"
-                    >تایید</button>
-                    <button
-                      :class="[btn, 'border-red-600 text-red-600 hover:bg-red-50']"
-                      :disabled="busy === `production-${r.id}`"
-                      @click="decideProduction(r, 'reject')"
-                    >رد</button>
-                    <button
-                      :class="[btn, 'border-amber-500 text-amber-600 hover:bg-amber-50']"
-                      :disabled="busy === `production-${r.id}`"
-                      @click="decideProduction(r, 'request-revision')"
-                    >ارسال برای اصلاح</button>
-                  </template>
-                  <span v-else class="px-2.5 py-1 text-xs rounded-full bg-amber-50 text-amber-600">
-                    {{ STATUS_FA[r.status] ?? STATUS_FA.submitted }}
-                  </span>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <!-- ============ Production pending: one item per day and person ============ -->
+      <div v-if="productionDays.length" class="bg-surface rounded-card shadow-soft p-4">
+        <h2 class="text-sm font-semibold text-ink">تولید — در انتظار تایید</h2>
+        <p class="text-xs text-slate-400 mt-0.5 mb-3">
+          هر ردیف یک روز است با همه‌ی برش‌ها و چاپ آن روز؛ یک‌جا تأیید کنید، یا باز کنید و فقط خطی را که مشکل دارد برای اصلاح برگردانید.
+        </p>
+        <div class="space-y-2">
+          <div v-for="g in productionDays" :key="g.key" class="rounded-xl border border-slate-100">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2 p-3 cursor-pointer hover:bg-slate-50/60 rounded-xl"
+                 @click="openDay = openDay === g.key ? '' : g.key">
+              <span class="text-slate-400 text-xs w-3">{{ openDay === g.key ? "▾" : "◂" }}</span>
+              <span class="font-medium text-ink">{{ g.label }}</span>
+              <span class="text-xs text-slate-500">{{ g.by || "—" }} وارد کرده</span>
+              <span class="text-xs text-slate-500">{{ num(g.rows.length) }} خط · {{ g.machines }}</span>
+              <span class="flex-1" />
+              <div v-if="canDecide" class="flex items-center gap-1" @click.stop>
+                <button :class="[btn, 'border-green-600 text-green-700 hover:bg-green-50']"
+                        :disabled="busy === `day-${g.key}`" @click="decideDay(g, 'approve')">تأیید روز</button>
+                <button :class="[btn, 'border-amber-500 text-amber-600 hover:bg-amber-50']"
+                        :disabled="busy === `day-${g.key}`" @click="decideDay(g, 'request-revision')">برگشت روز برای اصلاح</button>
+                <button :class="[btn, 'border-red-600 text-red-600 hover:bg-red-50']"
+                        :disabled="busy === `day-${g.key}`" @click="decideDay(g, 'reject')">رد</button>
+              </div>
+              <span v-else class="px-2.5 py-1 text-xs rounded-full bg-amber-50 text-amber-600">{{ STATUS_FA.submitted }}</span>
+            </div>
+            <table v-if="openDay === g.key" class="w-full text-sm border-t border-slate-100">
+              <thead>
+                <tr class="text-slate-400 text-xs">
+                  <th class="text-right font-medium py-2 px-3">خط</th>
+                  <th class="text-left font-medium py-2">شیفت</th>
+                  <th class="text-left font-medium py-2">تولید</th>
+                  <th class="text-left font-medium py-2">ضایعات (kg)</th>
+                  <th class="text-left font-medium py-2">خواب (ساعت)</th>
+                  <th class="text-left font-medium py-2 px-3 w-56"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in g.rows" :key="r.id" class="border-t border-slate-50">
+                  <td class="py-2 px-3">
+                    {{ r.machine_name }}
+                    <span v-if="r.description" class="block text-[11px] text-slate-400">{{ r.description }}</span>
+                  </td>
+                  <td class="py-2 text-left">{{ SHIFT_FA[r.shift] ?? r.shift }}</td>
+                  <td class="py-2 text-left ltr-nums">{{ num(r.output_units) }}</td>
+                  <td class="py-2 text-left ltr-nums">{{ num(r.waste_kg) }}</td>
+                  <td class="py-2 text-left ltr-nums">{{ num(r.total_downtime_hours) }}</td>
+                  <td class="py-2 px-3 text-left whitespace-nowrap">
+                    <button :class="[btn, 'border-slate-300 text-slate-600 hover:bg-slate-50']" @click="productionPreview = r">جزئیات</button>
+                    <button v-if="canDecide" :class="[btn, 'border-amber-500 text-amber-600 hover:bg-amber-50 mr-1']"
+                            :disabled="busy === `production-${r.id}`" @click="fixRow(r)">اصلاح این خط</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <!-- ============ Cash (finance) pending ============ -->

@@ -121,6 +121,8 @@ export interface Balance {
   credit_limit_rial: string | null;
   available_rial: string | null;
   on_hold: boolean;
+  /** The balance is مطالبات's (آرپا ledger), not this system's documents. */
+  from_ledger?: boolean;
 }
 
 export interface CustomerRow {
@@ -335,6 +337,8 @@ export interface Summary {
   month_received_rial: string;
   receivable_rial: string;
   overdue_rial: string;
+  /** Debtors in مطالبات not linked to a CRM customer. */
+  receivable_unlinked?: { count: number; rial: string };
   cheques_pending_rial: string;
   cheques_due_week: Receipt[];
   open_proformas: number;
@@ -576,6 +580,9 @@ export interface LedgerRow {
   id: number;
   /** The CRM customer, when the آرپا party is one. */
   customer: number | null;
+  /** That customer's name in CRM, and whether it looks like someone else. */
+  customer_name?: string;
+  link_doubt?: boolean;
   /** کد حساب of the party's accounts (دفتر اصلی: 12/008/001 and/or 12/008/002). */
   account_codes: string[];
   ignored: boolean;
@@ -683,6 +690,7 @@ export interface LedgerAdjustment {
 export interface LedgerDetail {
   account: {
     id: number; book: LedgerBook; book_label: string; customer: number | null; name: string; party_code: string;
+    customer_name?: string; link_doubt?: boolean; suggestions?: { id: number; name: string }[];
     party_name: string; account_code: string; ignored: boolean; ignored_note: string;
     note: string; marketer: string; source_file: string; imported_at: string | null;
     first_date: string | null; last_date: string | null; opening: string;
@@ -940,7 +948,8 @@ export const sales2Api = {
       .then((r) => r.data),
   ledgerAccount: (id: number, as_of?: string) =>
     api.get<LedgerDetail>(`${B}/ledger/accounts/${id}/`, { params: clean({ as_of }) }).then((r) => r.data),
-  saveLedgerAccount: (id: number, data: { note?: string; marketer?: string; party_code?: string; ignored_note?: string }) =>
+  saveLedgerAccount: (id: number, data: { note?: string; marketer?: string; party_code?: string; ignored_note?: string;
+                                         customer?: number | null }) =>
     api.patch(`${B}/ledger/accounts/${id}/`, data).then((r) => r.data),
   removeLedgerAccount: (id: number) => api.delete(`${B}/ledger/accounts/${id}/`),
   ledgerCustomerExport: (customer: number, as_of?: string) =>

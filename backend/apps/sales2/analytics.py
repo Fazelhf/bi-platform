@@ -211,18 +211,18 @@ def _collected(start, end, inv_filter) -> dict[int, Decimal]:
 
 
 def _receivables(end, inv_filter, by: str = "salesperson_id") -> dict[int, Decimal]:
-    """What is still owed on each rep's (or customer's) invoices, as of the range's end."""
-    invs = list(inv_filter.values("id", by, "total_rial"))
-    paid = defaultdict(lambda: ZERO)
-    for r in (ReceiptAllocation.objects.filter(
-            invoice_id__in=[i["id"] for i in invs], receipt__in=services.paid_receipts(),
-            receipt__received_on__lte=end)
-            .values("invoice_id").annotate(s=Sum("amount_rial"))):
-        paid[r["invoice_id"]] = r["s"] or ZERO
-    out: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    for i in invs:
-        out[i[by]] += max(i["total_rial"] - paid[i["id"]], ZERO)
-    return out
+    """
+    What is still owed, per rep (or customer), as of the range's end — the
+    ledger's figure (apps.sales2.owed), the same as فروش ۲ › مطالبات,
+    attributed through the invoices the page's filters keep.
+    """
+    from apps.sales2 import owed
+
+    return owed.split(end, inv_filter, by)
+
+
+def _unfiltered(channel, rep, province) -> bool:
+    return channel not in CHANNELS and not rep and not province
 
 
 def _targets(rng: Range, channel: str, rep: int | None):
@@ -299,7 +299,12 @@ def _headline(rng: Range, channel, rep, province, invs=None) -> dict:
 
     inv_filter = _docs(Kind.INVOICE, date(2000, 1, 1), end, channel, rep, province)
     collected = sum(_collected(start, end, inv_filter).values(), ZERO)
-    receivable = sum(_receivables(end, inv_filter).values(), ZERO)
+    if _unfiltered(channel, rep, province):
+        from apps.sales2 import owed
+
+        receivable = owed.snapshot(end)["total"]  # every debtor, linked to CRM or not
+    else:
+        receivable = sum(_receivables(end, inv_filter).values(), ZERO)
     target, *_ = _targets(rng, channel, rep)
     calls = _calls(start, end, channel, rep)
     n_calls = sum(c[0] for c in calls.values())
@@ -706,30 +711,28 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
                           "customer": g["invoice__customer__name_fa"], "doc_id": g["invoice_id"],
                           "number": g["invoice__number"], "amount_rial": _f(g["amount_rial"])} for g in got]})
             out["summary"].append({"label": "وصول در بازه", "value": sum(_f(g["amount_rial"]) for g in got), "kind": "money"})
-        invl = list(inv_filter.values("id", "number", "doc_date", "due_date", "customer_id",
-                                      "customer__name_fa", "total_rial"))
-        paid = defaultdict(lambda: ZERO)
-        for r in (ReceiptAllocation.objects.filter(invoice_id__in=[i["id"] for i in invl],
-                  receipt__in=services.paid_receipts(), receipt__received_on__lte=end)
-                  .values("invoice_id").annotate(s=Sum("amount_rial"))):
-            paid[r["invoice_id"]] = r["s"] or ZERO
-        today = date.today()
-        open_rows = []
-        for i in invl:
-            left = i["total_rial"] - paid[i["id"]]
-            if left > 0:
-                due = i["due_date"]
-                open_rows.append({"doc_id": i["id"], "number": i["number"], "date": i["doc_date"].isoformat(),
-                                  "customer_id": i["customer_id"], "customer": i["customer__name_fa"],
-                                  "total_rial": _f(i["total_rial"]), "left_rial": _f(left),
-                                  "overdue": (today - due).days if due and due < today else 0})
-        open_rows.sort(key=lambda r: -r["left_rial"])
+        # مانده مطالبات per customer — the ledger's figure, as on فروش ۲ › مطالبات.
+        from apps.crm.models import Customer
+        from apps.sales2 import owed
+
+        snap = owed.snapshot(end)
+        if _unfiltered(channel, rep, province):
+            bal = {c: b for c, b in snap["by_customer"].items() if b > 0}
+        else:
+            bal = owed.split(end, inv_filter, "customer_id")
+        names = dict(Customer.objects.filter(pk__in=list(bal)).values_list("id", "name_fa"))
+        open_rows = sorted(({"customer_id": c, "customer": names.get(c, ""), "left_rial": _f(b),
+                             "old_rial": _f(min(b, max(snap["old_by_customer"].get(c, ZERO), ZERO)))}
+                            for c, b in bal.items() if b > 0), key=lambda r: -r["left_rial"])
         out["summary"] += [{"label": "مانده مطالبات", "value": sum(r["left_rial"] for r in open_rows), "kind": "money"},
-                           {"label": "فاکتور باز", "value": len(open_rows), "kind": "num"}]
-        out["tables"].append({"title": "فاکتورهای باز", "columns": [
-            _col("customer", "مشتری", "customer"), _col("number", "فاکتور", "doc"), _col("date", "تاریخ", "date"),
-            _col("total_rial", "مبلغ فاکتور", "money"), _col("left_rial", "مانده", "money"),
-            _col("overdue", "روز گذشته از سررسید", "num")], "rows": open_rows[:300]})
+                           {"label": "معوق بیش از سه ماه", "value": sum(r["old_rial"] for r in open_rows), "kind": "money"},
+                           {"label": "مشتری بدهکار", "value": len(open_rows), "kind": "num"}]
+        if _unfiltered(channel, rep, province) and snap["unlinked_count"]:
+            out["summary"].append({"label": "بدهکار بدون اتصال به مشتری CRM", "value": _f(snap["unlinked"]),
+                                   "kind": "money"})
+        out["tables"].append({"title": "مانده‌ی مشتریان (طبق مطالبات)", "columns": [
+            _col("customer", "مشتری", "customer"), _col("left_rial", "مانده", "money"),
+            _col("old_rial", "بیش از سه ماه", "money")], "rows": open_rows[:300]})
 
     elif metric == "products":
         rows = [{"category": _cat(r["product__category__name_fa"]), "product": r["product_name"],

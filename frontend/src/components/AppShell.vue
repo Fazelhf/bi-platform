@@ -554,6 +554,7 @@ const today = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
 }).format(new Date());
 
 async function refreshBadges() {
+let inboxBase = 0;
   try {
     if (auth.me?.can_approve || auth.me?.is_superuser) {
       // The badge counts exactly what this person's کارتابل lists: sales as
@@ -566,7 +567,10 @@ async function refreshBadges() {
         auth.isExecutive || dept === "production" ? inboxApi.pendingProduction() : [],
         auth.isExecutive || dept === "finance" ? inboxApi.cashSheets() : [],
       ]);
-      inboxCount.value = s.length + p.length + c.length;
+      // Production: one item per day and person, as کارتابل lists it.
+      const days = new Set((p as any[]).map((r) => `${r.period}-${r.submitted_by ?? ""}`)).size;
+      inboxBase = s.length + days + c.length;
+      inboxCount.value = inboxBase + ordersCount.value;
     }
     chatCount.value = (await socialApi.unreadMessages()).total;
   } catch { /* ignore */ }
@@ -575,6 +579,8 @@ async function refreshBadges() {
       ordersMe.value ??= await ordersApi.me();
       ordersCount.value = (await ordersApi.inbox()).review_count;
     }
+      // کارتابل lists the orders waiting on my signature too.
+      if (auth.me?.can_approve || auth.me?.is_superuser) inboxCount.value = inboxBase + ordersCount.value;
   } catch { /* ignore */ }
 }
 

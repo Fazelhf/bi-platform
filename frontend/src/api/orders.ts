@@ -164,6 +164,10 @@ export const ordersApi = {
   async dispatches(params: Record<string, string> = {}): Promise<Dispatch[]> {
     return (await api.get("/orders/dispatches/", { params })).data;
   },
+  /** کارخانه: «تولید شد» on a row, without برنامه تولید. */
+  async produced(lineId: number, body: { qty: number; date?: string; note?: string }): Promise<Sheet> {
+    return (await api.post(`/orders/lines/${lineId}/produced/`, body)).data;
+  },
   async dispatchAction(id: number, action: string, body: any = {}): Promise<Dispatch> {
     return (await api.post(`/orders/dispatches/${id}/${action}/`, body)).data;
   },

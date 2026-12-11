@@ -116,10 +116,11 @@ onMounted(async () => {
 
       <h2 class="text-sm font-bold text-ink pt-2">مطالبات و کارهای باز</h2>
       <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <router-link :to="{ name: 'sales2-customers' }" class="bg-surface rounded-card shadow-soft p-4 block">
+        <!-- The same figure as فروش ۲ › مطالبات: آرپا's ledger, finance's corrections, set-asides out. -->
+        <router-link :to="{ name: 'sales2-receivables' }" class="bg-surface rounded-card shadow-soft p-4 block">
           <p class="text-xs text-slate-500">کل مطالبات</p>
           <p class="text-xl font-bold text-ink mt-1">{{ money(s.receivable_rial) }}</p>
-          <p class="text-xs mt-1" :class="Number(s.overdue_rial) > 0 ? 'text-red-600' : 'text-slate-400'">سررسیدگذشته: {{ money(s.overdue_rial) }}</p>
+          <p class="text-xs mt-1" :class="Number(s.overdue_rial) > 0 ? 'text-red-600' : 'text-slate-400'">معوق بیش از سه ماه: {{ money(s.overdue_rial) }}</p>
         </router-link>
         <router-link :to="{ name: 'sales2-receipts' }" class="bg-surface rounded-card shadow-soft p-4 block">
           <p class="text-xs text-slate-500">چک‌های وصول‌نشده</p>

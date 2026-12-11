@@ -10,6 +10,7 @@ import { apiError } from "@/components/crm/formError";
 import { prompt, toast } from "@/composables/useUi";
 import { faDigits, isoToJalali, todayIso } from "@/utils/jalali";
 import LedgerImportPanel from "./LedgerImportPanel.vue";
+import { useAuthStore } from "@/stores/auth";
 import LedgerAccountPanel from "./LedgerAccountPanel.vue";
 import LedgerHistoryPanel from "./LedgerHistoryPanel.vue";
 import {
@@ -88,6 +89,9 @@ const panel = ref<"" | "import" | "history">("");
 const selected = ref<LedgerRow | null>(null);
 const exporting = ref(false);
 const canManage = computed(() => !props.readonly && !!data.value?.can_manage);
+// Linking a party to its CRM customer: مالی › مطالبات, by the system admin only.
+const auth = useAuthStore();
+const canLink = computed(() => !props.readonly && auth.isSystemAdmin);
 // Bumped on every reload, so an open history list picks up what was just done.
 const stamp = ref(0);
 
@@ -152,7 +156,7 @@ function resetFilters() {
 }
 
 /** Quick views: one click sets the filters and the order that answer a question. */
-const PRESETS: { label: string; hint: string; apply: () => void }[] = [
+const ALL_PRESETS: { label: string; hint: string; apply: () => void; admin?: boolean }[] = [
   {
     label: "بدهکاران بزرگ", hint: "بدهکار، بیش از ۱ میلیارد، بزرگ‌ترین اول",
     apply: () => { filters.value = { ...NO_FILTERS, side: "debit", min: 1e9 }; sortKey.value = "balance"; sortDir.value = "desc"; },
@@ -170,6 +174,14 @@ const PRESETS: { label: string; hint: string; apply: () => void }[] = [
     apply: () => { filters.value = { ...NO_FILTERS, finance: "missing" }; sortKey.value = "balance"; sortDir.value = "desc"; },
   },
   {
+    admin: true, label: "بدون مشتری CRM", hint: "بدهکارند ولی به مشتری‌ای در CRM وصل نیستند — در داشبورد و پرونده‌ی مشتری دیده نمی‌شوند",
+    apply: () => { filters.value = { ...NO_FILTERS, side: "debit", crm: "unlinked" }; sortKey.value = "balance"; sortDir.value = "desc"; },
+  },
+  {
+    admin: true, label: "اتصال مشکوک", hint: "به مشتری‌ای در CRM وصل‌اند که نامش با نام آرپا نمی‌خواند",
+    apply: () => { filters.value = { ...NO_FILTERS, crm: "doubt" }; sortKey.value = "balance"; sortDir.value = "desc"; },
+  },
+  {
     label: "اصلاح‌شده‌ها", hint: "حساب‌هایی که حسابداری بیرون از آرپا کم یا زیادشان کرده",
     apply: () => { filters.value = { ...NO_FILTERS, adjusted: true }; sortKey.value = "balance"; sortDir.value = "desc"; },
   },
@@ -178,6 +190,7 @@ const PRESETS: { label: string; hint: string; apply: () => void }[] = [
     apply: () => { filters.value = { ...NO_FILTERS, side: "credit" }; sortKey.value = "balance"; sortDir.value = "asc"; },
   },
 ];
+const PRESETS = computed(() => ALL_PRESETS.filter((p) => !p.admin || canLink.value));
 
 async function exportXlsx() {
   exporting.value = true;
@@ -462,6 +475,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
             <option value="all">همه</option>
             <option value="linked">وصل به مشتری</option>
             <option value="unlinked">مشتری CRM نیست</option>
+            <option v-if="canLink" value="doubt">اتصال مشکوک (نام‌ها نمی‌خوانند)</option>
           </select>
         </label>
         <label class="space-y-1">
@@ -486,7 +500,7 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
 
     <LedgerAccountPanel
       v-if="selected" id="ledger-panel" :key="selected.id + book + asOf"
-      :accounts="selected.accounts" :customer="selected.customer" :as-of="asOf" :can-manage="canManage"
+      :accounts="selected.accounts" :customer="selected.customer" :as-of="asOf" :can-manage="canManage" :can-link="canLink"
       @close="selected = null" @changed="load"
     />
 
@@ -560,6 +574,10 @@ const SELECT = "bg-slate-100 rounded-lg px-2 py-1.5 text-xs text-ink";
             <td class="px-2 text-center ltr-nums text-slate-500">{{ r.code ? faDigits(r.code) : "" }}</td>
             <td class="px-2 sticky right-8 bg-surface font-medium text-ink max-w-[240px] truncate" :title="r.ignored_note ? `${r.name} — ${r.ignored_note}` : r.name">
               {{ r.name }}
+              <span v-if="canLink && !r.customer && r.has_ledger" class="mr-1 text-[10px] rounded bg-amber-50 text-amber-700 px-1 font-normal"
+                    title="به مشتری‌ای در CRM وصل نیست؛ برای اتصال، ردیف را باز کنید">بدون CRM</span>
+              <span v-else-if="canLink && r.link_doubt" class="mr-1 text-[10px] rounded bg-red-50 text-red-600 px-1 font-normal"
+                    :title="`در CRM به «${r.customer_name}» وصل است؛ نام‌ها نمی‌خوانند`">CRM: {{ r.customer_name }}؟</span>
               <span
                 v-if="r.account_codes.includes('12/008/001')" class="mr-1 text-[10px] rounded bg-slate-100 text-slate-500 px-1 font-normal"
                 title="مانده‌ای در حساب ۱۲/۰۰۸/۰۰۱ (بدهکاران تجاری) دفتر اصلی دارد"
