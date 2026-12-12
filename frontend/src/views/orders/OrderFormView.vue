@@ -47,7 +47,7 @@ const error = ref("");
 const invalid = ref<Record<number, Record<string, boolean>>>({});
 const sheetNumber = ref("");
 
-const form = reactive({ channel: "", note: "", rows: [] as Row[] });
+const form = reactive({ channel: "", note: "", is_demo: false, rows: [] as Row[] });
 
 function blank(): Row {
   const last = form.rows[form.rows.length - 1];
@@ -147,6 +147,7 @@ async function load() {
     if (editId.value) {
       const s = await ordersApi.sheet(editId.value);
       sheetNumber.value = s.number;
+      form.is_demo = s.is_demo;
       form.channel = s.channel;
       form.note = s.note;
       form.rows = s.lines.map((l) => ({
@@ -171,7 +172,7 @@ async function load() {
 
 function payload(submit: boolean) {
   return {
-    channel: form.channel, note: form.note, submit,
+    channel: form.channel, note: form.note, is_demo: form.is_demo, submit,
     lines: form.rows.filter((r) => !r.locked).map((r) => ({
       id: r.id, product: r.product, product_label: r.product_label,
       width_mm: r.width_mm, length_m: r.length_m, grammage: r.grammage,
@@ -206,7 +207,7 @@ async function save(submit: boolean) {
   }
   if (submit && !(await confirm({
     title: "ارسال برای تأیید",
-    message: `${fa(form.rows.filter((r) => !r.locked).length)} ردیف، ${fa(totalRolls.value)} رول برای امضای ${chain.value[0]} فرستاده می‌شود.`,
+    message: `${fa(form.rows.filter((r) => !r.locked).length)} ردیف، ${fa(totalRolls.value)} رول برای امضای ${chain.value[0]} فرستاده می‌شود.${form.is_demo ? " این برگه دمو است: شماره‌ی جدا می‌گیرد و اعلانی نمی‌رود." : ""}`,
     okText: "ارسال",
   }))) return;
   saving.value = true;
@@ -236,6 +237,11 @@ onMounted(load);
       </h2>
       <!-- Not picked: the seller's own channel (the server decides the same way). -->
       <span v-if="me" class="text-sm text-slate-500">{{ channelLabel }}</span>
+      <label v-if="!sheetNumber" class="flex items-center gap-1.5 text-sm cursor-pointer select-none"
+             :class="form.is_demo ? 'text-violet-700' : 'text-slate-500'"
+             title="برای آزمایش: شماره‌ی جدا، بدون اعلان و کارتابل؛ فقط مدیر سامانه حذفش می‌کند">
+        <input v-model="form.is_demo" type="checkbox" class="accent-violet-600" /> دمو (آزمایشی)
+      </label>
       <span class="flex-1" />
       <span class="text-xs text-slate-400">
         امضا: <span v-for="(c, i) in chain" :key="i"><span class="text-slate-600">{{ c }}</span><span v-if="i < chain.length - 1"> ← </span></span>

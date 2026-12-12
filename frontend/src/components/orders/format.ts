@@ -12,6 +12,16 @@ import { faDigits } from "@/utils/jalali";
 export const fa = (v: number | string | null | undefined): string =>
   v === null || v === undefined || v === "" ? "" : faDigits(new Intl.NumberFormat("en-US").format(Number(v)).replace(/,/g, "٬"));
 
+/**
+ * «برگه ۱۲», or «برگه ۱ - دمو» for a demo sheet: demos count on their own
+ * series, so the word has to be on the label, not only in a colour.
+ */
+export function sheetLabel(number: string, demo = false): string {
+  if (!number) return demo ? "پیش‌نویس دمو" : "پیش‌نویس";
+  const n = Number(number.split("-").pop());
+  return `برگه ${fa(n)}${demo ? " - دمو" : ""}`;
+}
+
 /** «۷۹ × ۲۴۰» — width first, as the trade says it. */
 export function sizeText(l: { width_mm: number | null; length_m: number | null }): string {
   return l.width_mm && l.length_m ? `${faDigits(l.width_mm)} × ${faDigits(l.length_m)}` : "";

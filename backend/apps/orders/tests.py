@@ -57,13 +57,13 @@ class OrdersTestCase(APITestCase):
     def as_(self, u):
         self.client.force_authenticate(u)
 
-    def new_sheet(self, by=None, submit=True, rows=None):
+    def new_sheet(self, by=None, submit=True, rows=None, demo=False):
         self.as_(by or self.rep)
         rows = rows or [{"product": self.product.id, "width_mm": 79, "length_m": 240,
                          "grammage": 55, "per_carton": 60, "cartons": 50,
                          "customer": self.customer.id, "settlement": "چک ۶۰ روزه"}]
         r = self.client.post("/api/orders/sheets/", {"channel": "team", "lines": rows,
-                                                     "submit": submit}, format="json")
+                                                     "submit": submit, "is_demo": demo}, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         return r.data
 
@@ -240,3 +240,47 @@ class OrdersTestCase(APITestCase):
         self.as_(self.mgr)
         line = self.client.get("/api/orders/lines/").data[0]
         self.assertEqual(line["track_label"], "زمان ارسال اعلام شد")
+
+    def test_demo_sheet_numbers_apart_and_bothers_nobody(self):
+        from apps.core.models import Notification
+
+        before = Notification.objects.count()
+        demo = self.new_sheet(demo=True)
+        self.assertTrue(demo["number"].startswith("DEMO-SO-"))
+        self.assertTrue(demo["is_demo"])
+        self.assertEqual(Notification.objects.count(), before)
+        # Not in the manager's کارتابل, nor in the default list or the figures.
+        self.as_(self.mgr)
+        self.assertEqual(self.client.get("/api/orders/inbox/").data["review_count"], 0)
+        self.assertEqual(self.client.get("/api/orders/lines/").data, [])
+        self.assertEqual(len(self.client.get("/api/orders/lines/?demo=1").data), 1)
+        stages = {x["stage"]: x["count"] for x in self.client.get("/api/orders/summary/").data["stages"]}
+        self.assertEqual(stages["sales"], 0)
+        # The manager can still sign it from the demo list.
+        line_id = demo["lines"][0]["id"]
+        self.assertEqual(self.decide(self.mgr, line_id).status_code, 200)
+        # A real sheet keeps the real series.
+        real = self.new_sheet()
+        self.assertRegex(real["number"], r"^SO-\d{4}-0001$")
+
+    def test_admin_deletes_a_sent_test_sheet_and_numbering_closes_up(self):
+        first = self.new_sheet()
+        second = self.new_sheet()
+        self.assertTrue(second["number"].endswith("-0002"))
+        self.as_(self.rep)
+        self.assertEqual(self.client.delete(f"/api/orders/sheets/{second['id']}/").status_code, 403)
+        admin = User.objects.create_superuser("root", password="x")
+        self.as_(admin)
+        self.assertEqual(self.client.delete(f"/api/orders/sheets/{second['id']}/").status_code, 204)
+        third = self.new_sheet()
+        self.assertTrue(third["number"].endswith("-0002"), third["number"])
+        self.assertTrue(first["number"].endswith("-0001"))
+
+    def test_only_admin_deletes_a_sent_demo_sheet(self):
+        demo = self.new_sheet(demo=True)
+        self.as_(self.rep)
+        self.assertEqual(self.client.delete(f"/api/orders/sheets/{demo['id']}/").status_code, 403)
+        self.as_(User.objects.create_superuser("root", password="x"))
+        self.assertEqual(self.client.delete(f"/api/orders/sheets/{demo['id']}/").status_code, 204)
+        again = self.new_sheet(demo=True)
+        self.assertTrue(again["number"].endswith("-0001"), again["number"])

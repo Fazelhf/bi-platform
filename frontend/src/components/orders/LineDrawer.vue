@@ -6,7 +6,7 @@ import { prompt, toast } from "@/composables/useUi";
 import { faDigits, jalaliLabel, todayIso } from "@/utils/jalali";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, sizeText, specRest, statusText, statusTone } from "./format";
+import { fa, sheetLabel, sizeText, specRest, statusText, statusTone } from "./format";
 
 /**
  * Everything about one row, in a panel beside the list: what it is, where
@@ -164,7 +164,7 @@ const DOT: Record<string, string> = {
         <header class="px-5 pt-4 pb-3 border-b border-slate-100 space-y-3">
           <div class="flex items-start gap-3">
             <div class="flex-1 min-w-0">
-              <p class="text-xs text-slate-400">{{ line.sheet_number || "پیش‌نویس" }} · ردیف {{ fa(line.row) }}</p>
+              <p class="text-xs text-slate-400">{{ sheetLabel(line.sheet_number, line.is_demo) }} · ردیف {{ fa(line.row) }}</p>
               <p class="text-lg font-bold text-ink mt-0.5">
                 رول {{ sizeText(line) || line.product_label }}
                 <span class="text-slate-400 font-normal text-base">· {{ fa(line.rolls) }} رول</span>

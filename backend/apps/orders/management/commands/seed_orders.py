@@ -18,6 +18,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.core.models import Notification
@@ -69,10 +70,11 @@ class Command(BaseCommand):
     @transaction.atomic
     def handle(self, *args, **opts):
         if opts["clear"]:
-            ids = list(OrderSheet.objects.filter(note__startswith=TAG).values_list("id", flat=True))
+            ids = list(OrderSheet.objects.filter(Q(note__startswith=TAG) | Q(is_demo=True)).values_list("id", flat=True))
             Notification.objects.filter(target_label="orders.OrderSheet", target_id__in=[str(i) for i in ids]).delete()
             OrderSheet.objects.filter(id__in=ids).delete()
-            self.stdout.write(f"removed {len(ids)} sample sheets")
+            Counter.objects.filter(prefix__endswith="-DEMO").delete()
+            self.stdout.write(f"removed {len(ids)} sample/demo sheets")
             return
         if opts["reset"]:
             ids = list(OrderSheet.objects.values_list("id", flat=True))
@@ -187,7 +189,7 @@ class Command(BaseCommand):
         )
 
     def sheet(self, by, channel, rows, until, alloc=None, late_days=0):
-        s = OrderSheet.objects.create(channel=channel, created_by=by, note=f"{TAG} برگه‌ی آزمایشی")
+        s = OrderSheet.objects.create(channel=channel, created_by=by, note=f"{TAG} برگه‌ی آزمایشی", is_demo=True)
         for i, r in enumerate(rows, start=1):
             r = dict(r)
             if not r["marketer"]:

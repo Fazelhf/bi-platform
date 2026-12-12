@@ -18,7 +18,7 @@ export interface LineEvent {
 export interface JobOutput { id: number; date: string; qty: number; shift: string; note: string; by: string }
 
 export interface LineBrief {
-  id: number; sheet: number; sheet_number: string; row: number; spec: string;
+  id: number; sheet: number; sheet_number: string; is_demo: boolean; row: number; spec: string;
   product_label: string; rolls: number; customer_name: string; marketer_name: string;
   priority: string; priority_label: string; due_date: string | null;
   stage: Stage; stage_label: string; print_text: string; carton_type: string;
@@ -50,7 +50,7 @@ export interface Line extends LineBrief {
 }
 
 export interface SheetSummary {
-  id: number; number: string; channel: string; channel_label: string;
+  id: number; number: string; is_demo: boolean; channel: string; channel_label: string;
   created_by: { id: number; name: string }; sales_manager: { id: number; name: string } | null;
   submitted_at: string | null; created_at: string; note: string; line_count: number;
   rolls: number; customers: string[]; stages: { stage: Stage; label: string; count: number }[];

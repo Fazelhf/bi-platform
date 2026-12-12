@@ -69,18 +69,44 @@ class Counter(models.Model):
         unique_together = ("prefix", "jalali_year")
 
 
-def next_number(prefix: str) -> str:
-    """«SO-1405-0012». Handed out at submit, so an abandoned draft burns none."""
+DEMO = "DEMO"
+
+
+def next_number(prefix: str, demo: bool = False) -> str:
+    """«SO-1405-0012». Handed out at submit, so an abandoned draft burns none.
+
+    A demo sheet counts on its own series («DEMO-SO-1405-0001»), so trying
+    the system out never takes a number from the real paper trail.
+    """
     from django.utils import timezone
 
     from apps.core import jalali
 
     year = jalali.from_gregorian(timezone.localdate())[0]
+    series = f"{prefix}-{DEMO}" if demo else prefix
     with transaction.atomic():
-        c, _ = Counter.objects.select_for_update().get_or_create(prefix=prefix, jalali_year=year)
+        c, _ = Counter.objects.select_for_update().get_or_create(prefix=series, jalali_year=year)
         c.last_value += 1
         c.save(update_fields=["last_value"])
-    return f"{prefix}-{year}-{c.last_value:04d}"
+    head = f"{DEMO}-{prefix}" if demo else prefix
+    return f"{head}-{year}-{c.last_value:04d}"
+
+
+def tidy_counter(number: str) -> None:
+    """After a sheet is deleted, let its series carry on from the highest
+    number still in use — removing test sheets leaves no gap behind."""
+    import re
+
+    m = re.fullmatch(r"(?:(DEMO)-)?([A-Z]+)-(\d{4})-(\d+)", number or "")
+    if not m:
+        return
+    demo, prefix, year = m.group(1), m.group(2), int(m.group(3))
+    head = f"{DEMO}-{prefix}-{year}-" if demo else f"{prefix}-{year}-"
+    model = OrderSheet if prefix == "SO" else ProductionJob
+    used = [int(n[len(head):]) for n in model.objects.filter(number__startswith=head).values_list("number", flat=True)
+            if n[len(head):].isdigit()]
+    Counter.objects.filter(prefix=f"{prefix}-{DEMO}" if demo else prefix, jalali_year=year) \
+        .update(last_value=max(used, default=0))
 
 
 class OrderSheet(TimeStampedModel):
@@ -99,6 +125,9 @@ class OrderSheet(TimeStampedModel):
     )
     submitted_at = models.DateTimeField(null=True, blank=True)
     note = models.CharField(max_length=300, blank=True)
+    #: For trying the system out: own numbering, no notifications, kept out
+    #: of the کارتابل, the figures and the factory's plan — and deletable.
+    is_demo = models.BooleanField(default=False, db_index=True)
 
     class Meta:
         ordering = ("-id",)

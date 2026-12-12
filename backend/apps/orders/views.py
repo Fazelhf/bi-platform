@@ -20,9 +20,10 @@ from rest_framework.views import APIView
 from apps.orders import roles, workflow
 from apps.orders.models import (
     CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, JobOutput, LineEvent,
-    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage,
+    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter,
 )
 from apps.sales.models import SalesChannel
+from apps.core.models import Notification
 
 User = get_user_model()
 
@@ -52,8 +53,12 @@ class Base(APIView):
 
 # -- reading ------------------------------------------------------------------
 
-def visible_sheets(user):
+def visible_sheets(user, demo: bool | None = False):
+    """`demo`: False = real sheets only (the default everywhere), True = the
+    demo ones only, None = both (opening one sheet by its id)."""
     qs = OrderSheet.objects.all()
+    if demo is not None:
+        qs = qs.filter(is_demo=demo)
     # A draft is its writer's alone until it is sent.
     qs = qs.filter(~Q(number="") | Q(created_by=user))
     if roles.sees_everything(user):
@@ -111,7 +116,7 @@ def dispatch_dict(d: Dispatch, with_line=False) -> dict:
 
 def line_brief(l: OrderLine) -> dict:
     return {
-        "id": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "row": l.row,
+        "id": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "is_demo": l.sheet.is_demo, "row": l.row,
         "spec": l.spec, "product_label": l.product_label, "rolls": l.rolls,
         "customer_name": l.customer_name, "marketer_name": l.marketer_name,
         "priority": l.priority, "priority_label": l.get_priority_display(),
@@ -176,7 +181,7 @@ def sheet_summary(s: OrderSheet) -> dict:
     lines = list(s.lines.all())
     stages = Tally(l.stage for l in lines)
     return {
-        "id": s.id, "number": s.number, "channel": s.channel,
+        "id": s.id, "number": s.number, "is_demo": s.is_demo, "channel": s.channel,
         "channel_label": s.get_channel_display(), "created_by": _user(s.created_by),
         "sales_manager": _user(s.sales_manager), "submitted_at": _d(s.submitted_at),
         "created_at": _d(s.created_at), "note": s.note, "line_count": len(lines),
@@ -409,8 +414,8 @@ class CustomersView(Base):
 
 class SheetListView(Base):
     def get(self, request):
-        qs = visible_sheets(request.user)
         p = request.query_params
+        qs = visible_sheets(request.user, demo=p.get("demo") == "1")
         if p.get("mine"):
             qs = qs.filter(created_by=request.user)
         if p.get("stage"):
@@ -433,7 +438,8 @@ class SheetListView(Base):
         channel = data.get("channel") or roles.channels_for(u)[0]
         if channel not in SalesChannel.values:
             raise ValidationError({"channel": "کانال نامعتبر است."})
-        sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300])
+        sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300],
+                                          is_demo=bool(data.get("is_demo")))
         _write_lines(sheet, data.get("lines") or [], u)
         settle_channel(sheet, u, data.get("channel"))
         if data.get("submit"):
@@ -480,7 +486,7 @@ def sheet_detail(pk, user) -> dict:
 
 class SheetDetailView(Base):
     def _get(self, request, pk):
-        return get_object_or_404(visible_sheets(request.user), pk=pk)
+        return get_object_or_404(visible_sheets(request.user, demo=None), pk=pk)
 
     def get(self, request, pk):
         self._get(request, pk)
@@ -496,6 +502,8 @@ class SheetDetailView(Base):
             s.note = (data["note"] or "")[:300]
         if data.get("channel") in SalesChannel.values and not s.number:
             s.channel = data["channel"]
+        if "is_demo" in data and not s.number:
+            s.is_demo = bool(data["is_demo"])
         s.save()
         if "lines" in data:
             _write_lines(s, data["lines"], request.user)
@@ -504,13 +512,23 @@ class SheetDetailView(Base):
             workflow.submit(s, request.user)
         return Response(sheet_detail(pk, request.user))
 
+    @transaction.atomic
     def delete(self, request, pk):
+        """A sent sheet — real or demo — is deleted by the system admin only,
+        with everything hanging off it: rows, production orders, loads and
+        their notices. An unsent draft still goes with its own writer."""
         s = self._get(request, pk)
-        if s.created_by_id != request.user.pk and not request.user.is_superuser:
+        u = request.user
+        if s.created_by_id != u.pk and not u.is_superuser:
             raise PermissionDenied("فقط ثبت‌کننده برگه را حذف می‌کند.")
-        if s.lines.exclude(stage=Stage.DRAFT).exists():
-            raise ValidationError("برگه‌ی ارسال‌شده حذف نمی‌شود؛ ردیف‌ها را لغو کنید.")
+        sent = s.lines.exclude(stage=Stage.DRAFT).exists()
+        if sent and not u.is_superuser:
+            raise PermissionDenied("حذف برگه‌ی ارسال‌شده فقط با مدیر سامانه است.")
+        numbers = [s.number, *ProductionJob.objects.filter(line__sheet=s).values_list("number", flat=True)]
+        Notification.objects.filter(target_label="orders.OrderSheet", target_id=str(s.pk)).delete()
         s.delete()
+        for n in numbers:
+            tidy_counter(n)
         return Response(status=204)
 
 
@@ -568,8 +586,9 @@ class LineListView(Base):
     """Every row, across sheets — the tracking list."""
 
     def get(self, request):
-        qs = _line_qs().filter(sheet__in=visible_sheets(request.user)).exclude(sheet__number="")
         p = request.query_params
+        qs = _line_qs().filter(sheet__in=visible_sheets(request.user, demo=p.get("demo") == "1")) \
+            .exclude(sheet__number="")
         if p.get("stage"):
             qs = qs.filter(stage__in=p["stage"].split(","))
         if p.get("open"):
@@ -587,7 +606,7 @@ class InboxView(Base):
 
     def get(self, request):
         u = request.user
-        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION,))
+        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION,), sheet__is_demo=False)
         mine = []
         for l in open_lines:
             if l.stage == Stage.REVISION:
@@ -599,11 +618,11 @@ class InboxView(Base):
         for l in mine:
             s = by_sheet.setdefault(l.sheet_id, {**sheet_summary(l.sheet), "lines": []})
             s["lines"].append(line_dict(l, u, detail=True))
-        jobs = ProductionJob.objects.filter(status=ProductionJob.Status.QUEUED).count() \
+        jobs = ProductionJob.objects.filter(status=ProductionJob.Status.QUEUED, line__sheet__is_demo=False).count() \
             if roles.is_factory(u) else 0
-        ready = Dispatch.objects.filter(status=Dispatch.Status.READY).count() \
+        ready = Dispatch.objects.filter(status=Dispatch.Status.READY, line__sheet__is_demo=False).count() \
             if roles.is_dispatcher(u) else 0
-        drafts = OrderSheet.objects.filter(created_by=u, number="").count()
+        drafts = OrderSheet.objects.filter(created_by=u, number="", is_demo=False).count()
         return Response({
             "sheets": sorted(by_sheet.values(), key=lambda s: s["id"]),
             "review_count": len(mine), "jobs_queued": jobs, "dispatch_ready": ready,
@@ -643,7 +662,7 @@ class JobListView(PlanBase):
     def get(self, request):
         if not can_plan(request.user):
             raise PermissionDenied("برنامه تولید برای شما باز نیست.")
-        qs = _jobs_qs()
+        qs = _jobs_qs().filter(line__sheet__is_demo=request.query_params.get("demo") == "1")
         p = request.query_params
         if p.get("status"):
             qs = qs.filter(status__in=p["status"].split(","))
@@ -656,7 +675,7 @@ class JobListView(PlanBase):
         if p.get("machine"):
             qs = qs.filter(machine_id=p["machine"])
         if not roles.sees_everything(request.user):
-            qs = qs.filter(line__sheet__in=visible_sheets(request.user))
+            qs = qs.filter(line__sheet__in=visible_sheets(request.user, demo=None))
         return Response([job_dict(j, with_line=True) for j in qs[:500]])
 
 
@@ -691,12 +710,13 @@ class JobActionView(PlanBase):
 
 class DispatchListView(Base):
     def get(self, request):
-        qs = Dispatch.objects.select_related("line", "line__sheet")
+        qs = Dispatch.objects.select_related("line", "line__sheet") \
+            .filter(line__sheet__is_demo=request.query_params.get("demo") == "1")
         p = request.query_params
         if p.get("status"):
             qs = qs.filter(status__in=p["status"].split(","))
         if not roles.sees_everything(request.user):
-            qs = qs.filter(line__sheet__in=visible_sheets(request.user))
+            qs = qs.filter(line__sheet__in=visible_sheets(request.user, demo=None))
         return Response([dispatch_dict(x, with_line=True) for x in qs[:500]])
 
 

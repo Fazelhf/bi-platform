@@ -48,6 +48,8 @@ def log(line, action, actor=None, as_role="", note="", changes=None, stage=None)
 
 
 def notify(users, actor, verb: str, message: str, sheet: OrderSheet) -> None:
+    if sheet.is_demo:  # a demo bothers nobody
+        return
     seen = set()
     rows = []
     for u in users:
@@ -156,7 +158,7 @@ def submit(sheet: OrderSheet, user) -> list[OrderLine]:
     for line in lines:
         validate_line(line)
     if not sheet.number:
-        sheet.number = next_number("SO")
+        sheet.number = next_number("SO", demo=sheet.is_demo)
     manager = roles.sales_manager_for(sheet.created_by, sheet.channel)
     sheet.sales_manager = manager
     sheet.submitted_at = sheet.submitted_at or timezone.now()
@@ -258,7 +260,7 @@ def execute(line: OrderLine, actor) -> None:
             log(line, A.READY, actor, "", f"{qty} رول از {Source(source).label}")
     if line.qty_produce:
         job = ProductionJob.objects.create(
-            line=line, qty=line.qty_produce, number=next_number("MO"),
+            line=line, qty=line.qty_produce, number=next_number("MO", demo=line.sheet.is_demo),
         )
         log(line, A.JOB, actor, "", f"{job.number}: {job.qty} رول")
         notify(roles.factory_users(), actor, "submitted",
