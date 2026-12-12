@@ -4,7 +4,11 @@ import { useRoute, useRouter } from "vue-router";
 import { errorText, ordersApi, type Sheet } from "@/api/orders";
 import { confirm, toast } from "@/composables/useUi";
 import { jalaliLabel } from "@/utils/jalali";
+import { useSigning } from "@/composables/useSigning";
 import LineRow from "@/components/orders/LineRow.vue";
+import OrderHead from "@/components/orders/OrderHead.vue";
+import SelectAll from "@/components/orders/SelectAll.vue";
+import SigningBar from "@/components/orders/SigningBar.vue";
 import LineDrawer from "@/components/orders/LineDrawer.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import { fa, sheetLabel } from "@/components/orders/format";
@@ -32,22 +36,8 @@ async function load() {
 }
 
 const open = computed(() => sheet.value?.lines.find((l) => l.id === openId.value) ?? null);
-const signable = computed(() => (sheet.value?.lines ?? []).filter((l) => l.my_role && l.stage !== "support"));
+const sign = useSigning(computed(() => sheet.value?.lines ?? []), load);
 const unsent = computed(() => (sheet.value?.lines ?? []).filter((l) => l.stage === "draft" || l.stage === "revision").length);
-
-async function signAll() {
-  if (!(await confirm({ title: "تأیید یکجا", message: `${fa(signable.value.length)} ردیف به نام شما امضا می‌شود.`, okText: "تأیید همه" }))) return;
-  busy.value = true;
-  try {
-    await ordersApi.decide(signable.value.map((l) => ({ line: l.id, action: "approve" as const })));
-    toast.success("امضا شد");
-    await load();
-  } catch (e) {
-    toast.error(errorText(e));
-  } finally {
-    busy.value = false;
-  }
-}
 
 async function submit() {
   busy.value = true;
@@ -103,16 +93,13 @@ onMounted(load);
             <span v-if="sheet.number" class="text-xs text-slate-400 font-normal mr-1">{{ sheet.number }}</span>
           </p>
           <p class="text-xs text-slate-400">
-            {{ sheet.channel_label }} · {{ sheet.created_by.name }}
+            {{ sheet.form_label }} · {{ sheet.channel_label }} · {{ sheet.created_by.name }}
             <template v-if="sheet.submitted_at"> · {{ jalaliLabel(sheet.submitted_at) }}</template>
             <template v-if="sheet.sales_manager"> · مدیر فروش: {{ sheet.sales_manager.name }}</template>
           </p>
         </div>
         <p class="text-sm text-slate-500">{{ fa(sheet.line_count) }} ردیف · {{ fa(sheet.rolls) }} رول</p>
         <span class="flex-1" />
-        <button v-if="signable.length > 1" class="bg-emerald-600 text-white rounded-xl px-4 py-2 text-sm" :disabled="busy" @click="signAll">
-          تأیید همه ({{ fa(signable.length) }})
-        </button>
         <template v-if="sheet.editable">
           <button class="bg-slate-100 text-ink rounded-xl px-3 py-2 text-sm" @click="router.push({ name: 'orders-edit', params: { id: sheet.id } })">ویرایش</button>
           <button v-if="unsent" class="bg-panel text-white rounded-xl px-4 py-2 text-sm" :disabled="busy" @click="submit">ارسال برای تأیید</button>
@@ -122,13 +109,13 @@ onMounted(load);
       </div>
       <p v-if="sheet.note" class="text-sm text-slate-500 px-1">{{ sheet.note }}</p>
 
+      <SelectAll :sign="sign" />
       <div class="bg-surface rounded-card shadow-soft overflow-hidden">
-        <div class="hidden lg:grid grid-cols-[36px_minmax(0,1.6fr)_80px_minmax(0,1.2fr)_150px_minmax(0,1.3fr)] gap-3 px-4 py-2 text-xs text-slate-400 bg-slate-50">
-          <span>ردیف</span><span>کالا</span><span>تعداد</span><span>خریدار</span><span>مسیر</span><span>وضعیت</span>
-        </div>
-        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :selected="openId === l.id" @open="openId = l.id" />
+        <OrderHead :ticks="sheet.lines.some(sign.canPick)" />
+        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </div>
-      <p class="text-xs text-slate-400 px-1">برای امضا، زمان ارسال و تاریخچه‌ی هر ردیف روی آن بزنید.</p>
+      <p class="text-xs text-slate-400 px-1">برای تاریخچه روی ردیف بزنید.</p>
+      <SigningBar :sign="sign" />
     </template>
 
     <LineDrawer v-if="open" :line="open" @close="openId = null" @changed="load" />

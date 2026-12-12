@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 
 from apps.orders import roles, workflow
 from apps.orders.models import (
-    CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, JobOutput, LineEvent,
+    CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
     OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter,
 )
 from apps.sales.models import SalesChannel
@@ -100,11 +100,24 @@ def job_dict(j: ProductionJob, with_line=False) -> dict:
     return out
 
 
-def dispatch_dict(d: Dispatch, with_line=False) -> dict:
+def _load_can(d: Dispatch, sheet: OrderSheet, hats: roles.Hats) -> list[str]:
+    """The buttons this person gets on this load."""
+    if d.status == Dispatch.Status.SHIPPED:
+        return ["deliver"] if hats.ships(d.source) or sheet.created_by_id == hats.user.pk else []
+    if d.status != Dispatch.Status.READY:
+        return []
+    if d.release == Dispatch.Release.OK:
+        return ["ship"] if hats.ships(d.source) else []
+    return ["release"] if hats.releases(sheet) else []
+
+
+def dispatch_dict(d: Dispatch, with_line=False, hats: roles.Hats | None = None, sheet=None) -> dict:
     out = {
         "id": d.id, "source": d.source, "source_label": d.get_source_display(),
         "from_production": d.from_production, "qty": d.qty, "status": d.status,
         "status_label": d.get_status_display(), "planned_on": _d(d.planned_on),
+        "release": d.release, "release_label": d.get_release_display(), "hold_note": d.hold_note,
+        "can": _load_can(d, sheet or d.line.sheet, hats) if hats else [],
         "shipped_on": _d(d.shipped_on),
         "delivered_on": _d(d.delivered_on), "carrier": d.carrier, "note": d.note,
         "created_at": _d(d.created_at),
@@ -132,25 +145,33 @@ def track_label(l: OrderLine, p: dict) -> str:
         return l.get_stage_display()
     jobs = list(l.jobs.all())
     open_jobs = [j for j in jobs if j.status in ProductionJob.OPEN]
+    ready = [d for d in l.dispatches.all() if d.status == Dispatch.Status.READY]
+    if any(j.status == ProductionJob.Status.QUEUED for j in open_jobs):
+        return "منتظر پاسخ کارخانه"
+    if any(d.release == Dispatch.Release.WAITING for d in ready):
+        return "آماده؛ منتظر اجازه مدیر فروش"
     if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
         return f"در حال تولید ({p['produced']} از {p['to_produce']})"
-    if any(j.status == ProductionJob.Status.SCHEDULED for j in open_jobs):
-        return "برنامه‌ریزی تولید شد"
     if open_jobs:
-        return "در صف برنامه‌ریزی تولید"
+        days = [j.planned_date for j in open_jobs if j.planned_date]
+        return f"تولید تا {workflow.jdate(max(days))}" if days else "در برنامه تولید"
     if p["shipped"] > p["delivered"]:
         return "ارسال شد، در راه"
-    ready = [d for d in l.dispatches.all() if d.status == Dispatch.Status.READY]
+    if any(d.release == Dispatch.Release.HELD for d in ready):
+        return "آماده؛ مدیر فروش نگه داشته"
     if ready and all(d.planned_on for d in ready):
-        return "زمان ارسال اعلام شد"
-    return "آماده ارسال"
+        return f"ارسال در {workflow.jdate(max(d.planned_on for d in ready))}"
+    return "اجازه ارسال دارد"
 
 
-def line_dict(l: OrderLine, user, detail=False) -> dict:
+def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) -> dict:
+    hats = hats or roles.Hats(user)
     p = l.progress()
     out = {
         **line_brief(l),
-        "product": l.product_id, "width_mm": l.width_mm, "length_m": l.length_m,
+        "product": l.product_id, "item": l.item, "item_label": l.get_item_display(),
+        "width_mm": l.width_mm, "length_m": l.length_m, "height_mm": l.height_mm,
+        "label_rows": l.label_rows, "labels_per_roll": l.labels_per_roll,
         "grammage": l.grammage, "paper_type": l.paper_type, "print_type": l.print_type,
         "customer": l.customer_id, "marketer": l.marketer_id, "settlement": l.settlement,
         "note": l.note, "stage_since": _d(l.stage_since),
@@ -158,10 +179,12 @@ def line_dict(l: OrderLine, user, detail=False) -> dict:
         "progress": p, "track_label": track_label(l, p),
         "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
+        "todo": workflow.todo(l, hats), "can_make": hats.factory,
+        "created_by_name": str(l.sheet.created_by), "channel_label": l.sheet.get_channel_display(),
         "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
         "can_cancel": l.stage not in CLOSED_STAGES and (
             (l.sheet.created_by_id == user.pk and l.stage != Stage.EXECUTION)
-            or roles.is_ceo(user) or roles.is_support(user) or user.is_superuser
+            or hats.ceo or hats.support or user.is_superuser
         ),
     }
     if detail:
@@ -173,7 +196,7 @@ def line_dict(l: OrderLine, user, detail=False) -> dict:
             for e in l.events.all()
         ]
         out["jobs"] = [job_dict(j) for j in l.jobs.all()]
-        out["dispatches"] = [dispatch_dict(d) for d in l.dispatches.all()]
+        out["dispatches"] = [dispatch_dict(d, hats=hats, sheet=l.sheet) for d in l.dispatches.all()]
     return out
 
 
@@ -181,7 +204,8 @@ def sheet_summary(s: OrderSheet) -> dict:
     lines = list(s.lines.all())
     stages = Tally(l.stage for l in lines)
     return {
-        "id": s.id, "number": s.number, "is_demo": s.is_demo, "channel": s.channel,
+        "id": s.id, "number": s.number, "is_demo": s.is_demo, "form": s.form, "form_label": s.get_form_display(),
+        "channel": s.channel,
         "channel_label": s.get_channel_display(), "created_by": _user(s.created_by),
         "sales_manager": _user(s.sales_manager), "submitted_at": _d(s.submitted_at),
         "created_at": _d(s.created_at), "note": s.note, "line_count": len(lines),
@@ -226,7 +250,9 @@ def _clean_line(data: dict) -> dict:
             v = apps.get_model(*_FK[f]).objects.filter(pk=v).first() if v else None
         elif f == "marketer":
             v = User.objects.filter(pk=v).first() if v else None
-        elif f in {"width_mm", "length_m", "grammage", "per_carton", "cartons", "rolls"}:
+        elif f == "item":
+            v = v if v in Item.values else Item.ROLL
+        elif f in {"width_mm", "length_m", "height_mm", "label_rows", "labels_per_roll", "grammage", "per_carton", "cartons", "rolls"}:
             try:
                 v = int(v) if v not in (None, "") else (0 if f == "rolls" else None)
             except (TypeError, ValueError):
@@ -244,6 +270,15 @@ def _clean_line(data: dict) -> dict:
 
 
 def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
+    allowed = {Item.ROLL} if sheet.form == OrderSheet.Form.ROLL else {Item.LABEL, Item.RIBBON}
+    default = Item.ROLL if sheet.form == OrderSheet.Form.ROLL else Item.LABEL
+
+    def clean(data):
+        out = _clean_line(data)
+        if out.get("item") not in allowed:
+            out["item"] = default
+        return out
+
     keep = set()
     nxt = (max([l.row for l in sheet.lines.all()] or [0]) + 1)
     for data in rows:
@@ -255,7 +290,7 @@ def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
             keep.add(line.pk)
             if line.stage not in EDITABLE_STAGES:
                 continue  # signed rows are changed by their signers, not here
-            changes = workflow.apply_edits(line, _clean_line(data))
+            changes = workflow.apply_edits(line, clean(data))
             if changes:
                 line.save()
                 if line.stage != Stage.DRAFT:
@@ -263,7 +298,7 @@ def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
         else:
             line = OrderLine(sheet=sheet, row=nxt, stage=Stage.DRAFT, stage_since=timezone.now())
             nxt += 1
-            workflow.apply_edits(line, _clean_line(data))
+            workflow.apply_edits(line, clean(data))
             line.save()
             workflow.log(line, LineEvent.Action.CREATED, user, "ثبت‌کننده")
             keep.add(line.pk)
@@ -289,14 +324,16 @@ class MeView(Base):
         u = request.user
         return Response({
             "can_create": can_create(u),
-            "channels": [{"value": c, "label": SalesChannel(c).label} for c in roles.channels_for(u)]
+            "channels": [{"value": c, "label": SalesChannel(c).label} for c in open_channels(u)]
             if can_create(u) else [],
+            # Theirs if they sell in one; null = follow the rows' بازاریاب.
+            "channel": mine[0] if len(mine := roles.channels_for(u)) == 1 else None,
             "is_ceo": roles.is_ceo(u), "is_support": roles.is_support(u),
-            "is_factory": roles.is_factory(u), "is_dispatcher": roles.is_dispatcher(u),
+            "is_factory": roles.is_factory(u),
             "can_plan": can_plan(u),
             "sales_manager": _user(roles.sales_manager_for(u)) if can_create(u) else None,
             # Who signs first, per channel the sheet can be in.
-            "sales_managers": {c: _user(roles.sales_manager_for(u, c)) for c in roles.channels_for(u)}
+            "sales_managers": {c: _user(roles.sales_manager_for(u, c)) for c in open_channels(u)}
             if can_create(u) else {},
             "sees_all": roles.sees_everything(u),
         })
@@ -308,6 +345,18 @@ PRESETS = {
     "carton_type": ["سفید عمومی", "قهوه‌ای", "اختصاصی"],
     "settlement": ["نقد", "چک ۳۰ روزه", "چک ۶۰ روزه", "۶۰ روزه", "۹۰ روزه"],
 }
+#: «فرم لیبل»: the face stock of a label, the ink of a ribbon.
+LABEL_PRESETS = {"label": ["کاغذی", "حرارتی", "صدفی"], "ribbon": ["وکس", "وکس رزین", "رزین"]}
+
+
+def open_channels(user) -> list[str]:
+    """A seller's own channel first, then the others they may enter a sheet
+    in: the sheet then goes to *that* channel's مدیر فروش."""
+    base = [SalesChannel.TEAM.value, SalesChannel.B2B.value, SalesChannel.ORGANIZATIONAL.value]
+    mine = roles.channels_for(user)
+    if len(mine) > 1:
+        return base
+    return mine + [c for c in base if c not in mine]
 
 
 class OptionsView(Base):
@@ -329,6 +378,7 @@ class OptionsView(Base):
             "stages": [{"value": v, "label": l} for v, l in Stage.choices],
             "sources": [{"value": v, "label": l} for v, l in Source.choices],
             "presets": presets,
+            "label_presets": LABEL_PRESETS,
             "marketers": [{"id": u.id, "name": str(u), "channels": roles.channels_for(u)} for u in marketers],
             "grammages": [48, 55, 60, 65, 70, 80],
         })
@@ -354,6 +404,33 @@ def _parse_size(name: str):
     return a, b
 
 
+_ROWS = {"تک": 1, "یک": 1, "دو": 2, "سه": 3, "چهار": 4}
+
+
+def _parse_label(name: str) -> dict:
+    """«لیبل 25*12 - کاغذی - 4 ردیف - 10000 - ساده» / «ریبون - 300*110 - وکس»."""
+    n = _norm(name)
+    ribbon = "ریبون" in n
+    out = {"item": Item.RIBBON if ribbon else Item.LABEL, "width_mm": None, "length_m": None,
+           "height_mm": None, "label_rows": None, "labels_per_roll": None, "paper_type": ""}
+    m = re.search(r"(\d{2,3})\s*[*×x]\s*(\d{2,3})", n)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if ribbon:  # the length (75, 300, 450 m) may come first
+            out["width_mm"], out["length_m"] = (b, a) if a >= 200 else (a, b)
+        else:
+            out["width_mm"], out["height_mm"] = a, b
+        n = n[:m.start()] + " " + n[m.end():]
+    r = re.search(r"(تک|یک|دو|سه|چهار|\d)\s*ردیف", n)
+    if r:
+        out["label_rows"] = _ROWS.get(r.group(1)) or int(r.group(1))
+    c = re.search(r"\d{3,5}", n)
+    if c and not ribbon:
+        out["labels_per_roll"] = int(c.group())
+    out["paper_type"] = next((v for v in sorted(LABEL_PRESETS[out["item"]], key=len, reverse=True) if v in n), "")
+    return out
+
+
 class ProductsView(Base):
     """Search the catalogue. «رول ۷۹ ۲۴» finds 79×240; each hit carries its
     spec and what the last order of the same size used, to prefill the row."""
@@ -366,9 +443,20 @@ class ProductsView(Base):
         qs = Product.objects.filter(dataset="real", is_active=True).select_related("sales2_profile")
         hits = []
         seen = set()
+        label_form = request.query_params.get("form") == OrderSheet.Form.LABEL
         for p in qs:
             name = _norm(p.name_fa)
+            # Each form offers its own goods; a جمبو is raw stock, never ordered.
+            if label_form != ("لیبل" in name or "ریبون" in name) or (label_form and "جمبو" in name):
+                continue
             if any(t not in name for t in terms):
+                continue
+            if label_form:
+                key = re.sub(r"\s+", "", name)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append({"id": p.id, "label": p.name_fa, **_parse_label(p.name_fa),
+                                 "print_type": "چاپی" if "چاپ" in name else "ساده"})
                 continue
             prof = getattr(p, "sales2_profile", None)
             w, ln = (prof.width_mm, prof.length_m) if prof and prof.width_mm else _parse_size(p.name_fa)
@@ -386,8 +474,10 @@ class ProductsView(Base):
         hits.sort(key=rank)
         hits = hits[:25]
         for h in hits:
-            last = OrderLine.objects.filter(width_mm=h["width_mm"], length_m=h["length_m"]) \
+            last = OrderLine.objects.filter(item=Item.ROLL, width_mm=h["width_mm"], length_m=h["length_m"]) \
                 .exclude(stage=Stage.DRAFT).order_by("-id").first() if h["width_mm"] else None
+            if h.get("item") in (Item.LABEL, Item.RIBBON):
+                last = OrderLine.objects.filter(product_id=h["id"]).exclude(stage=Stage.DRAFT).order_by("-id").first()
             h["last"] = {
                 "grammage": last.grammage, "paper_type": last.paper_type,
                 "carton_type": last.carton_type, "per_carton": last.per_carton,
@@ -436,49 +526,44 @@ class SheetListView(Base):
             raise PermissionDenied("ثبت سفارش با کارشناسان و مدیران فروش است.")
         data = request.data
         channel = data.get("channel") or roles.channels_for(u)[0]
-        if channel not in SalesChannel.values:
+        if channel not in open_channels(u):
             raise ValidationError({"channel": "کانال نامعتبر است."})
         sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300],
+                                          form=_form(data),
                                           is_demo=bool(data.get("is_demo")))
         _write_lines(sheet, data.get("lines") or [], u)
-        settle_channel(sheet, u, data.get("channel"))
+        if not data.get("channel"):
+            settle_channel(sheet, u)
         if data.get("submit"):
             workflow.submit(sheet, u)
         return Response(sheet_detail(sheet.pk, u), status=201)
 
 
-def settle_channel(sheet: OrderSheet, user, asked: str | None = None) -> None:
-    """
-    The sheet's channel is not picked: it is the channel of whoever sells.
-    A کارشناس or مدیر فروش sells in one channel — theirs. Someone outside
-    sales (مدیر سیستم, مدیرعامل) entering for a کارشناس gets the channel of
-    the rows' بازاریاب. Only while the sheet has not been sent.
-    """
-    if sheet.number:
+def _form(data) -> str:
+    return OrderSheet.Form.LABEL if data.get("form") == OrderSheet.Form.LABEL else OrderSheet.Form.ROLL
+
+
+def settle_channel(sheet: OrderSheet, user) -> None:
+    """No channel chosen: the seller's own, or — someone outside sales
+    entering for a کارشناس — the channel of the rows' بازاریاب."""
+    if len(roles.channels_for(user)) == 1:
         return
-    mine = roles.channels_for(user)
-    channel = mine[0] if len(mine) == 1 else None
-    if channel is None:
-        marketer = next((l.marketer for l in sheet.lines.select_related("marketer").order_by("row")
-                         if l.marketer_id), None)
-        if marketer is not None:
-            theirs = roles.channels_for(marketer)
-            if len(theirs) == 1:
-                channel = theirs[0]
-    if channel is None and asked in SalesChannel.values:
-        channel = asked
-    if channel and channel != sheet.channel:
-        sheet.channel = channel
+    marketer = next((l.marketer for l in sheet.lines.select_related("marketer").order_by("row")
+                     if l.marketer_id), None)
+    theirs = roles.channels_for(marketer) if marketer else []
+    if len(theirs) == 1 and theirs[0] != sheet.channel:
+        sheet.channel = theirs[0]
         sheet.save(update_fields=["channel"])
 
 
 def sheet_detail(pk, user) -> dict:
     s = get_object_or_404(_sheet_qs(), pk=pk)
     lines = _line_qs().filter(sheet=s)
+    hats = roles.Hats(user)
     signers = set(LineEvent.objects.filter(line__sheet=s, action="approved").values_list("actor_id", flat=True))
-    return {**sheet_summary(s), "lines": [line_dict(l, user, detail=True) for l in lines],
+    return {**sheet_summary(s), "lines": [line_dict(l, user, detail=True, hats=hats) for l in lines],
             # Each signer's handwritten signature, once — for the printed form.
-            "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers)
+            "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers, signature_active=True)
                            .exclude(signature_image="").values_list("pk", "signature_image")},
             "editable": any(l.stage in EDITABLE_STAGES for l in s.lines.all())
             and (s.created_by_id == user.pk or user.is_superuser)}
@@ -500,14 +585,13 @@ class SheetDetailView(Base):
         data = request.data
         if "note" in data:
             s.note = (data["note"] or "")[:300]
-        if data.get("channel") in SalesChannel.values and not s.number:
+        if data.get("channel") in open_channels(request.user) and not s.number:
             s.channel = data["channel"]
         if "is_demo" in data and not s.number:
             s.is_demo = bool(data["is_demo"])
         s.save()
         if "lines" in data:
             _write_lines(s, data["lines"], request.user)
-        settle_channel(s, request.user, data.get("channel"))
         if data.get("submit"):
             workflow.submit(s, request.user)
         return Response(sheet_detail(pk, request.user))
@@ -540,20 +624,28 @@ class SubmitView(Base):
 
 
 class DecideView(Base):
-    """Several rows at once — the CEO signs a whole sheet in one go."""
+    """
+    Several rows at once — the CEO signs everything but two in one go.
+    `items` are signatures, `releases` («ارسال شود») loads: one button, and
+    either all of it is recorded or none.
+    """
 
     @transaction.atomic
     def post(self, request):
         items = request.data.get("items") or []
-        if not items:
+        releases = request.data.get("releases") or []
+        if not items and not releases:
             raise ValidationError("ردیفی انتخاب نشده است.")
         sheets = set()
         for it in items:
             line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=it.get("line"))
-            edits = _clean_line(it["edits"]) if it.get("edits") else None
             workflow.decide(line, request.user, it.get("action", ""), it.get("note", "") or "",
-                            edits=edits, allocation=it.get("allocation"))
+                            allocation=it.get("allocation"))
             sheets.add(line.sheet_id)
+        for it in releases:
+            d = get_object_or_404(Dispatch.objects.select_related("line"), pk=it.get("dispatch"))
+            workflow.release(d, request.user, bool(it.get("ok", True)), it.get("note", "") or "")
+            sheets.add(d.line.sheet_id)
         return Response({"ok": True, "sheets": sorted(sheets)})
 
 
@@ -570,6 +662,21 @@ class LineProducedView(Base):
         when = date.fromisoformat(raw) if raw else timezone.localdate()
         workflow.record_produced(line, request.user, qty, when, (request.data.get("note") or "")[:200])
         workflow.refresh_done(line, request.user)
+        return Response(sheet_detail(line.sheet_id, request.user))
+
+
+class LineSupplyView(Base):
+    """POST {stock, date?} — کارخانه: how many are in its store, and by when the rest is made."""
+
+    def post(self, request, pk):
+        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        raw = request.data.get("date")
+        try:
+            stock = int(request.data.get("stock") or 0)
+            when = date.fromisoformat(raw) if raw else None
+        except (TypeError, ValueError):
+            raise ValidationError("مقدار نامعتبر است.")
+        workflow.supply(line, request.user, stock, when)
         return Response(sheet_detail(line.sheet_id, request.user))
 
 
@@ -598,35 +705,28 @@ class LineListView(Base):
             qs = qs.filter(Q(sheet__number__icontains=q) | Q(customer_name__icontains=q)
                            | Q(product_label__icontains=q) | Q(marketer_name__icontains=q))
         qs = qs.order_by("-sheet_id", "row")[:500]
-        return Response([line_dict(l, request.user, detail=True) for l in qs])
+        hats = roles.Hats(request.user)
+        return Response([line_dict(l, request.user, detail=True, hats=hats) for l in qs])
 
 
 class InboxView(Base):
-    """What is waiting on me, by kind. The badge is `total`."""
+    """What is waiting on me: to sign, correct, release, make or ship. One
+    count — the badge, the کارتابل and «منتظر من» all say the same number."""
 
     def get(self, request):
         u = request.user
-        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION,), sheet__is_demo=False)
-        mine = []
-        for l in open_lines:
-            if l.stage == Stage.REVISION:
-                if l.sheet.created_by_id == u.pk:
-                    mine.append(l)
-            elif workflow.acting_role(u, l):
-                mine.append(l)
+        hats = roles.Hats(u)
+        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION, Stage.EXECUTION),
+                                       sheet__is_demo=False)
+        mine = [l for l in open_lines if workflow.todo(l, hats)]
         by_sheet: dict[int, dict] = {}
         for l in mine:
             s = by_sheet.setdefault(l.sheet_id, {**sheet_summary(l.sheet), "lines": []})
-            s["lines"].append(line_dict(l, u, detail=True))
-        jobs = ProductionJob.objects.filter(status=ProductionJob.Status.QUEUED, line__sheet__is_demo=False).count() \
-            if roles.is_factory(u) else 0
-        ready = Dispatch.objects.filter(status=Dispatch.Status.READY, line__sheet__is_demo=False).count() \
-            if roles.is_dispatcher(u) else 0
+            s["lines"].append(line_dict(l, u, detail=True, hats=hats))
         drafts = OrderSheet.objects.filter(created_by=u, number="", is_demo=False).count()
         return Response({
             "sheets": sorted(by_sheet.values(), key=lambda s: s["id"]),
-            "review_count": len(mine), "jobs_queued": jobs, "dispatch_ready": ready,
-            "drafts": drafts, "total": len(mine) + jobs + ready,
+            "review_count": len(mine), "drafts": drafts, "total": len(mine),
         })
 
 
@@ -725,7 +825,9 @@ class DispatchActionView(Base):
         disp = get_object_or_404(Dispatch.objects.select_related("line", "line__sheet"), pk=pk)
         d, u = request.data, request.user
         when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
-        if action == "plan":
+        if action == "release":
+            workflow.release(disp, u, bool(d.get("ok", True)), d.get("note", "") or "")
+        elif action == "plan":
             workflow.plan_dispatch(disp, u, date.fromisoformat(d["date"]) if d.get("date") else None,
                                    d.get("note", ""), d.get("qty"))
         elif action == "ship":

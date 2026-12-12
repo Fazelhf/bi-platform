@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
+import { itemTitle, rowsText, supplyText } from "@/components/orders/format";
 import { ordersApi, type Sheet } from "@/api/orders";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 
@@ -17,6 +18,7 @@ onMounted(async () => {
   setTimeout(() => window.print(), 300);
 });
 
+const label = computed(() => sheet.value?.form === "label");
 const printNow = () => window.print();
 
 const ROLES = ["مدیر فروش", "مدیر پشتیبانی", "مدیرعامل"];
@@ -33,9 +35,7 @@ const signatures = computed(() => ROLES.map((role) => {
 }));
 
 function supply(l: Sheet["lines"][number]): string {
-  const a = l.allocation;
-  return [a.factory && `کارخانه ${faDigits(a.factory)}`, a.tehran && `تهران ${faDigits(a.tehran)}`,
-    a.produce && `تولید ${faDigits(a.produce)}`].filter(Boolean).join(" / ");
+  return supplyText(l);
 }
 const f = (v: number | string | null | undefined) => (v === null || v === undefined || v === "" ? "" : faDigits(v));
 </script>
@@ -46,7 +46,7 @@ const f = (v: number | string | null | undefined) => (v === null || v === undefi
       <button @click="$router.back()">بازگشت</button>
       <button @click="printNow">چاپ</button>
     </div>
-    <h1>فرم سفارش خرید</h1>
+    <h1>فرم سفارش خرید{{ label ? " — لیبل و ریبون" : "" }}</h1>
     <div class="head">
       <span>شماره برگه: {{ f(sheet.number) }}</span>
       <span>تاریخ سفارش: {{ jalaliLabel(sheet.submitted_at || sheet.created_at) }}</span>
@@ -56,7 +56,8 @@ const f = (v: number | string | null | undefined) => (v === null || v === undefi
     <table>
       <thead>
         <tr>
-          <th>ردیف</th><th>اولویت</th><th>سایز</th><th>متراژ</th><th>گرماژ</th><th>نوع کاغذ</th>
+          <th>ردیف</th><th>اولویت</th><th>سایز</th>
+          <th v-if="label">تعداد و ردیف</th><template v-else><th>متراژ</th><th>گرماژ</th></template><th>نوع کاغذ</th>
           <th>نوع چاپ</th><th>نوع کارتن</th><th>تعداد در کارتن</th><th>تعداد رول</th><th>تعداد کارتن</th>
           <th>نام خریدار</th><th>توضیحات</th><th>بازاریاب</th><th>تسویه</th><th>تأمین</th><th>وضعیت</th>
         </tr>
@@ -65,7 +66,11 @@ const f = (v: number | string | null | undefined) => (v === null || v === undefi
         <tr v-for="l in sheet.lines" :key="l.id">
           <td>{{ f(l.row) }}</td>
           <td>{{ l.priority === "normal" ? "" : l.priority_label }}</td>
-          <td>{{ f(l.width_mm) }}</td><td>{{ f(l.length_m) }}</td><td>{{ f(l.grammage) }}</td>
+          <template v-if="label">
+            <td>{{ itemTitle(l) }}</td>
+            <td>{{ [rowsText(l.label_rows), l.labels_per_roll ? `${f(l.labels_per_roll)} تایی` : ""].filter(Boolean).join(" ") }}</td>
+          </template>
+          <template v-else><td>{{ f(l.width_mm) }}</td><td>{{ f(l.length_m) }}</td><td>{{ f(l.grammage) }}</td></template>
           <td>{{ l.paper_type }}</td><td>{{ [l.print_type, l.print_text].filter(Boolean).join(" · ") }}</td>
           <td>{{ l.carton_type }}</td><td>{{ f(l.per_carton) }}</td><td><b>{{ f(l.rolls) }}</b></td><td>{{ f(l.cartons) }}</td>
           <td>{{ l.customer_name }}</td><td>{{ l.note }}</td><td>{{ l.marketer_name }}</td><td>{{ l.settlement }}</td>

@@ -1,0 +1,177 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from "vue";
+import { errorText, ordersApi, type Dispatch, type Line } from "@/api/orders";
+import { isTehranAsk } from "@/composables/useSigning";
+import { prompt, toast } from "@/composables/useUi";
+import { jalaliLabel, todayIso } from "@/utils/jalali";
+import JalaliDateField from "@/components/JalaliDateField.vue";
+import { fa } from "./format";
+
+/**
+ * Where the row's rolls are, part by part, with the next button beside each
+ * part for whoever it belongs to. Everyone else reads the same lines without
+ * the buttons — the salesperson follows every step here.
+ */
+const props = defineProps<{
+  line: Line;
+}>();
+const emit = defineEmits<{ (e: "changed"): void }>();
+
+const busy = ref(false);
+async function run(work: () => Promise<unknown>, done: string) {
+  busy.value = true;
+  try {
+    await work();
+    toast.success(done);
+    emit("changed");
+  } catch (e) {
+    toast.error(errorText(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+// -- signature -------------------------------------------------------------
+const total = computed(() => props.line.rolls);
+const asksTehran = computed(() => isTehranAsk(props.line));
+const tehran = ref<number | null | "">(null);
+watch(() => props.line.id, () => { tehran.value = null; });
+const tehranGiven = computed(() => tehran.value !== null && tehran.value !== "");
+
+function approve() {
+  return run(() => ordersApi.decide([{
+    line: props.line.id, action: "approve",
+    allocation: asksTehran.value ? { tehran: Number(tehran.value) } : undefined,
+  }]), "تأیید شد");
+}
+async function sendBack(action: "reject" | "revision") {
+  const note = await prompt({
+    title: action === "reject" ? "رد ردیف" : "برگشت برای اصلاح",
+    message: action === "reject" ? "دلیل رد:" : "چه چیزی اصلاح شود؟",
+  });
+  if (!note?.trim()) return;
+  await run(() => ordersApi.decide([{ line: props.line.id, action, note }]), action === "reject" ? "رد شد" : "برای اصلاح برگشت");
+}
+
+// -- the factory --------------------------------------------------------------
+const job = computed(() => (props.line.jobs ?? []).find((j) => !["done", "cancelled"].includes(j.status)) ?? null);
+const left = computed(() => (job.value ? Math.max(job.value.qty - job.value.produced, 0) : 0));
+const works = computed(() => props.line.can_make && props.line.stage === "execution" && !!job.value);
+const replan = ref(false);
+const f = reactive({ stock: 0, date: "", made: 0 });
+watch(() => props.line, () => {
+  Object.assign(f, { stock: 0, date: job.value?.planned_date ?? "", made: left.value });
+  replan.value = false;
+}, { immediate: true });
+const asksSupply = computed(() => works.value && (job.value!.status === "queued" || replan.value));
+const toMake = computed(() => Math.max(left.value - (Number(f.stock) || 0), 0));
+const late = computed(() => !!job.value?.planned_date && job.value.planned_date < todayIso());
+
+// -- loads -------------------------------------------------------------------
+const loads = computed(() => (props.line.dispatches ?? [])
+  .filter((d) => d.status !== "cancelled")
+  .slice().reverse());
+const forms = reactive<Record<number, { date: string; qty: number; carrier: string }>>({});
+const form = (d: Dispatch) => (forms[d.id] ??= { date: d.planned_on ?? todayIso(), qty: d.qty, carrier: "" });
+
+function loadText(d: Dispatch): string {
+  if (d.status === "delivered") return `تحویل شد${d.delivered_on ? ` · ${jalaliLabel(d.delivered_on)}` : ""}`;
+  if (d.status === "shipped") return `ارسال شد${d.shipped_on ? ` · ${jalaliLabel(d.shipped_on)}` : ""}${d.carrier ? ` · ${d.carrier}` : ""}`;
+  if (d.release === "waiting") return "آماده است؛ منتظر اجازه‌ی مدیر فروش";
+  if (d.release === "held") return `مدیر فروش فعلاً نگه داشته${d.hold_note ? `: ${d.hold_note}` : ""}`;
+  return d.planned_on ? `ارسال در ${jalaliLabel(d.planned_on)}` : "اجازه‌ی ارسال دارد؛ منتظر بارگیری";
+}
+const TONE: Record<string, string> = { waiting: "text-amber-700", held: "text-orange-700", ok: "text-sky-700" };
+const loadTone = (d: Dispatch) => (d.status === "delivered" ? "text-emerald-700" : d.status === "shipped" ? "text-sky-700" : TONE[d.release]);
+
+const act = (d: Dispatch, action: string, body: any, done: string) => run(() => ordersApi.dispatchAction(d.id, action, body), done);
+async function hold(d: Dispatch) {
+  const note = await prompt({ title: "فعلاً ارسال نشود", message: "دلیل را بنویسید تا کارشناس بداند:" });
+  if (note === null) return;
+  await act(d, "release", { ok: false, note }, "نگه داشته شد");
+}
+
+const shown = computed(() => props.line.todo.includes("sign") || (props.line.stage === "execution" && !!job.value) || loads.value.length > 0);
+</script>
+
+<template>
+  <div v-if="shown" class="text-sm space-y-2">
+    <!-- signature -->
+    <div v-if="line.todo.includes('sign')" class="flex flex-wrap items-center gap-2">
+      <template v-if="asksTehran">
+        <span class="text-slate-600">انبار تهران چند رول دارد؟</span>
+        <span class="inline-flex rounded-lg border border-slate-200 overflow-hidden">
+          <button class="seg" :class="tehranGiven && Number(tehran) === 0 ? 'bg-panel text-white' : ''" @click="tehran = 0">ندارد</button>
+          <button class="seg border-r border-slate-200" :class="tehranGiven && Number(tehran) === total ? 'bg-panel text-white' : ''" @click="tehran = total">همه ({{ fa(total) }})</button>
+        </span>
+        <input v-model="tehran" type="number" inputmode="numeric" min="0" :max="total" class="inp w-24" placeholder="تعداد" aria-label="موجودی انبار تهران" />
+        <span v-if="tehranGiven && Number(tehran) < total" class="text-xs text-slate-500">{{ fa(total - Number(tehran)) }} رول با کارخانه</span>
+      </template>
+      <span class="inline-flex gap-2">
+        <button class="btn bg-emerald-600 text-white" :disabled="busy || (asksTehran && !tehranGiven)" @click="approve">تأیید</button>
+        <button class="btn bg-slate-100 text-orange-700" :disabled="busy" @click="sendBack('revision')">برگشت</button>
+        <button class="btn bg-slate-100 text-red-600" :disabled="busy" @click="sendBack('reject')">رد</button>
+      </span>
+    </div>
+
+    <template v-if="!line.todo.includes('sign')">
+      <!-- factory -->
+      <div v-if="job && line.stage === 'execution'" class="part">
+        <p class="part-head">
+          <b class="text-ink">{{ fa(left) }} رول</b> کارخانه
+          <span v-if="job.status === 'queued'" class="text-amber-700">— {{ works ? "چند رول در انبار دارید و بقیه کی تولید می‌شود؟" : "منتظر پاسخ کارخانه" }}</span>
+          <span v-else :class="late ? 'text-red-600' : 'text-sky-700'">
+            — {{ job.planned_date ? `تولید تا ${jalaliLabel(job.planned_date)}` : "در دست تولید" }}<template v-if="late"> (گذشته)</template>
+          </span>
+          <span v-if="job.produced" class="text-slate-500">· {{ fa(job.produced) }} از {{ fa(job.qty) }} تولید شده</span>
+        </p>
+        <div v-if="asksSupply" class="part-do">
+          <label class="lbl w-28">در انبار داریم<input v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp" /></label>
+          <label v-if="toMake" class="lbl w-40">{{ fa(toMake) }} رول تولید تا<JalaliDateField v-model="f.date" /></label>
+          <button class="btn bg-emerald-600 text-white" :disabled="busy || (!!toMake && !f.date)"
+            @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) || 0, date: toMake ? f.date : undefined }), 'ثبت شد')">ثبت</button>
+          <button v-if="f.stock !== left" class="btn text-sky-700" @click="f.stock = left">همه در انبار هست</button>
+          <button v-if="replan" class="btn text-slate-500" @click="replan = false">انصراف</button>
+        </div>
+        <div v-else-if="works" class="part-do">
+          <label class="lbl w-28">تولید شد<input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp" /></label>
+          <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
+            @click="run(() => ordersApi.produced(line.id, { qty: Number(f.made) }), 'تولید ثبت شد؛ از مدیر فروش برای ارسال پرسیده شد')">ثبت تولید</button>
+          <button class="btn text-sky-700" @click="replan = true">تغییر موعد یا موجودی</button>
+        </div>
+      </div>
+
+      <!-- loads -->
+      <div v-for="d in loads" :key="d.id" class="part">
+        <p class="part-head">
+          <b class="text-ink">{{ fa(d.qty) }} رول</b> {{ d.source_label }}{{ d.from_production ? " (تولیدشده) " : " " }}<span :class="loadTone(d)">— {{ loadText(d) }}</span>
+        </p>
+        <div v-if="d.can.includes('release')" class="part-do">
+          <button class="btn bg-emerald-600 text-white" :disabled="busy" @click="act(d, 'release', { ok: true }, 'اجازه‌ی ارسال ثبت شد')">ارسال شود</button>
+          <button v-if="d.release === 'waiting'" class="btn bg-slate-100 text-orange-700" :disabled="busy" @click="hold(d)">فعلاً نه</button>
+        </div>
+        <div v-if="d.can.includes('ship')" class="part-do">
+          <label class="lbl w-24" title="کمتر از کل بزنید تا بقیه پارت جدا بماند">تعداد<input v-model.number="form(d).qty" type="number" inputmode="numeric" min="1" :max="d.qty" class="inp" /></label>
+          <label class="lbl w-40">زمان ارسال<JalaliDateField v-model="form(d).date" :clearable="false" /></label>
+          <button class="btn bg-slate-100 text-ink" :disabled="busy" @click="act(d, 'plan', { date: form(d).date, qty: form(d).qty }, 'زمان ارسال اعلام شد')">اعلام زمان</button>
+          <label class="lbl w-44">راننده / بارنامه<input v-model="form(d).carrier" class="inp" placeholder="اختیاری" /></label>
+          <button class="btn bg-sky-600 text-white" :disabled="busy" @click="act(d, 'ship', { date: todayIso(), qty: form(d).qty, carrier: form(d).carrier }, 'ارسال ثبت شد')">ارسال شد</button>
+        </div>
+        <div v-if="d.can.includes('deliver')" class="part-do">
+          <button class="btn bg-emerald-50 text-emerald-700" :disabled="busy" @click="act(d, 'deliver', { date: todayIso() }, 'تحویل ثبت شد')">به مشتری تحویل شد</button>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.part { @apply flex flex-wrap items-end gap-x-4 gap-y-2 border-r-2 border-slate-200 pr-3; }
+.part-head { @apply text-slate-600 py-1.5; }
+.part-do { @apply flex flex-wrap items-end gap-2; }
+.btn { @apply rounded-lg px-3 py-2 lg:py-1.5 whitespace-nowrap disabled:opacity-40; }
+.seg { @apply px-3 py-2 lg:py-1.5 text-ink whitespace-nowrap; }
+.lbl { @apply flex flex-col gap-1 text-xs text-slate-500; }
+.inp { @apply w-full bg-surface rounded-lg px-2.5 py-2 lg:py-1.5 text-base lg:text-sm text-ink outline-none border border-slate-200 focus:ring-2 focus:ring-slate-300; }
+.inp.w-24 { width: 6rem; }
+</style>

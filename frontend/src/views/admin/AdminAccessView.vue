@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import api from "@/api/client";
 import { toast } from "@/composables/useUi";
+import { useAuthStore } from "@/stores/auth";
 import SignatureField from "@/components/signature/SignatureField.vue";
 
 /**
@@ -21,7 +22,7 @@ interface ModuleDef { key: string; label: string; group: string; grantable: bool
 interface Person {
   id: number; name: string; username: string; role: string; department: string; job_title: string;
   defaults: Record<string, boolean>; overrides: Record<string, boolean>;
-  signature_image?: string;
+  signature_image?: string; signature_active?: boolean;
 }
 
 interface RoleGroup {
@@ -29,6 +30,7 @@ interface RoleGroup {
   rule: Record<string, boolean | "mixed">; settings: Record<string, boolean>;
 }
 
+const auth = useAuthStore();
 const view = ref<"people" | "roles">("people");
 const roles = ref<RoleGroup[]>([]);
 const roleKey = ref("");
@@ -292,10 +294,9 @@ async function resetAll(p: Person) {
                   @click="resetAll(person)">برگرداندن همه به حالت نقش</button>
         </header>
 
-        <div class="mt-4 pb-4 border-b border-slate-100">
-          <p class="text-[11px] font-medium text-slate-400 mb-1.5">امضا (برای نسخه‌ی چاپی و برگه‌ها)</p>
-          <SignatureField :key="person.id" :user-id="person.id" :image="person.signature_image"
-                          @saved="(img) => person && (person.signature_image = img)" />
+        <div v-if="auth.me?.is_superuser" class="py-3 border-b border-slate-100">
+          <SignatureField :key="person.id" :user-id="person.id" :image="person.signature_image" :active="person.signature_active"
+                          @saved="(img, on) => person && Object.assign(person, { signature_image: img, signature_active: on })" />
         </div>
 
         <div v-for="[group, list] in grouped" :key="group" class="mt-4">

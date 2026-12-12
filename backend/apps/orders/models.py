@@ -58,6 +58,15 @@ class Source(models.TextChoices):
     TEHRAN = "tehran", "انبار تهران"
 
 
+class Item(models.TextChoices):
+    """What a row orders. A sheet is one of the two paper forms: thermal
+    rolls, or «فرم لیبل» — which ribbons are ordered on as well."""
+
+    ROLL = "roll", "رول"
+    LABEL = "label", "لیبل"
+    RIBBON = "ribbon", "ریبون"
+
+
 class Counter(models.Model):
     """Last number issued per series and Jalali year — never reused."""
 
@@ -112,7 +121,12 @@ def tidy_counter(number: str) -> None:
 class OrderSheet(TimeStampedModel):
     """برگه سفارش — what goes up for signatures together."""
 
+    class Form(models.TextChoices):
+        ROLL = "roll", "رول حرارتی"
+        LABEL = "label", "لیبل و ریبون"
+
     number = models.CharField(max_length=24, blank=True, db_index=True)
+    form = models.CharField(max_length=8, choices=Form.choices, default=Form.ROLL)
     channel = models.CharField(max_length=16, choices=SalesChannel.choices)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="order_sheets"
@@ -148,8 +162,13 @@ class OrderLine(TimeStampedModel):
         "crm.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     product_label = models.CharField(max_length=150, blank=True)
+    item = models.CharField(max_length=8, choices=Item.choices, default=Item.ROLL)
     width_mm = models.PositiveSmallIntegerField(null=True, blank=True)  # سایز
     length_m = models.PositiveSmallIntegerField(null=True, blank=True)  # متراژ
+    #: Labels only: height, how many side by side («سه ردیفه»), count per roll.
+    height_mm = models.PositiveSmallIntegerField(null=True, blank=True)
+    label_rows = models.PositiveSmallIntegerField(null=True, blank=True)
+    labels_per_roll = models.PositiveIntegerField(null=True, blank=True)
     grammage = models.PositiveSmallIntegerField(null=True, blank=True)
     paper_type = models.CharField(max_length=60, blank=True)
     print_type = models.CharField(max_length=60, blank=True)
@@ -178,7 +197,10 @@ class OrderLine(TimeStampedModel):
     # -- where it is -------------------------------------------------------
     stage = models.CharField(max_length=10, choices=Stage.choices, default=Stage.DRAFT)
     stage_since = models.DateTimeField(null=True, blank=True)
-    #: The support manager's split. Sums to `rolls` once she has decided.
+    #: Where the rolls come from; sums to `rolls` once پشتیبانی has answered.
+    #: She says only how many انبار تهران has; the rest is the factory's
+    #: (`qty_produce`) until the factory says how many of those it has in
+    #: stock (moved to `qty_factory`) — what is left there is made.
     qty_factory = models.PositiveIntegerField(default=0)
     qty_tehran = models.PositiveIntegerField(default=0)
     qty_produce = models.PositiveIntegerField(default=0)
@@ -194,8 +216,14 @@ class OrderLine(TimeStampedModel):
     def spec(self) -> str:
         """«۷۹×۲۴۰ · ۵۵گ · حرارتی · ساده» — the row as the factory reads it."""
         parts = []
-        if self.width_mm and self.length_m:
-            parts.append(f"{self.width_mm}×{self.length_m}")
+        second = self.height_mm if self.item == Item.LABEL else self.length_m
+        if self.width_mm and second:
+            head = "" if self.item == Item.ROLL else f"{self.get_item_display()} "
+            parts.append(f"{head}{self.width_mm}×{second}")
+        if self.label_rows:
+            parts.append(f"{self.label_rows} ردیفه")
+        if self.labels_per_roll:
+            parts.append(f"{self.labels_per_roll} تایی")
         if self.grammage:
             parts.append(f"{self.grammage}گ")
         for v in (self.paper_type, self.print_type, self.print_text):
@@ -242,6 +270,9 @@ class LineEvent(models.Model):
         OUTPUT = "output", "ثبت تولید"
         PRODUCED = "produced", "پایان تولید"
         READY = "ready", "آماده ارسال"
+        SUPPLIED = "supplied", "پاسخ کارخانه"
+        RELEASED = "released", "اجازه ارسال"
+        HELD = "held", "فعلاً ارسال نشود"
         PLANNED = "planned", "زمان ارسال"
         SHIPPED = "shipped", "ارسال"
         DELIVERED = "delivered", "تحویل"
@@ -271,8 +302,8 @@ class ProductionJob(TimeStampedModel):
     """دستور تولید — the rolls of one row that the factory has to make."""
 
     class Status(models.TextChoices):
-        QUEUED = "queued", "در صف برنامه‌ریزی"
-        SCHEDULED = "scheduled", "برنامه‌ریزی شد"
+        QUEUED = "queued", "منتظر پاسخ کارخانه"
+        SCHEDULED = "scheduled", "موعد تولید مشخص شد"
         RUNNING = "running", "در حال تولید"
         DONE = "done", "تولید شد"
         CANCELLED = "cancelled", "لغو شد"
@@ -333,13 +364,26 @@ class Dispatch(TimeStampedModel):
         DELIVERED = "delivered", "تحویل شد"
         CANCELLED = "cancelled", "لغو شد"
 
+    class Release(models.TextChoices):
+        WAITING = "waiting", "منتظر اجازه مدیر فروش"
+        OK = "ok", "اجازه ارسال دارد"
+        HELD = "held", "مدیر فروش نگه داشته"
+
     line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="dispatches")
     source = models.CharField(max_length=10, choices=Source.choices, default=Source.FACTORY)
     #: Made for this order, rather than taken from stock.
     from_production = models.BooleanField(default=False)
     qty = models.PositiveIntegerField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.READY)
-    #: When پشتیبانی says it will leave — what the salesperson tells the customer.
+    #: Ready is not enough: مدیر فروش says «ارسال شود» before anything leaves.
+    release = models.CharField(max_length=10, choices=Release.choices, default=Release.WAITING)
+    released_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    released_at = models.DateTimeField(null=True, blank=True)
+    hold_note = models.CharField(max_length=300, blank=True)
+    #: When the warehouse says it will leave — what the salesperson tells the customer.
     planned_on = models.DateField(null=True, blank=True)
     shipped_on = models.DateField(null=True, blank=True)
     delivered_on = models.DateField(null=True, blank=True)

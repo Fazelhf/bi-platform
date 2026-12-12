@@ -217,7 +217,9 @@ export interface Me {
   /** The account's own id — served so the client never has to guess it. */
   id: number;
   avatar_image?: string;
+  /** Sent to مدیر سامانه only. */
   signature_image?: string;
+  signature_active?: boolean;
   username: string;
   display_name_fa: string;
   job_title_fa: string;

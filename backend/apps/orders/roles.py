@@ -9,6 +9,8 @@ is updated once and the کارتابل follows.
   first unit with a head. A head who submits is their own مدیر فروش, so that
   signature is given at once.
 * **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name.
+  پشتیبانی answers for انبار تهران only; the factory for its own warehouse
+  and for production. Each sends out its own loads.
 * **مدیرعامل**: any account whose access level is CEO (role «executive»),
   not a box on the chart.
 
@@ -165,10 +167,25 @@ def is_factory(user) -> bool:
     )
 
 
-def is_dispatcher(user) -> bool:
-    """Sends the goods out — when, in which parts: پشتیبانی only. The factory
-    makes; it does not ship."""
-    return user.is_superuser or is_support(user)
+class Hats:
+    """What `user` is, read from the chart once per request — a list of five
+    hundred rows must not ask the chart five hundred times."""
+
+    def __init__(self, user):
+        self.user = user
+        self.ceo = is_ceo(user)
+        self.support = is_support(user)
+        self.factory = is_factory(user)
+
+    def releases(self, sheet) -> bool:
+        """Says «ارسال شود»: the sheet's مدیر فروش (the CEO if it has none)."""
+        if self.user.is_superuser or sheet.sales_manager_id == self.user.pk:
+            return True
+        return not sheet.sales_manager_id and self.ceo
+
+    def ships(self, source: str) -> bool:
+        """Each warehouse sends its own: تهران is پشتیبانی's, کارخانه the factory's."""
+        return self.support if source == "tehran" else self.factory
 
 
 def sees_everything(user) -> bool:

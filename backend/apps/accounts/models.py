@@ -64,6 +64,8 @@ class User(AbstractUser):
     # a transparent background, resized by the client). Printed under what
     # they sign — order forms first, other papers later.
     signature_image = models.TextField(blank=True)
+    #: Off: kept on file, printed nowhere. Both are مدیر سامانه's to set.
+    signature_active = models.BooleanField(default=True)
     last_seen = models.DateTimeField(null=True, blank=True)
 
     # Which CRM dataset this account is looking at. Per-account rather than

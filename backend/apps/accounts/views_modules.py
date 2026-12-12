@@ -31,7 +31,7 @@ def _check(request):
         raise PermissionDenied("تعیین دسترسی‌ها فقط با مدیرعامل و مدیر سامانه است.")
 
 
-def _row(u) -> dict:
+def _row(u, viewer) -> dict:
     over = modules.personal(u)
     return {
         "id": u.pk,
@@ -41,9 +41,11 @@ def _row(u) -> dict:
         "department": u.department,
         "job_title": u.job_title_fa,
         # «طبق نقش»: the role's setting where there is one, else the rule.
-        "signature_image": u.signature_image,
         "defaults": {m.key: modules.role_default(u, m.key) for m in modules.MODULES},
         "overrides": {k: v for k, v in over.items() if k in modules.BY_KEY},
+        # Signatures are مدیر سامانه's alone; the CEO's board does not carry them.
+        **({"signature_image": u.signature_image, "signature_active": u.signature_active}
+           if viewer.is_superuser else {}),
     }
 
 
@@ -80,7 +82,7 @@ class ModuleBoardView(APIView):
                  "grantable": m.grantable, "hint": m.hint}
                 for m in modules.MODULES
             ],
-            "users": [_row(u) for u in users],
+            "users": [_row(u, request.user) for u in users],
             # Your own role is not on the board: closing «تنظیمات» on it
             # would lock you out (the server refuses it anyway).
             "roles": [r for r in _roles(users)
@@ -112,7 +114,7 @@ class ModuleUserView(APIView):
                     defaults={"allowed": bool(value), "updated_by": request.user})
         modules.forget(target.pk)
         target = User.objects.get(pk=target.pk)
-        return Response(_row(target))
+        return Response(_row(target, request.user))
 
 
 class ModuleRoleView(APIView):
@@ -142,7 +144,7 @@ class ModuleRoleView(APIView):
         modules.forget_roles()
         users = (User.objects.filter(is_active=True, is_superuser=False)
                  .exclude(pk=request.user.pk))
-        return Response({"roles": _roles(users), "users": [_row(u) for u in users.filter(role=role, department=dept)]})
+        return Response({"roles": _roles(users), "users": [_row(u, request.user) for u in users.filter(role=role, department=dept)]})
 
 
 class ModuleAccessMiddleware:

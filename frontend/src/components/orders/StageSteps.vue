@@ -20,7 +20,7 @@ const BAR: Record<string, string> = { done: "bg-emerald-400" };
 <template>
   <div class="flex items-start" :class="labels ? 'gap-0' : 'gap-0'">
     <template v-for="(s, i) in list" :key="s.key">
-      <div class="flex flex-col items-center" :class="labels ? 'min-w-[44px] sm:min-w-[54px]' : ''" :title="s.label">
+      <div class="flex flex-col items-center" :class="labels ? 'min-w-[38px] sm:min-w-[50px]' : ''" :title="s.label">
         <span class="w-2.5 h-2.5 rounded-full border-2 mt-1" :class="DOT[s.state]" />
         <span v-if="labels" class="text-[10px] mt-1 whitespace-nowrap"
           :class="s.state === 'current' ? 'text-amber-700 font-medium' : s.state === 'stop' ? 'text-red-600' : s.state === 'skip' ? 'text-slate-300 line-through' : 'text-slate-400'">
@@ -28,7 +28,7 @@ const BAR: Record<string, string> = { done: "bg-emerald-400" };
         </span>
       </div>
       <span v-if="i < list.length - 1" class="h-0.5 mt-[9px] flex-1"
-        :class="[labels ? 'min-w-[10px]' : 'w-3', BAR[s.state] ?? 'bg-slate-200']" />
+        :class="[labels ? 'min-w-[4px]' : 'w-3', BAR[s.state] ?? 'bg-slate-200']" />
     </template>
   </div>
 </template>

@@ -2,14 +2,14 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
-  errorText, ordersApi, type CustomerHit, type Me, type Options, type ProductHit,
+  errorText, ordersApi, type CustomerHit, type FormKind, type Item, type Me, type Options, type ProductHit,
 } from "@/api/orders";
 import { useAuthStore } from "@/stores/auth";
 import { confirm, toast } from "@/composables/useUi";
 import SuggestField from "@/components/orders/SuggestField.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
-import { fa, sizeText } from "@/components/orders/format";
+import { fa, itemTitle, ROWS, specRest } from "@/components/orders/format";
 
 /**
  * فرم سفارش — the paper form, row for row.
@@ -18,6 +18,9 @@ import { fa, sizeText } from "@/components/orders/format";
  * length and print, and — from the last order of the same size — grammage,
  * paper, carton and rolls per carton. Everything stays editable: the list is
  * a head start, not a cage.
+ *
+ * There are two paper forms: رول حرارتی, and لیبل (ribbons too), where
+ * «چند ردیفه، چند تایی» takes the place of length and grammage.
  */
 const route = useRoute();
 const router = useRouter();
@@ -27,7 +30,9 @@ interface Row {
   id?: number;
   stage?: string;
   locked?: boolean;
+  item: Item;
   product: number | null; product_label: string;
+  height_mm: number | null; label_rows: number | null; labels_per_roll: number | null;
   width_mm: number | null; length_m: number | null; grammage: number | null;
   paper_type: string; print_type: string; print_text: string; carton_type: string;
   per_carton: number | null; cartons: number | null; rolls: number | null;
@@ -47,13 +52,24 @@ const error = ref("");
 const invalid = ref<Record<number, Record<string, boolean>>>({});
 const sheetNumber = ref("");
 
+/** Asked first on a new sheet; null until answered. */
+const kind = ref<FormKind | null>(null);
+const isLabel = computed(() => kind.value === "label");
+function choose(k: FormKind) {
+  kind.value = k;
+  form.rows = [];
+  addRow();
+}
+const searchProducts = (q: string) => ordersApi.products(q, kind.value ?? "roll");
+
 const form = reactive({ channel: "", note: "", is_demo: false, rows: [] as Row[] });
 
 function blank(): Row {
   const last = form.rows[form.rows.length - 1];
   return {
+    item: isLabel.value ? "label" : "roll", height_mm: null, label_rows: isLabel.value ? 1 : null, labels_per_roll: null,
     product: null, product_label: "", width_mm: null, length_m: null, grammage: null,
-    paper_type: "حرارتی", print_type: "ساده", print_text: "", carton_type: "سفید عمومی",
+    paper_type: "حرارتی", print_type: "ساده", print_text: "", carton_type: isLabel.value ? "" : "سفید عمومی",
     per_carton: null, cartons: null, rolls: null, rolls_manual: false,
     // A sheet usually goes out for one marketer and often one customer:
     // carry them down so the second row is mostly done.
@@ -84,13 +100,29 @@ function pickProduct(r: Row, p: ProductHit) {
   r.width_mm = p.width_mm;
   r.length_m = p.length_m;
   r.print_type = p.print_type || r.print_type;
-  if (p.last) {
+  if (p.item) {
+    r.item = p.item;
+    r.height_mm = p.height_mm ?? null;
+    r.label_rows = p.label_rows ?? (p.item === "label" ? 1 : null);
+    r.labels_per_roll = p.labels_per_roll ?? null;
+    r.paper_type = p.paper_type || r.paper_type;
+    if (p.last) r.per_carton = p.last.per_carton ?? r.per_carton;
+  } else if (p.last) {
     r.grammage = p.last.grammage ?? r.grammage;
     r.paper_type = p.last.paper_type || r.paper_type;
     r.carton_type = p.last.carton_type || r.carton_type;
     r.per_carton = p.last.per_carton ?? r.per_carton;
   }
   recompute(r);
+}
+
+/** Label ↔ ribbon: drop what the other one has no column for. */
+function setItem(r: Row, item: Item) {
+  r.item = item;
+  r.product = null;
+  r.paper_type = opts.value?.label_presets[item as "label" | "ribbon"]?.[item === "label" ? 1 : 0] ?? "";
+  if (item === "ribbon") { r.height_mm = r.label_rows = r.labels_per_roll = null; r.print_type = ""; }
+  else { r.length_m = null; r.label_rows = 1; r.print_type = "ساده"; }
 }
 
 function pickCustomer(r: Row, c: CustomerHit) {
@@ -111,22 +143,25 @@ function onRolls(r: Row, v: string) {
 const totalRolls = computed(() => form.rows.reduce((s, r) => s + (Number(r.rolls) || 0), 0));
 
 /**
- * The channel follows whoever sells: a کارشناس's own, or — for someone
- * outside sales entering for one — the first row's بازاریاب's.
+ * A seller's own channel is already chosen; they may enter a sheet for
+ * another one (it then goes to that channel's مدیر فروش). For someone
+ * outside sales it follows the first row's بازاریاب until they pick.
  */
-const CHANNEL_LABEL: Record<string, string> = {
-  team: "فروش همکار", organizational: "فروش بانکی", b2b: "فروش B2B", psp: "فروش PSP",
-};
+const channelPicked = ref(false);
 watch(
-  () => [me.value?.channels.length, form.rows.find((r) => r.marketer)?.marketer] as const,
-  () => {
-    if (!me.value || sheetNumber.value || me.value.channels.length === 1) return;
-    const mk = opts.value?.marketers.find((m) => m.id === form.rows.find((r) => r.marketer)?.marketer);
+  () => form.rows.find((r) => r.marketer)?.marketer,
+  (id) => {
+    if (!me.value || me.value.channel || sheetNumber.value || channelPicked.value) return;
+    const mk = opts.value?.marketers.find((m) => m.id === id);
     if (mk?.channels.length === 1) form.channel = mk.channels[0];
   },
 );
-const channelLabel = computed(() =>
-  me.value?.channels.find((c) => c.value === form.channel)?.label ?? CHANNEL_LABEL[form.channel] ?? "");
+
+const channels = computed(() => {
+  const list = me.value?.channels ?? [];
+  // An old sheet may sit in a channel that is no longer offered.
+  return !form.channel || list.some((c) => c.value === form.channel) ? list : [...list, { value: form.channel, label: form.channel.toUpperCase() }];
+});
 
 const chain = computed(() => {
   // The channel's own مدیر فروش, not the person typing the sheet in.
@@ -147,11 +182,14 @@ async function load() {
     if (editId.value) {
       const s = await ordersApi.sheet(editId.value);
       sheetNumber.value = s.number;
+      kind.value = s.form;
+      channelPicked.value = true;
       form.is_demo = s.is_demo;
       form.channel = s.channel;
       form.note = s.note;
       form.rows = s.lines.map((l) => ({
         id: l.id, stage: l.stage, locked: !l.editable,
+        item: l.item, height_mm: l.height_mm, label_rows: l.label_rows, labels_per_roll: l.labels_per_roll,
         product: l.product, product_label: l.product_label, width_mm: l.width_mm,
         length_m: l.length_m, grammage: l.grammage, paper_type: l.paper_type,
         print_type: l.print_type, print_text: l.print_text, carton_type: l.carton_type,
@@ -162,7 +200,7 @@ async function load() {
         due_date: l.due_date ?? "", note: l.note, more: !!(l.note || l.due_date || l.print_text),
       }));
     }
-    if (!form.rows.length) addRow();
+    if (kind.value && !form.rows.length) addRow();
   } catch (e) {
     error.value = errorText(e);
   } finally {
@@ -172,9 +210,10 @@ async function load() {
 
 function payload(submit: boolean) {
   return {
-    channel: form.channel, note: form.note, is_demo: form.is_demo, submit,
+    form: kind.value, channel: form.channel, note: form.note, is_demo: form.is_demo, submit,
     lines: form.rows.filter((r) => !r.locked).map((r) => ({
-      id: r.id, product: r.product, product_label: r.product_label,
+      id: r.id, item: r.item, height_mm: r.height_mm, label_rows: r.label_rows, labels_per_roll: r.labels_per_roll,
+      product: r.product, product_label: r.product_label,
       width_mm: r.width_mm, length_m: r.length_m, grammage: r.grammage,
       paper_type: r.paper_type, print_type: r.print_type, print_text: r.print_text,
       carton_type: r.carton_type, per_carton: r.per_carton, cartons: r.cartons,
@@ -190,7 +229,7 @@ function check(): boolean {
   form.rows.forEach((r, i) => {
     if (r.locked) return;
     const b: Record<string, boolean> = {};
-    if (!r.product_label && !(r.width_mm && r.length_m)) b.product = true;
+    if (!r.product_label && !(r.width_mm && (r.length_m || r.height_mm))) b.product = true;
     if (!r.rolls) b.rolls = true;
     if (!r.customer_name) b.customer = true;
     if (Object.keys(b).length) bad[i] = b;
@@ -234,26 +273,42 @@ onMounted(load);
       <button class="text-sm text-slate-500 hover:text-ink" @click="router.back()">بازگشت</button>
       <h2 class="font-bold text-ink">
         {{ editId ? (sheetNumber ? `اصلاح برگه ${sheetNumber}` : "پیش‌نویس سفارش") : "برگه سفارش جدید" }}
+        <span v-if="kind" class="font-normal text-sm text-slate-500">{{ isLabel ? "لیبل و ریبون" : "رول حرارتی" }}</span>
       </h2>
-      <!-- Not picked: the seller's own channel (the server decides the same way). -->
-      <span v-if="me" class="text-sm text-slate-500">{{ channelLabel }}</span>
-      <label v-if="!sheetNumber" class="flex items-center gap-1.5 text-sm cursor-pointer select-none"
+      <label v-if="me && kind" class="flex items-center gap-2 text-sm text-slate-500">
+        کانال
+        <select v-model="form.channel" class="bg-slate-100 rounded-lg px-2.5 py-1.5 text-base lg:text-sm text-ink outline-none" :disabled="!!sheetNumber" @change="channelPicked = true">
+          <option v-for="c in channels" :key="c.value" :value="c.value">{{ c.label }}</option>
+        </select>
+      </label>
+      <label v-if="kind && !sheetNumber" class="flex items-center gap-1.5 text-sm cursor-pointer select-none"
              :class="form.is_demo ? 'text-violet-700' : 'text-slate-500'"
              title="برای آزمایش: شماره‌ی جدا، بدون اعلان و کارتابل؛ فقط مدیر سامانه حذفش می‌کند">
         <input v-model="form.is_demo" type="checkbox" class="accent-violet-600" /> دمو (آزمایشی)
       </label>
       <span class="flex-1" />
-      <span class="text-xs text-slate-400">
+      <span v-if="kind" class="text-xs text-slate-400">
         امضا: <span v-for="(c, i) in chain" :key="i"><span class="text-slate-600">{{ c }}</span><span v-if="i < chain.length - 1"> ← </span></span>
       </span>
     </div>
 
     <div v-if="loading" class="space-y-2"><Skeleton v-for="i in 2" :key="i" class="h-24 rounded-card" /></div>
 
+    <div v-else-if="!kind" class="bg-surface rounded-card shadow-soft px-4 py-5 space-y-3">
+      <p v-if="error" class="text-red-600 text-sm">{{ error }}</p>
+      <p class="text-sm text-slate-600">چه سفارشی ثبت می‌کنید؟</p>
+      <div class="flex flex-wrap gap-2">
+        <button class="bg-panel text-white rounded-xl px-6 py-2.5 text-sm" @click="choose('roll')">رول حرارتی</button>
+        <button class="bg-panel text-white rounded-xl px-6 py-2.5 text-sm" @click="choose('label')">لیبل و ریبون</button>
+      </div>
+    </div>
+
     <template v-else>
       <p v-if="error" class="bg-red-50 text-red-600 text-sm rounded-xl px-3 py-2 whitespace-pre-line">{{ error }}</p>
 
       <datalist id="ord-paper"><option v-for="v in opts?.presets.paper_type" :key="v" :value="v" /></datalist>
+      <datalist id="ord-label"><option v-for="v in opts?.label_presets.label" :key="v" :value="v" /></datalist>
+      <datalist id="ord-ribbon"><option v-for="v in opts?.label_presets.ribbon" :key="v" :value="v" /></datalist>
       <datalist id="ord-print"><option v-for="v in opts?.presets.print_type" :key="v" :value="v" /></datalist>
       <datalist id="ord-carton"><option v-for="v in opts?.presets.carton_type" :key="v" :value="v" /></datalist>
       <datalist id="ord-settle"><option v-for="v in opts?.presets.settlement" :key="v" :value="v" /></datalist>
@@ -280,14 +335,14 @@ onMounted(load);
             <div class="min-w-0 col-span-2 lg:col-span-1">
               <span class="mlbl">کالا</span>
               <SuggestField
-                v-model="r.product_label" :search="ordersApi.products" :linked="!!r.product"
-                :invalid="invalid[i]?.product" placeholder="مثلاً ۷۹ ۲۴۰"
+                v-model="r.product_label" :search="searchProducts" :linked="!!r.product"
+                :invalid="invalid[i]?.product" :placeholder="isLabel ? 'مثلاً ۵۷ ۴۰ یا ریبون' : 'مثلاً ۷۹ ۲۴۰'"
                 @pick="(p: ProductHit) => pickProduct(r, p)" @typed="r.product = null"
               >
                 <template #default="{ item }">
                   <span class="flex items-center gap-2">
-                    <span class="text-ink font-medium">{{ item.width_mm ? `رول ${sizeText(item)}` : item.label }}</span>
-                    <span class="text-xs text-slate-400">{{ item.print_type }}</span>
+                    <span class="text-ink font-medium">{{ itemTitle(item) }}</span>
+                    <span class="text-xs text-slate-400">{{ isLabel ? specRest(item) : item.print_type }}</span>
                     <span class="flex-1" />
                     <span v-if="item.last?.per_carton" class="text-[11px] text-emerald-700">آخرین سفارش: {{ fa(item.last.per_carton) }} در کارتن</span>
                   </span>
@@ -343,13 +398,38 @@ onMounted(load);
 
           <!-- spec: always open, so nobody misses it -->
           <div class="mx-3 mb-3 lg:mr-[40px] rounded-xl bg-slate-50 p-3 grid grid-cols-2 md:grid-cols-6 gap-2">
+            <template v-if="isLabel">
+              <label class="lbl">نوع
+                <select :value="r.item" class="fld bg-surface" @change="setItem(r, ($event.target as HTMLSelectElement).value as Item)">
+                  <option value="label">لیبل</option><option value="ribbon">ریبون</option>
+                </select>
+              </label>
+              <label class="lbl">عرض (میلی‌متر)<input v-model.number="r.width_mm" type="number" inputmode="numeric" class="fld bg-surface" /></label>
+              <template v-if="r.item === 'label'">
+                <label class="lbl">ارتفاع (میلی‌متر)<input v-model.number="r.height_mm" type="number" inputmode="numeric" class="fld bg-surface" /></label>
+                <label class="lbl">چند ردیفه
+                  <select v-model="r.label_rows" class="fld bg-surface">
+                    <option v-for="n in 6" :key="n" :value="n">{{ ROWS[n] }} ردیفه</option>
+                  </select>
+                </label>
+                <label class="lbl">تعداد لیبل در رول<input v-model.number="r.labels_per_roll" type="number" inputmode="numeric" class="fld bg-surface" placeholder="۷۵۰" /></label>
+                <label class="lbl">نوع کاغذ<input v-model="r.paper_type" list="ord-label" class="fld bg-surface" /></label>
+                <label class="lbl">نوع چاپ<input v-model="r.print_type" list="ord-print" class="fld bg-surface" /></label>
+              </template>
+              <template v-else>
+                <label class="lbl">متراژ<input v-model.number="r.length_m" type="number" inputmode="numeric" class="fld bg-surface" placeholder="۳۰۰" /></label>
+                <label class="lbl">جنس<input v-model="r.paper_type" list="ord-ribbon" class="fld bg-surface" /></label>
+              </template>
+            </template>
+            <template v-else>
             <label class="lbl">سایز<input v-model.number="r.width_mm" type="number" inputmode="numeric" class="fld bg-surface" /></label>
             <label class="lbl">متراژ<input v-model.number="r.length_m" type="number" class="fld bg-surface" /></label>
             <label class="lbl">گرماژ<input v-model.number="r.grammage" type="number" list="ord-gram" class="fld bg-surface" /></label>
             <label class="lbl">نوع کاغذ<input v-model="r.paper_type" list="ord-paper" class="fld bg-surface" /></label>
             <label class="lbl">نوع چاپ<input v-model="r.print_type" list="ord-print" class="fld bg-surface" /></label>
+            </template>
             <label class="lbl">نوع کارتن<input v-model="r.carton_type" list="ord-carton" class="fld bg-surface" /></label>
-            <label class="lbl md:col-span-2">متن یا آرم چاپ<input v-model="r.print_text" class="fld bg-surface" placeholder="بانک رفاه" /></label>
+            <label v-if="r.item !== 'ribbon'" class="lbl md:col-span-2">متن یا آرم چاپ<input v-model="r.print_text" class="fld bg-surface" placeholder="بانک رفاه" /></label>
             <label class="lbl">اولویت
               <select v-model="r.priority" class="fld bg-surface">
                 <option v-for="p in opts?.priorities" :key="p.value" :value="p.value">{{ p.label }}</option>

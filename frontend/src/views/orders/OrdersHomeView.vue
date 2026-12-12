@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { errorText, ordersApi, type Line, type Me, type SheetSummary } from "@/api/orders";
-import { confirm, toast } from "@/composables/useUi";
+import { ordersApi, type Line, type Me, type SheetSummary } from "@/api/orders";
+import { useSigning } from "@/composables/useSigning";
 import LineRow from "@/components/orders/LineRow.vue";
+import OrderHead from "@/components/orders/OrderHead.vue";
+import SelectAll from "@/components/orders/SelectAll.vue";
+import SigningBar from "@/components/orders/SigningBar.vue";
 import LineDrawer from "@/components/orders/LineDrawer.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
@@ -13,8 +16,9 @@ import { fa, sheetLabel } from "@/components/orders/format";
  * سفارش‌ها — one page for everyone on the chain.
  *
  * Rows are grouped by the sheet they were sent on, and read like the paper
- * form. What is waiting on *you* comes first and is pre-selected; one click
- * on a row opens everything about it beside the list.
+ * form, with everything needed to decide on the row itself. What is waiting
+ * on *you* comes first: approve a row with its own button, or tick several
+ * (or all) and approve them together.
  */
 const route = useRoute();
 const router = useRouter();
@@ -26,12 +30,11 @@ const q = ref("");
 const filter = ref(String(route.query.f ?? ""));
 const openId = ref<number | null>(null);
 
+const CLOSED = ["done", "rejected", "cancelled"];
 const FILTERS = [
-  { key: "mine", label: "منتظر من", test: (l: Line) => !l.is_demo && (!!l.my_role || (l.stage === "revision" && l.editable)) },
-  { key: "review", label: "در جریان تأیید", test: (l: Line) => !l.is_demo && ["sales", "support", "ceo"].includes(l.stage) },
-  { key: "execution", label: "تولید و ارسال", test: (l: Line) => !l.is_demo && l.stage === "execution" },
-  { key: "done", label: "تحویل‌شده", test: (l: Line) => !l.is_demo && l.stage === "done" },
-  { key: "closed", label: "برگشتی، رد، لغو", test: (l: Line) => !l.is_demo && ["revision", "rejected", "cancelled"].includes(l.stage) },
+  { key: "mine", label: "منتظر من", test: (l: Line) => !l.is_demo && l.todo.length > 0 },
+  { key: "open", label: "در جریان", test: (l: Line) => !l.is_demo && !CLOSED.includes(l.stage) },
+  { key: "closed", label: "تمام‌شده", test: (l: Line) => !l.is_demo && CLOSED.includes(l.stage) },
   { key: "all", label: "همه", test: (l: Line) => !l.is_demo },
   // Demo rows live here only: not in «منتظر من», not in the badge.
   { key: "demo", label: "دمو", test: (l: Line) => l.is_demo },
@@ -41,9 +44,10 @@ const counts = computed(() => Object.fromEntries(FILTERS.map((f) => [f.key, line
 const tabs = computed(() => FILTERS.filter((f) => f.key !== "demo" || counts.value.demo > 0));
 
 const shown = computed(() => {
-  const f = FILTERS.find((x) => x.key === filter.value) ?? FILTERS[FILTERS.length - 1];
+  const f = FILTERS.find((x) => x.key === filter.value) ?? FILTERS[1];
   const term = q.value.trim();
-  return lines.value.filter((l) => f.test(l) && (!term ||
+  // A search looks through every real sheet, whichever tab is open.
+  return lines.value.filter((l) => (term && f.key !== "demo" ? !l.is_demo : f.test(l)) && (!term ||
     `${l.sheet_number} ${l.customer_name} ${l.product_label} ${l.marketer_name} ${l.print_text} ${l.note}`.includes(term)));
 });
 
@@ -57,8 +61,13 @@ const groups = computed(() => {
   return [...by.entries()].map(([id, rows]) => ({ id, number: rows[0].sheet_number, demo: rows[0].is_demo, rows }));
 });
 
+/** One flat table of rows instead of one card per sheet; remembered. */
+const FLAT = "orders.flat";
+const flat = ref(localStorage.getItem(FLAT) === "1");
+watch(flat, (v) => localStorage.setItem(FLAT, v ? "1" : "0"));
+
 const open = computed(() => lines.value.find((l) => l.id === openId.value) ?? null);
-const signable = computed(() => shown.value.filter((l) => l.my_role && l.stage !== "support"));
+const sign = useSigning(shown, () => load());
 
 async function load() {
   try {
@@ -69,20 +78,9 @@ async function load() {
     me.value = m;
     lines.value = [...ls, ...demo];
     drafts.value = [...ds, ...dds].filter((s) => !s.number);
-    if (!filter.value || (filter.value === "demo" && !counts.value.demo)) filter.value = counts.value.mine ? "mine" : "review";
+    if (!FILTERS.some((f) => f.key === filter.value) || (filter.value === "demo" && !counts.value.demo)) filter.value = counts.value.mine ? "mine" : "open";
   } finally {
     loading.value = false;
-  }
-}
-
-async function signAll() {
-  if (!(await confirm({ title: "تأیید یکجا", message: `${fa(signable.value.length)} ردیف به نام شما امضا می‌شود.`, okText: "تأیید همه" }))) return;
-  try {
-    await ordersApi.decide(signable.value.map((l) => ({ line: l.id, action: "approve" as const })));
-    toast.success("امضا شد");
-    await load();
-  } catch (e) {
-    toast.error(errorText(e));
   }
 }
 
@@ -125,27 +123,32 @@ onMounted(load);
     <div v-if="loading" class="space-y-2"><Skeleton v-for="i in 4" :key="i" class="h-24 rounded-card" /></div>
 
     <template v-else>
-      <div v-if="filter === 'mine' && signable.length > 1" class="flex flex-wrap items-center gap-3 bg-amber-50 rounded-xl px-4 py-2.5 text-sm text-amber-900">
-        <span>{{ fa(signable.length) }} ردیف منتظر امضای شماست. برای دیدن جزئیات روی هر ردیف بزنید، یا همه را یکجا تأیید کنید.</span>
-        <span class="flex-1" />
-        <button class="bg-emerald-600 text-white rounded-lg px-3 py-1.5" @click="signAll">تأیید همه</button>
-      </div>
-
       <EmptyState
         v-if="!groups.length"
         :title="filter === 'mine' ? 'چیزی منتظر شما نیست' : 'ردیفی نیست'"
         :hint="filter === 'mine' ? 'هر سفارشی که امضای شما را لازم داشته باشد اینجا می‌آید.' : 'فیلتر دیگری را امتحان کنید.'"
       />
 
-      <section v-for="g in groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
+      <div v-else class="flex items-center justify-between -mb-1">
+        <SelectAll :sign="sign" />
+        <button class="mr-auto px-1 text-xs text-slate-500 hover:text-ink py-1" @click="flat = !flat">{{ flat ? "به تفکیک برگه" : "همه‌ی ردیف‌ها یکجا" }}</button>
+      </div>
+
+      <section v-if="flat && shown.length" class="bg-surface rounded-card shadow-soft overflow-hidden">
+        <OrderHead :ticks="shown.some(sign.canPick)" />
+        <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+      </section>
+      <section v-for="(g, i) in flat ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <button class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 bg-slate-50 hover:text-ink" @click="router.push({ name: 'orders-sheet', params: { id: g.id } })">
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
-          <span>{{ g.number }}</span>
+          <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>
           <span class="flex-1" />
-          <span>باز کردن برگه</span>
+          <span class="whitespace-nowrap">باز کردن برگه</span>
         </button>
-        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :selected="openId === l.id" @open="openId = l.id" />
+        <OrderHead v-if="!i" :ticks="g.rows.some(sign.canPick)" />
+        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :sign="sign" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
+      <SigningBar :sign="sign" />
     </template>
 
     <LineDrawer v-if="open" :line="open" @close="openId = null" @changed="load" />

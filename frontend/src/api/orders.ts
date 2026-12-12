@@ -8,6 +8,10 @@ export type Stage =
   | "draft" | "sales" | "support" | "ceo" | "execution"
   | "done" | "revision" | "rejected" | "cancelled";
 
+/** What a row orders; labels and ribbons share «فرم لیبل». */
+export type Item = "roll" | "label" | "ribbon";
+export type FormKind = "roll" | "label";
+
 export interface Allocation { factory: number; tehran: number; produce: number }
 
 export interface LineEvent {
@@ -34,23 +38,35 @@ export interface Job {
 
 export interface Dispatch {
   id: number; source: string; source_label: string; from_production: boolean; qty: number;
-  status: string; status_label: string; planned_on: string | null; shipped_on: string | null; delivered_on: string | null;
+  status: string; status_label: string;
+  /** مدیر فروش's word on a ready load: waiting, ok («ارسال شود») or held. */
+  release: "waiting" | "ok" | "held"; release_label: string; hold_note: string;
+  /** What this user may do with it now. */
+  can: ("release" | "ship" | "deliver")[];
+  planned_on: string | null; shipped_on: string | null; delivered_on: string | null;
   carrier: string; note: string; created_at: string; line?: LineBrief;
 }
 
 export interface Line extends LineBrief {
-  product: number | null; width_mm: number | null; length_m: number | null;
+  product: number | null; item: Item; item_label: string;
+  width_mm: number | null; length_m: number | null;
+  /** Labels: height, «سه ردیفه», labels on a roll. */
+  height_mm: number | null; label_rows: number | null; labels_per_roll: number | null;
   grammage: number | null; paper_type: string; print_type: string;
   customer: number | null; marketer: number | null; settlement: string; note: string;
   stage_since: string | null; allocation: Allocation;
   progress: { to_produce: number; produced: number; shipped: number; delivered: number };
   track_label: string; waiting_for: string[]; my_role: string | null;
+  /** What the row needs from this user now; empty = not their turn. */
+  todo: ("sign" | "revise" | "supply" | "make" | "release" | "ship")[];
+  can_make: boolean; created_by_name: string; channel_label: string;
   editable: boolean; can_cancel: boolean;
   events?: LineEvent[]; jobs?: Job[]; dispatches?: Dispatch[];
 }
 
 export interface SheetSummary {
-  id: number; number: string; is_demo: boolean; channel: string; channel_label: string;
+  id: number; number: string; is_demo: boolean; form: FormKind; form_label: string;
+  channel: string; channel_label: string;
   created_by: { id: number; name: string }; sales_manager: { id: number; name: string } | null;
   submitted_at: string | null; created_at: string; note: string; line_count: number;
   rolls: number; customers: string[]; stages: { stage: Stage; label: string; count: number }[];
@@ -63,8 +79,12 @@ export interface Sheet extends SheetSummary {
 }
 
 export interface Me {
-  can_create: boolean; channels: { value: string; label: string }[];
-  is_ceo: boolean; is_support: boolean; is_factory: boolean; is_dispatcher: boolean; can_plan: boolean;
+  can_create: boolean;
+  /** Where they may enter a sheet, their own first. */
+  channels: { value: string; label: string }[];
+  /** Their one channel; null for someone outside sales. */
+  channel: string | null;
+  is_ceo: boolean; is_support: boolean; is_factory: boolean; can_plan: boolean;
   sales_manager: { id: number; name: string } | null; sees_all: boolean;
   /** First signer for each channel the sheet can be in. */
   sales_managers?: Record<string, { id: number; name: string } | null>;
@@ -76,12 +96,14 @@ export interface Options {
   stages: { value: Stage; label: string }[];
   sources: { value: string; label: string }[];
   presets: Record<"paper_type" | "print_type" | "carton_type" | "settlement", string[]>;
+  label_presets: Record<"label" | "ribbon", string[]>;
   marketers: { id: number; name: string; channels: string[] }[];
   grammages: number[];
 }
 
 export interface ProductHit {
   id: number; label: string; width_mm: number | null; length_m: number | null; print_type: string;
+  item?: Item; height_mm?: number | null; label_rows?: number | null; labels_per_roll?: number | null; paper_type?: string;
   last: { grammage: number | null; paper_type: string; carton_type: string; per_carton: number | null } | null;
 }
 
@@ -91,7 +113,7 @@ export interface CustomerHit {
 
 export interface Inbox {
   sheets: (SheetSummary & { lines: Line[] })[];
-  review_count: number; jobs_queued: number; dispatch_ready: number; drafts: number; total: number;
+  review_count: number; drafts: number; total: number;
 }
 
 export interface Summary {
@@ -103,7 +125,8 @@ export interface Summary {
 
 export interface Decision {
   line: number; action: "approve" | "reject" | "revision"; note?: string;
-  edits?: Partial<Line>; allocation?: Allocation;
+  /** پشتیبانی answers for انبار تهران only; the rest is the factory's. */
+  allocation?: { tehran: number };
 }
 
 let optionsCache: Promise<Options> | null = null;
@@ -116,8 +139,8 @@ export const ordersApi = {
   options(): Promise<Options> {
     return (optionsCache ??= api.get("/orders/options/").then((r) => r.data));
   },
-  async products(q: string): Promise<ProductHit[]> {
-    return (await api.get("/orders/products/", { params: { q } })).data;
+  async products(q: string, form: FormKind = "roll"): Promise<ProductHit[]> {
+    return (await api.get("/orders/products/", { params: { q, form } })).data;
   },
   async customers(q: string): Promise<CustomerHit[]> {
     return (await api.get("/orders/customers/", { params: { q } })).data;
@@ -163,6 +186,10 @@ export const ordersApi = {
   },
   async dispatches(params: Record<string, string> = {}): Promise<Dispatch[]> {
     return (await api.get("/orders/dispatches/", { params })).data;
+  },
+  /** کارخانه: how many are in its store, and by when the rest is made. */
+  async supply(lineId: number, body: { stock: number; date?: string }): Promise<Sheet> {
+    return (await api.post(`/orders/lines/${lineId}/supply/`, body)).data;
   },
   /** کارخانه: «تولید شد» on a row, without برنامه تولید. */
   async produced(lineId: number, body: { qty: number; date?: string; note?: string }): Promise<Sheet> {
