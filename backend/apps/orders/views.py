@@ -149,7 +149,7 @@ def track_label(l: OrderLine, p: dict) -> str:
     if any(j.status == ProductionJob.Status.QUEUED for j in open_jobs):
         return "منتظر پاسخ کارخانه"
     if any(d.release == Dispatch.Release.WAITING for d in ready):
-        return "آماده؛ منتظر اجازه مدیر فروش"
+        return "آماده؛ منتظر تأیید مدیر فروش"
     if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
         return f"در حال تولید ({p['produced']} از {p['to_produce']})"
     if open_jobs:
@@ -161,7 +161,7 @@ def track_label(l: OrderLine, p: dict) -> str:
         return "آماده؛ مدیر فروش نگه داشته"
     if ready and all(d.planned_on for d in ready):
         return f"ارسال در {workflow.jdate(max(d.planned_on for d in ready))}"
-    return "اجازه ارسال دارد"
+    return "ارسال تأیید شد"
 
 
 def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) -> dict:

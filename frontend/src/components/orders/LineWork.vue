@@ -77,9 +77,9 @@ const form = (d: Dispatch) => (forms[d.id] ??= { date: d.planned_on ?? todayIso(
 function loadText(d: Dispatch): string {
   if (d.status === "delivered") return `تحویل شد${d.delivered_on ? ` · ${jalaliLabel(d.delivered_on)}` : ""}`;
   if (d.status === "shipped") return `ارسال شد${d.shipped_on ? ` · ${jalaliLabel(d.shipped_on)}` : ""}${d.carrier ? ` · ${d.carrier}` : ""}`;
-  if (d.release === "waiting") return "آماده است؛ منتظر اجازه‌ی مدیر فروش";
+  if (d.release === "waiting") return "آماده است؛ منتظر تأیید مدیر فروش";
   if (d.release === "held") return `مدیر فروش فعلاً نگه داشته${d.hold_note ? `: ${d.hold_note}` : ""}`;
-  return d.planned_on ? `ارسال در ${jalaliLabel(d.planned_on)}` : "اجازه‌ی ارسال دارد؛ منتظر بارگیری";
+  return d.planned_on ? `ارسال در ${jalaliLabel(d.planned_on)}` : "ارسال تأیید شد؛ منتظر بارگیری";
 }
 const TONE: Record<string, string> = { waiting: "text-amber-700", held: "text-orange-700", ok: "text-sky-700" };
 const loadTone = (d: Dispatch) => (d.status === "delivered" ? "text-emerald-700" : d.status === "shipped" ? "text-sky-700" : TONE[d.release]);
@@ -147,7 +147,7 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
           <b class="text-ink">{{ fa(d.qty) }} رول</b> {{ d.source_label }}{{ d.from_production ? " (تولیدشده) " : " " }}<span :class="loadTone(d)">— {{ loadText(d) }}</span>
         </p>
         <div v-if="d.can.includes('release')" class="part-do">
-          <button class="btn bg-emerald-600 text-white" :disabled="busy" @click="act(d, 'release', { ok: true }, 'اجازه‌ی ارسال ثبت شد')">ارسال شود</button>
+          <button class="btn bg-emerald-600 text-white" :disabled="busy" @click="act(d, 'release', { ok: true }, 'تأیید ارسال ثبت شد')">ارسال شود</button>
           <button v-if="d.release === 'waiting'" class="btn bg-slate-100 text-orange-700" :disabled="busy" @click="hold(d)">فعلاً نه</button>
         </div>
         <div v-if="d.can.includes('ship')" class="part-do">

@@ -98,7 +98,7 @@ async function hold() {
 
     <template v-else-if="load && kind === 'release'">
       <span class="text-slate-600">{{ fa(load.qty) }} رول آماده است</span>
-      <button class="btn bg-emerald-600 text-white" :disabled="busy" @click="run(() => ordersApi.dispatchAction(load!.id, 'release', { ok: true }), 'اجازه‌ی ارسال ثبت شد')">ارسال شود</button>
+      <button class="btn bg-emerald-600 text-white" :disabled="busy" @click="run(() => ordersApi.dispatchAction(load!.id, 'release', { ok: true }), 'تأیید ارسال ثبت شد')">ارسال شود</button>
       <button class="lnk" :disabled="busy" @click="hold">فعلاً نه</button>
     </template>
 

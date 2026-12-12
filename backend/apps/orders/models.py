@@ -271,7 +271,7 @@ class LineEvent(models.Model):
         PRODUCED = "produced", "پایان تولید"
         READY = "ready", "آماده ارسال"
         SUPPLIED = "supplied", "پاسخ کارخانه"
-        RELEASED = "released", "اجازه ارسال"
+        RELEASED = "released", "تأیید ارسال"
         HELD = "held", "فعلاً ارسال نشود"
         PLANNED = "planned", "زمان ارسال"
         SHIPPED = "shipped", "ارسال"
@@ -365,8 +365,8 @@ class Dispatch(TimeStampedModel):
         CANCELLED = "cancelled", "لغو شد"
 
     class Release(models.TextChoices):
-        WAITING = "waiting", "منتظر اجازه مدیر فروش"
-        OK = "ok", "اجازه ارسال دارد"
+        WAITING = "waiting", "منتظر تأیید مدیر فروش"
+        OK = "ok", "ارسال تأیید شد"
         HELD = "held", "مدیر فروش نگه داشته"
 
     line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="dispatches")

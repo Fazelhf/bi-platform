@@ -87,7 +87,7 @@ export function steps(l: Line): Step[] {
     sig("support", "پشتیبانی", 1),
     sig("ceo", "مدیرعامل", 2),
     { key: "make", label: "کارخانه", state: (running || done) && !factory ? "skip" : after(openJob, true) },
-    { key: "release", label: "اجازه", state: after(asked, settled) },
+    { key: "release", label: "تأیید ارسال", state: after(asked, settled) },
     { key: "ship", label: "ارسال", state: after(cleared, settled && !asked) },
     { key: "deliver", label: "تحویل", state: after(onRoad, false) },
   ];

@@ -301,7 +301,7 @@ def _ready(line: OrderLine, source: str, qty: int, actor, from_production=False)
     asked = releasers(line.sheet)
     notify(asked, actor, "submitted", f"{text} ارسال شود؟", line.sheet)
     if not roles.is_in(line.sheet.created_by, asked):
-        notify([line.sheet.created_by], actor, "approved", f"{text} منتظر اجازه‌ی مدیر فروش.", line.sheet)
+        notify([line.sheet.created_by], actor, "approved", f"{text} منتظر تأیید مدیر فروش.", line.sheet)
     return d
 
 
@@ -517,7 +517,7 @@ def _guard_dispatch(user, d: Dispatch):
     if d.status != Dispatch.Status.READY:
         raise ValidationError("این محموله آماده ارسال نیست.")
     if d.release != Dispatch.Release.OK:
-        raise ValidationError("مدیر فروش هنوز اجازه‌ی ارسال این محموله را نداده است.")
+        raise ValidationError("مدیر فروش هنوز ارسال این محموله را تأیید نکرده است.")
 
 
 def _warehouse(d: Dispatch) -> str:
@@ -540,7 +540,7 @@ def release(d: Dispatch, user, ok: bool, note: str = "") -> Dispatch:
     d = Dispatch.objects.select_for_update().get(pk=d.pk)
     sheet = d.line.sheet
     if not roles.Hats(user).releases(sheet):
-        raise PermissionDenied("اجازه‌ی ارسال با مدیر فروش است.")
+        raise PermissionDenied("تأیید ارسال با مدیر فروش است.")
     if d.status != Dispatch.Status.READY:
         raise ValidationError(f"ردیف {d.line.row}: این محموله دیگر منتظر ارسال نیست.")
     d.release = Dispatch.Release.OK if ok else Dispatch.Release.HELD
@@ -553,7 +553,7 @@ def release(d: Dispatch, user, ok: bool, note: str = "") -> Dispatch:
     if ok:
         shippers = roles.support_users() if d.source == Source.TEHRAN else roles.factory_users()
         notify(shippers, user, "submitted", f"{where} ارسال شود.", sheet)
-        notify([sheet.created_by], user, "approved", f"{where}: مدیر فروش اجازه‌ی ارسال داد.", sheet)
+        notify([sheet.created_by], user, "approved", f"{where}: مدیر فروش ارسال را تأیید کرد.", sheet)
     else:
         notify([sheet.created_by], user, "revision",
                f"{where}: مدیر فروش گفت فعلاً ارسال نشود" + (f" — {note}" if note else "."), sheet)
