@@ -241,6 +241,16 @@ class OrdersTestCase(APITestCase):
         self.assertEqual(hits[0]["width_mm"], 79)
         self.assertEqual(hits[0]["length_m"], 240)
 
+    def test_prefill_comes_from_the_same_product_only(self):
+        a = Product.objects.create(code="bk-1", name_fa="79 - 230 - بنکیت - ساده", dataset="real")
+        Product.objects.create(code="wk-1", name_fa="79 - 230 - وینکور - ساده", dataset="real")
+        self.new_sheet(rows=[{"product": a.id, "width_mm": 79, "length_m": 230, "grammage": 55, "per_carton": 24,
+                              "cartons": 2, "customer": self.customer.id}])
+        self.as_(self.rep)
+        last = {h["label"]: h["last"] for h in self.client.get("/api/orders/products/", {"q": "79 230"}).data}
+        self.assertEqual((last[a.name_fa]["grammage"], last[a.name_fa]["per_carton"]), (55, 24))
+        self.assertIsNone(last["79 - 230 - وینکور - ساده"])
+
     def test_summary_and_inbox_load(self):
         self.new_sheet()
         self.as_(self.ceo)
@@ -413,16 +423,17 @@ class OrdersTestCase(APITestCase):
         self.client.put(url, {"active": False}, format="json")
         self.assertEqual(printed(), {})
 
-    def test_the_machine_a_roll_is_for_shows_on_the_row(self):
-        from apps.orders.models import variant_of
+    def test_the_product_name_shows_whole(self):
+        def line(**kw):
+            row = {"width_mm": 79, "length_m": 240, "print_type": "چاپی", "rolls": 10, "customer": self.customer.id}
+            return self.new_sheet(rows=[row | kw])["lines"][0]
 
-        for name, want in {"79 - 230 - بنکيت - ساده": "بنکیت", "240 - 79 - ساده": "", "79 - 240 - وینکور - چاپی": "وینکور",
-                           "رول 79 240": "", "57*40": "", "79 120 وینکور": "وینکور", "57 - 40 - لوله 40": "لوله 40", "79 - 80 - جی آر جی - ساده": "جی آر جی"}.items():
-            self.assertEqual(variant_of(name), want, name)
-        row = {"product_label": "79 - 230 - بنکيت - ساده", "width_mm": 79, "length_m": 230, "print_type": "ساده",
-               "rolls": 10, "customer": self.customer.id}
-        line = self.new_sheet(rows=[row])["lines"][0]
-        self.assertEqual((line["variant"], line["spec"]), ("بنکیت", "79×230 · بنکیت · ساده"))
+        l = line(product_label="79 - 240 - 03 - وينکور - چاپي")
+        self.assertEqual((l["title"], l["spec"]), ("79 - 240 - 03 - وينکور - چاپي",) * 2)
+        # The name says another size than the row: the name stays as it is, the size is said beside it.
+        l = line(product_label="79 - 230 - بنکیت")
+        self.assertEqual((l["title"], l["other_size"]), ("79 - 230 - بنکیت", "79×240"))
+        self.assertEqual(line(product_label="")["title"], "رول 79×240")
 
     def test_report_counts_returns_and_exports_everything(self):
         from io import BytesIO

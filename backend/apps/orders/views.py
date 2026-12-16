@@ -20,7 +20,7 @@ from rest_framework.views import APIView
 from apps.orders import report, roles, workflow
 from apps.orders.models import (
     CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
-    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter, variant_of,
+    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter,
 )
 from apps.sales.models import SalesChannel
 from apps.core.models import Notification
@@ -130,7 +130,7 @@ def dispatch_dict(d: Dispatch, with_line=False, hats: roles.Hats | None = None, 
 def line_brief(l: OrderLine) -> dict:
     return {
         "id": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "is_demo": l.sheet.is_demo, "row": l.row,
-        "spec": l.spec, "variant": l.variant, "product_label": l.product_label, "rolls": l.rolls,
+        "spec": l.spec, "title": l.title, "other_size": l.other_size, "product_label": l.product_label, "rolls": l.rolls,
         "customer_name": l.customer_name, "marketer_name": l.marketer_name,
         "priority": l.priority, "priority_label": l.get_priority_display(),
         "due_date": _d(l.due_date), "stage": l.stage, "stage_label": l.get_stage_display(),
@@ -436,7 +436,7 @@ def _parse_label(name: str) -> dict:
 
 class ProductsView(Base):
     """Search the catalogue. «رول ۷۹ ۲۴» finds 79×240; each hit carries its
-    spec and what the last order of the same size used, to prefill the row."""
+    spec and what the last order of that same product used, to prefill the row."""
 
     def get(self, request):
         from apps.crm.models import Product
@@ -469,7 +469,6 @@ class ProductsView(Base):
                 continue  # آرپا brought the same product in twice
             seen.add(key)
             hits.append({"id": p.id, "label": p.name_fa, "width_mm": w, "length_m": ln,
-                         "variant": variant_of(p.name_fa) if w else "",
                          "print_type": "چاپی" if printed else "ساده"})
         # Exact size first, then shorter names (the plain product before variants).
         def rank(h):
@@ -478,10 +477,10 @@ class ProductsView(Base):
         hits.sort(key=rank)
         hits = hits[:25]
         for h in hits:
-            last = OrderLine.objects.filter(item=Item.ROLL, width_mm=h["width_mm"], length_m=h["length_m"]) \
-                .exclude(stage=Stage.DRAFT).order_by("-id").first() if h["width_mm"] else None
-            if h.get("item") in (Item.LABEL, Item.RIBBON):
-                last = OrderLine.objects.filter(product_id=h["id"]).exclude(stage=Stage.DRAFT).order_by("-id").first()
+            # The very same product only: a وینکور must not take a بنکیت's paper
+            # or carton. By name too, since آرپا holds some products twice.
+            last = OrderLine.objects.filter(Q(product_id=h["id"]) | Q(product_label=h["label"]), sheet__is_demo=False) \
+                .exclude(stage=Stage.DRAFT).order_by("-id").first()
             h["last"] = {
                 "grammage": last.grammage, "paper_type": last.paper_type,
                 "carton_type": last.carton_type, "per_carton": last.per_carton,

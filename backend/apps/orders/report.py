@@ -141,7 +141,7 @@ def _line_row(l) -> list:
     last = f"{evs[-1].get_action_display()} {jtime(evs[-1].at)}" if evs else ""
     return [
         l.sheet.number, l.row, jday(sent_on(l)), rep_of(l), str(l.sheet.created_by),
-        l.sheet.get_channel_display(), l.get_item_display(), l.product_label, l.spec, l.carton_type,
+        l.sheet.get_channel_display(), l.get_item_display(), l.title, l.spec, l.carton_type,
         l.cartons, l.per_carton, l.rolls, l.customer_name, l.settlement, l.get_priority_display(),
         jday(l.due_date), l.get_stage_display(), sum(e.action == A.REVISION for e in evs),
         l.qty_tehran, l.qty_factory, l.qty_produce, p["produced"], p["shipped"], p["delivered"], last, l.note,

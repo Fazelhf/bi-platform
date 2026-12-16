@@ -22,30 +22,24 @@ export function sheetLabel(number: string, demo = false): string {
   return `برگه ${fa(n)}${demo ? " - دمو" : ""}`;
 }
 
-/** «۷۹ × ۲۴۰» — width first, as the trade says it. */
-export function sizeText(l: { width_mm: number | null; length_m: number | null; height_mm?: number | null }): string {
-  const second = l.length_m || l.height_mm;
-  return l.width_mm && second ? `${faDigits(l.width_mm)} × ${faDigits(second)}` : "";
-}
+/** The product's whole name, exactly as it was entered, in Persian digits. */
+export const itemTitle = (l: { title?: string; label?: string }): string => faDigits(l.title ?? l.label ?? "");
 
-const ITEM: Record<string, string> = { roll: "رول", label: "لیبل", ribbon: "ریبون" };
-
-/** «رول ۷۹ × ۲۴۰», «رول ۷۹ × ۲۳۰ بنکیت», «لیبل ۵۷ × ۴۰», «ریبون ۱۱۰ × ۳۰۰» — the row's name. */
-export function itemTitle(l: { item?: string; product_label?: string; label?: string; variant?: string; width_mm: number | null; length_m: number | null; height_mm?: number | null }): string {
-  const size = sizeText(l);
-  return size ? [`${ITEM[l.item ?? "roll"]} ${size}`, faDigits(l.variant ?? "")].filter(Boolean).join(" ") : l.product_label || l.label || "";
-}
+/** Already said in the name? (آرپا writes ي and ك.) */
+const plain = (s: string) => s.replace(/ي/g, "ی").replace(/ك/g, "ک");
 
 /** «تک ردیفه», «سه ردیفه». */
 export const ROWS = ["", "تک", "دو", "سه", "چهار", "پنج", "شش"];
 export const rowsText = (n: number | null | undefined) => (n ? `${ROWS[n] ?? faDigits(n)} ردیفه` : "");
 
 /** «گرماژ ۵۵ · حرارتی · ساده · بانک رفاه» — the rest of the spec. */
-export function specRest(l: Partial<Line>): string {
+export function specRest(l: Partial<Line> & { label?: string }): string {
+  const name = plain(l.title ?? l.label ?? "");
   return [
+    l.other_size ? `سایز ${faDigits(l.other_size)}` : "",
     rowsText(l.label_rows), l.labels_per_roll ? `${fa(l.labels_per_roll)} تایی` : "",
     l.grammage ? `گرماژ ${faDigits(l.grammage)}` : "",
-    l.paper_type, l.print_type, l.print_text,
+    ...[l.paper_type, l.print_type, l.print_text].filter((v) => v && !name.includes(plain(v))),
   ].filter(Boolean).join(" · ");
 }
 

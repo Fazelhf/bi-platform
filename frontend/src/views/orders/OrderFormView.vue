@@ -69,7 +69,7 @@ function blank(): Row {
   return {
     item: isLabel.value ? "label" : "roll", height_mm: null, label_rows: isLabel.value ? 1 : null, labels_per_roll: null,
     product: null, product_label: "", width_mm: null, length_m: null, grammage: null,
-    paper_type: "حرارتی", print_type: "ساده", print_text: "", carton_type: isLabel.value ? "" : "سفید عمومی",
+    paper_type: isLabel.value ? "حرارتی" : "", print_type: "ساده", print_text: "", carton_type: "",
     per_carton: null, cartons: null, rolls: null, rolls_manual: false,
     // A sheet usually goes out for one marketer and often one customer:
     // carry them down so the second row is mostly done.
@@ -94,6 +94,7 @@ function removeRow(i: number) {
   if (!form.rows.length) addRow();
 }
 
+/** What this same product last went out with; nothing is guessed when it never has. */
 function pickProduct(r: Row, p: ProductHit) {
   r.product = p.id;
   r.product_label = p.label;
@@ -106,13 +107,13 @@ function pickProduct(r: Row, p: ProductHit) {
     r.label_rows = p.label_rows ?? (p.item === "label" ? 1 : null);
     r.labels_per_roll = p.labels_per_roll ?? null;
     r.paper_type = p.paper_type || r.paper_type;
-    if (p.last) r.per_carton = p.last.per_carton ?? r.per_carton;
-  } else if (p.last) {
-    r.grammage = p.last.grammage ?? r.grammage;
-    r.paper_type = p.last.paper_type || r.paper_type;
-    r.carton_type = p.last.carton_type || r.carton_type;
-    r.per_carton = p.last.per_carton ?? r.per_carton;
+  } else {
+    r.grammage = p.last?.grammage ?? null;
+    r.paper_type = p.last?.paper_type ?? "";
+    r.carton_type = p.last?.carton_type ?? "";
   }
+  r.per_carton = p.last?.per_carton ?? null;
+  if (!r.rolls_manual) r.rolls = null;
   recompute(r);
 }
 
@@ -342,11 +343,10 @@ onMounted(load);
                 <template #default="{ item }">
                   <span class="flex items-center gap-2">
                     <span class="text-ink font-medium">{{ itemTitle(item) }}</span>
-                    <span class="text-xs text-slate-400">{{ isLabel ? specRest(item) : item.print_type }}</span>
+                    <span class="text-xs text-slate-400">{{ isLabel ? specRest(item) : "" }}</span>
                     <span class="flex-1" />
                     <span v-if="item.last?.per_carton" class="text-[11px] text-emerald-700">آخرین سفارش: {{ fa(item.last.per_carton) }} در کارتن</span>
                   </span>
-                  <span class="block text-[11px] text-slate-400 truncate">{{ item.label }}</span>
                 </template>
               </SuggestField>
             </div>

@@ -118,22 +118,9 @@ def tidy_counter(number: str) -> None:
         .update(last_value=max(used, default=0))
 
 
-def variant_of(label: str, known=()) -> str:
-    """What the catalogue name says beyond size and print: «79 - 230 - بنکیت -
-    ساده» → «بنکیت». The machine the roll is cut for (بنکیت، وینکور، جی آر جی،
-    ان سی آر) is only in the name, and the factory has to know it. `known` is
-    what the row already says in its own columns."""
-    import re
-
-    out = []
-    for part in re.split(r"\s*-\s*", (label or "").replace("ي", "ی").replace("ك", "ک")):
-        part = re.sub(r"رول|ساده|چاپی|چاپ", " ", part)
-        part = re.sub(r"^[\d\s./*×]+(?=[^\d\s])", "", " ".join(part.split()))
-        if not part or re.fullmatch(r"[\d\s./*×xX]*\d[\d\s./*×xX]*", part):
-            continue
-        if part not in known and part not in out:
-            out.append(part)
-    return " · ".join(out)
+def plain(text: str) -> str:
+    """Persian ی/ک and Latin digits, for comparing names typed two ways."""
+    return (text or "").translate(str.maketrans("يك۰۱۲۳۴۵۶۷۸۹", "یک0123456789"))
 
 
 class OrderSheet(TimeStampedModel):
@@ -231,21 +218,32 @@ class OrderLine(TimeStampedModel):
         return f"{self.sheet} · {self.row}"
 
     @property
-    def variant(self) -> str:
-        if self.item != Item.ROLL or not self.width_mm:
-            return ""  # without a size the name is shown whole anyway
-        return variant_of(self.product_label, {self.paper_type, self.print_type, self.print_text, self.carton_type})
+    def size(self) -> str:
+        second = self.height_mm if self.item == Item.LABEL else self.length_m
+        return f"{self.width_mm}×{second}" if self.width_mm and second else ""
+
+    @property
+    def title(self) -> str:
+        """The product's name exactly as recorded: nothing cut, nothing added.
+        Only a row entered with no name at all reads as its kind and size."""
+        return self.product_label or (f"{self.get_item_display()} {self.size}" if self.size else "")
+
+    @property
+    def other_size(self) -> str:
+        """The row's own size, when the name does not say the same one."""
+        import re
+
+        if not self.product_label or not self.size:
+            return ""
+        return "" if set(self.size.split("×")) <= set(re.findall(r"\d+", plain(self.product_label))) else self.size
 
     @property
     def spec(self) -> str:
-        """«۷۹×۲۴۰ · ۵۵گ · حرارتی · ساده» — the row as the factory reads it."""
-        parts = []
-        second = self.height_mm if self.item == Item.LABEL else self.length_m
-        if self.width_mm and second:
-            head = "" if self.item == Item.ROLL else f"{self.get_item_display()} "
-            parts.append(f"{head}{self.width_mm}×{second}")
-        if self.variant:
-            parts.append(self.variant)
+        """«79 - 240 - بنکیت - چاپی · ۵۵گ · حرارتی» — the row as the factory reads it."""
+        name = self.title
+        parts = [name] if name else []
+        if self.other_size:
+            parts.append(f"سایز {self.other_size}")
         if self.label_rows:
             parts.append(f"{self.label_rows} ردیفه")
         if self.labels_per_roll:
@@ -253,9 +251,9 @@ class OrderLine(TimeStampedModel):
         if self.grammage:
             parts.append(f"{self.grammage}گ")
         for v in (self.paper_type, self.print_type, self.print_text):
-            if v:
+            if v and plain(v) not in plain(name):
                 parts.append(v)
-        return " · ".join(parts) or self.product_label
+        return " · ".join(parts)
 
     def progress(self) -> dict:
         """Rolls made, sent and delivered so far — the tracking bar."""
