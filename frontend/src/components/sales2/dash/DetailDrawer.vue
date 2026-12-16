@@ -67,7 +67,7 @@ useScrollLock();
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-50 flex justify-start bg-slate-900/45" @click.self="emit('close')">
-      <aside class="drawer h-full w-full max-w-3xl bg-canvas shadow-2xl flex flex-col">
+      <aside class="drawer h-full w-full max-w-5xl bg-canvas shadow-2xl flex flex-col">
         <header class="p-4 sm:p-5 border-b border-slate-200 flex items-start gap-3">
           <button class="shrink-0 h-9 px-3 rounded-xl bg-surface border border-slate-200 hover:bg-slate-50 text-sm" @click="emit('close')">→ بازگشت</button>
           <div class="min-w-0 flex-1">

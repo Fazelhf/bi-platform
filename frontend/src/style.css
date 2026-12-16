@@ -449,3 +449,16 @@ body,
     overflow: visible !important;
   }
 }
+
+/* lib/stickyHScroll: a wide table's scrollbar, kept in sight. */
+.sticky-hscroll {
+  position: fixed;
+  z-index: 60;
+  height: 14px;
+  overflow-x: scroll;
+  overflow-y: hidden;
+  background: rgb(var(--c-surface));
+}
+.sticky-hscroll[hidden] { display: none; }
+.sticky-hscroll > div { height: 1px; }
+@media print { .sticky-hscroll { display: none; } }
