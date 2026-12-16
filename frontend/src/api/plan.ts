@@ -16,6 +16,8 @@ export interface PlanJob {
   title: string; customer_name: string; line: number | null; sheet: number | null;
   order_number: string; row: number | null; order_qty: number | null;
   priority: string; priority_label: string; due_date: string | null;
+  /** By when the factory said, on the order row, that it is made. */
+  promised: string | null;
   paper: number | null; paper_name: string; carton: number | null; carton_name: string;
   order_paper: string; order_carton: string; per_carton: number | null; print_text: string;
   print_design: string; color_count: number | null; note: string; no_order_reason: string;

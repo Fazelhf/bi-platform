@@ -2,6 +2,7 @@
 import uuid
 from datetime import timedelta
 
+from django.core.cache import cache
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
@@ -140,6 +141,7 @@ class PlanApiTests(tests_plan.PlanTestCase):
                     self.make(self.run_(job, d), 10)
 
         add(1)
+        cache.clear()  # an entry from an earlier test may run out half-way
         self.as_(self.factory)
         urls = ("runs/", "queue/", "jobs/", "dashboard/?from=2026-12-11&to=2026-12-14")
         for u in urls:

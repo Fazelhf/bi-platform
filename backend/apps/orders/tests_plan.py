@@ -61,9 +61,17 @@ class PlanTestCase(tests.OrdersTestCase):
     def status(self, job):
         return ProductionJob.objects.get(pk=job.pk).status
 
+    def send(self, d, day=MON, qty=None):
+        """مدیر فروش (here the CEO: the sheet has none) lets it go; its own warehouse ships."""
+        workflow.release(d, self.ceo, True)
+        return workflow.ship(d, self.keeper(d), day, qty=qty)
+
+    def keeper(self, d):
+        return self.support if d.source == "tehran" else self.factory
+
     def deliver_all(self):
         for d in self.line.dispatches.filter(status="ready"):
-            workflow.deliver(workflow.ship(d, self.support, MON), self.support, MON)
+            workflow.deliver(self.send(d), self.keeper(d), MON)
         self.line.refresh_from_db()
 
 
@@ -303,24 +311,24 @@ class RollsToSupportTests(PlanTestCase):
         a, b = self.run_(job, SAT), self.run_(job, SUN)
         self.make(a, 1500)
         self.assertEqual(self.ready(), 2500)
-        workflow.ship(self.line.dispatches.get(from_production=True), self.support, SAT, qty=500)
+        self.send(self.line.dispatches.get(from_production=True), SAT, qty=500)
         self.make(b, 2500)
         planning.finish(job, self.factory)
         made = self.line.dispatches.filter(from_production=True).exclude(status="cancelled")
         self.assertEqual(sum(x.qty for x in made), 4000)
         for d in self.line.dispatches.filter(status="shipped"):
-            workflow.deliver(d, self.support, SUN)
+            workflow.deliver(d, self.factory, SUN)
         self.deliver_all()
         self.assertEqual(self.line.stage, Stage.DONE)
         self.assertEqual(self.line.progress(),
                          {"to_produce": 4000, "produced": 4000, "shipped": 5000, "delivered": 5000})
 
-    def test_a_dated_load_is_left_alone(self):
+    def test_an_approved_load_never_grows(self):
         run = self.run_(self.job(), SAT)
         self.make(run, 1000)
-        workflow.plan_dispatch(self.line.dispatches.get(), self.support, MON)
+        workflow.release(self.line.dispatches.get(), self.ceo, True)
         self.make(run, 500)
-        self.assertEqual(sorted(self.line.dispatches.values_list("qty", flat=True)), [500, 1000])
+        self.assertEqual(sorted(self.line.dispatches.values_list("qty", "release")), [(500, "waiting"), (1000, "ok")])
 
     def test_delivering_all_so_far_does_not_close_an_open_job(self):
         self.make(self.run_(self.job(), SAT), 2000)
@@ -352,7 +360,7 @@ class RollsToSupportTests(PlanTestCase):
     def test_void_after_shipping_is_refused_whole(self):
         job = self.job()
         out = self.make(self.run_(job, SAT), 1000)
-        workflow.ship(self.line.dispatches.get(), self.support, SAT, qty=300)
+        self.send(self.line.dispatches.get(), SAT, qty=300)
         with self.assertRaises(ValidationError):
             planning.void_output(out, self.factory, "x")
         out.refresh_from_db()
@@ -387,6 +395,60 @@ class RollsToSupportTests(PlanTestCase):
         planning.finish(job, self.factory)
         self.deliver_all()
         self.assertEqual(self.line.stage, Stage.DONE)
+
+
+class RowAnswerTests(PlanTestCase):
+    """What the factory says on the order row, beside the plan."""
+
+    def test_a_promised_date_is_not_a_run(self):
+        job = self.job()
+        planning.supply(self.line, self.factory, 1000, MON)
+        job.refresh_from_db()
+        self.assertEqual((job.qty, job.status, job.planned_date, job.runs.count()), (4000, "scheduled", MON, 0))
+        self.as_(self.factory)
+        self.assertEqual([x["id"] for x in self.client.get("/api/orders/plan/queue/").data["new"]], [job.id])
+        planning.delete_run(self.run_(job, SAT), self.factory)
+        self.assertEqual(self.status(job), "scheduled")  # the promise stands
+        self.assertEqual(self.ready(), 1000)
+
+    def test_all_in_stock_leaves_nothing_to_make(self):
+        job = self.job()
+        planning.supply(self.line, self.factory, 5000)
+        self.assertEqual((self.status(job), self.ready(), workflow.shortage(self.line)), ("cancelled", 5000, 0))
+
+    def test_the_last_roll_closes_a_row_that_is_not_on_the_plan(self):
+        job = self.job(100)
+        planning.record_produced(self.line, self.factory, 100, SAT)
+        self.assertEqual(self.status(job), "done")
+        job = self.job(100)
+        self.run_(job, SAT)
+        planning.record_produced(self.line, self.factory, 100, SAT)
+        self.assertEqual(self.status(job), "running")
+
+    def test_bought_and_demo_rows_stay_off_the_plan(self):
+        own = planning.create_without_order(self.factory, "79-36", 100, "انبار")
+        roll = self.job()
+        bought, demo = self.job(), self.job()
+        OrderLine.objects.filter(pk=bought.line_id).update(item="label")
+        OrderSheet.objects.filter(pk=demo.line.sheet_id).update(is_demo=True)
+        self.as_(self.factory)
+        url = "/api/orders/plan/"
+        self.assertEqual({x["id"] for x in self.client.get(url + "jobs/").data}, {own.id, roll.id})
+        self.assertEqual({x["id"] for x in self.client.get(url + "queue/").data["new"]}, {own.id, roll.id})
+        for j in (bought, demo):
+            self.assertEqual(self.client.post(f"{url}jobs/{j.id}/start/").status_code, 404)
+        bought.refresh_from_db()
+        with self.assertRaises(PermissionDenied):
+            planning.start(bought, self.factory)
+        with self.assertRaises(ValidationError):
+            self.run_(bought, SAT)
+
+    def test_shortage_waits_for_support(self):
+        job = self.job()
+        self.make(self.run_(job, SAT), 4000)
+        planning.finish(job, self.factory, "x", confirm=True)
+        self.assertEqual(self.todo(self.support), [["shortage"]])
+        self.assertEqual(self.todo(self.factory), [])
 
 
 class ShortageTests(PlanTestCase):
@@ -435,7 +497,7 @@ class ShortageTests(PlanTestCase):
 
 
 class MigrationTests(TransactionTestCase):
-    """0005 on jobs as the old code left them."""
+    """0009 on jobs as the old code left them."""
 
     def tearDown(self):
         ex = MigrationExecutor(connection)
@@ -443,9 +505,9 @@ class MigrationTests(TransactionTestCase):
 
     def test_old_jobs_become_runs(self):
         ex = MigrationExecutor(connection)
-        ex.migrate([("orders", "0004_production_runs")])
-        # Every app's latest state, with orders held at 0004.
-        targets = [n for n in ex.loader.graph.leaf_nodes() if n[0] != "orders"] + [("orders", "0004_production_runs")]
+        ex.migrate([("orders", "0008_production_runs")])
+        # Every app's latest state, with orders held at 0008.
+        targets = [n for n in ex.loader.graph.leaf_nodes() if n[0] != "orders"] + [("orders", "0008_production_runs")]
         apps = ex.loader.project_state(targets).apps
         Job, Out = apps.get_model("orders", "ProductionJob"), apps.get_model("orders", "JobOutput")
         Line = apps.get_model("orders", "OrderLine")
@@ -470,7 +532,7 @@ class MigrationTests(TransactionTestCase):
         queued = job("queued")
 
         ex = MigrationExecutor(connection)
-        ex.migrate([("orders", "0005_runs_from_jobs")])
+        ex.migrate([("orders", "0010_job_from_excel")])  # the tests read through today's models
 
         run = ProductionJob.objects.get(pk=mixed.pk).runs.get()
         self.assertEqual((run.date, run.machine_id, run.shift, run.sequence), (SAT, m.pk, "day", 3))
@@ -481,7 +543,7 @@ class MigrationTests(TransactionTestCase):
         self.assertEqual((led["produced"], led["outside_runs"], led["remaining"]), (31, 16, 69))
         self.assertEqual(JobOutput.objects.get(pk=n.pk).run.shift, "night")
         self.assertEqual({j.pk: j.status for j in ProductionJob.objects.all()},
-                         {mixed.pk: "running", nights.pk: "done", no_machine.pk: "queued",
+                         {mixed.pk: "running", nights.pk: "done", no_machine.pk: "scheduled",
                           stopped.pk: "cancelled", queued.pk: "queued"})
         self.assertEqual(ProductionJob.objects.get(pk=no_machine.pk).planned_date, SAT)
         self.assertEqual(Dispatch.objects.count(), 0)  # sends nothing by itself

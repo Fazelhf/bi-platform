@@ -6,7 +6,6 @@ exactly what the screens do.
 from __future__ import annotations
 
 from django.db import transaction
-from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -27,9 +26,10 @@ ROLE_LABEL = {
 }
 NEXT_STAGE = {Stage.SALES: Stage.SUPPORT, Stage.SUPPORT: Stage.CEO, Stage.CEO: Stage.EXECUTION}
 
-#: What a row is made of — what the submitter fills and a reviewer may adjust.
+#: What a row is made of — what the submitter fills.
 EDIT_FIELDS = (
-    "product", "product_label", "width_mm", "length_m", "grammage", "paper_type",
+    "item", "product", "product_label", "width_mm", "length_m", "height_mm", "label_rows",
+    "labels_per_roll", "grammage", "paper_type",
     "print_type", "print_text", "carton_type", "per_carton", "cartons", "rolls",
     "customer", "customer_name", "marketer", "marketer_name", "settlement",
     "priority", "due_date", "note",
@@ -50,6 +50,8 @@ def log(line, action, actor=None, as_role="", note="", changes=None, stage=None)
 
 
 def notify(users, actor, verb: str, message: str, sheet: OrderSheet) -> None:
+    if sheet.is_demo:  # a demo bothers nobody
+        return
     seen = set()
     rows = []
     for u in users:
@@ -78,6 +80,11 @@ def _set_stage(line: OrderLine, stage: str) -> None:
     line.save(update_fields=["stage", "stage_since", "updated_at"])
 
 
+def maker(line: OrderLine) -> str:
+    """Whose word it is for what انبار تهران does not have."""
+    return "پشتیبانی" if line.bought else "کارخانه"
+
+
 def stage_people(line: OrderLine) -> list:
     """Whose signature the row is waiting for."""
     if line.stage == Stage.SALES:
@@ -103,6 +110,37 @@ def acting_role(user, line: OrderLine) -> str | None:
     elif line.stage == Stage.CEO and roles.is_ceo(user):
         return ROLE_LABEL[Stage.CEO]
     return None
+
+
+def todo(line: OrderLine, hats: roles.Hats) -> list[str]:
+    """
+    What this row needs from this person, now — the one list behind «منتظر
+    من», the menu badge and the کارتابل.
+    """
+    if line.stage == Stage.REVISION:
+        return ["revise"] if line.sheet.created_by_id == hats.user.pk else []
+    if line.stage in REVIEW_STAGES:
+        return ["sign"] if acting_role(hats.user, line) else []
+    if line.stage != Stage.EXECUTION:
+        return []
+    out = []
+    for j in line.jobs.all():
+        if j.process != ProductionJob.Process.SLITTING or j.status not in ProductionJob.OPEN or not hats.supplies(line):
+            continue
+        if j.status == ProductionJob.Status.QUEUED:
+            out.append("supply")
+        elif sum(o.qty for o in j.outputs.all() if not o.voided_at) < j.qty:
+            out.append("make")
+    if hats.support and shortage(line):
+        out.append("shortage")
+    for d in line.dispatches.all():
+        if d.status != Dispatch.Status.READY:
+            continue
+        if d.release == Dispatch.Release.WAITING and hats.releases(line.sheet):
+            out.append("release")
+        elif d.release == Dispatch.Release.OK and hats.ships(d.source):
+            out.append("ship")
+    return list(dict.fromkeys(out))
 
 
 def _plain(v):
@@ -144,7 +182,7 @@ def apply_edits(line: OrderLine, data: dict) -> dict:
 
 def validate_line(line: OrderLine) -> None:
     errors = {}
-    if not (line.product_id or line.product_label or (line.width_mm and line.length_m)):
+    if not (line.product_id or line.product_label or (line.width_mm and (line.length_m or line.height_mm))):
         errors["product"] = "کالا را انتخاب کنید."
     if not line.rolls:
         errors["rolls"] = "تعداد رول را وارد کنید."
@@ -167,7 +205,7 @@ def submit(sheet: OrderSheet, user) -> list[OrderLine]:
     for line in lines:
         validate_line(line)
     if not sheet.number:
-        sheet.number = next_number("SO")
+        sheet.number = next_number("SO", demo=sheet.is_demo)
     manager = roles.sales_manager_for(sheet.created_by, sheet.channel)
     sheet.sales_manager = manager
     sheet.submitted_at = sheet.submitted_at or timezone.now()
@@ -192,7 +230,9 @@ def submit(sheet: OrderSheet, user) -> list[OrderLine]:
 
 @transaction.atomic
 def decide(line: OrderLine, user, action: str, note: str = "",
-           edits: dict | None = None, allocation: dict | None = None) -> OrderLine:
+           allocation: dict | None = None) -> OrderLine:
+    """Sign, return or reject — never change: a wrong quantity goes back to
+    the salesperson, so what is signed is what they wrote."""
     line = OrderLine.objects.select_for_update().select_related("sheet").get(pk=line.pk)
     if line.stage not in REVIEW_STAGES:
         raise ValidationError(f"ردیف {line.row} منتظر تأیید نیست.")
@@ -200,13 +240,6 @@ def decide(line: OrderLine, user, action: str, note: str = "",
     if not as_role:
         raise PermissionDenied(f"ردیف {line.row} منتظر امضای شما نیست.")
     stage = line.stage
-
-    if edits:
-        changes = apply_edits(line, edits)
-        if changes:
-            validate_line(line)
-            line.save()
-            log(line, A.EDITED, user, as_role, changes=changes)
 
     if action in ("reject", "revision") and not note.strip():
         raise ValidationError(f"ردیف {line.row}: دلیل را بنویسید.")
@@ -239,20 +272,19 @@ def decide(line: OrderLine, user, action: str, note: str = "",
 
 
 def _allocate(line: OrderLine, allocation: dict) -> None:
-    def n(k):
-        try:
-            return max(int(allocation.get(k) or 0), 0)
-        except (TypeError, ValueError):
-            raise ValidationError(f"ردیف {line.row}: مقدار نامعتبر است.")
-
-    if allocation:
-        line.qty_factory, line.qty_tehran, line.qty_produce = n("factory"), n("tehran"), n("produce")
-    total = line.qty_factory + line.qty_tehran + line.qty_produce
-    if total != line.rolls:
-        raise ValidationError(
-            f"ردیف {line.row}: جمع انبار کارخانه، انبار تهران و تولید ({total}) "
-            f"باید برابر تعداد سفارش ({line.rolls}) باشد."
-        )
+    """پشتیبانی's whole question: how many does انبار تهران have? The rest is
+    the factory's to answer — from its stock or from the line. Of a label or
+    a ribbon the rest is hers too, to buy in."""
+    raw = allocation.get("tehran")
+    if raw in (None, ""):
+        raise ValidationError(f"ردیف {line.row}: موجودی انبار تهران را مشخص کنید.")
+    try:
+        tehran = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError(f"ردیف {line.row}: مقدار نامعتبر است.")
+    if not 0 <= tehran <= line.rolls:
+        raise ValidationError(f"ردیف {line.row}: مقدار انبار تهران باید بین ۰ و {line.rolls} باشد.")
+    line.qty_tehran, line.qty_factory, line.qty_produce = tehran, 0, line.rolls - tehran
     line.save(update_fields=["qty_factory", "qty_tehran", "qty_produce", "updated_at"])
 
 
@@ -262,24 +294,46 @@ def _alloc_changes(line) -> dict:
 
 
 def execute(line: OrderLine, actor) -> None:
-    """The CEO signed: open a production job and the dispatches from stock."""
+    """The CEO signed: what Tehran has is ready; the rest is asked of the
+    factory — or of پشتیبانی, for what the factory does not make."""
     for source, qty in ((Source.FACTORY, line.qty_factory), (Source.TEHRAN, line.qty_tehran)):
         if qty:
-            Dispatch.objects.create(line=line, source=source, qty=qty)
-            log(line, A.READY, actor, "", f"{qty} رول از {Source(source).label}")
+            ready(line, source, qty, actor)
     if line.qty_produce:
-        job = ProductionJob.objects.create(
-            line=line, qty=line.qty_produce, number=next_number("MO"),
-        )
-        audit.log(actor, job, AuditLog.Action.CREATE, audit.snapshot(job))
-        log(line, A.JOB, actor, "", f"{job.number}: {job.qty} رول")
-        notify(roles.factory_users(), actor, "submitted",
-               f"دستور تولید {job.number}: {job.qty} رول {line.spec} — در صف برنامه‌ریزی.", line.sheet)
-    if line.qty_factory or line.qty_tehran:
-        notify(roles.support_users(), actor, "approved",
-               f"برگه سفارش {line.sheet.number} ردیف {line.row}: آماده ارسال از انبار.", line.sheet)
+        open_job(line, line.qty_produce, actor)
     notify([line.sheet.created_by], actor, "approved",
            f"برگه سفارش {line.sheet.number} ردیف {line.row} را مدیرعامل تأیید کرد.", line.sheet)
+
+
+def open_job(line: OrderLine, qty: int, actor) -> ProductionJob:
+    """Ask for `qty` rolls: of the factory, or of پشتیبانی for what is bought in."""
+    job = ProductionJob.objects.create(
+        line=line, qty=qty, number=next_number("PO" if line.bought else "MO", demo=line.sheet.is_demo),
+    )
+    audit.log(actor, job, AuditLog.Action.CREATE, audit.snapshot(job))
+    log(line, A.JOB, actor, "", f"{job.number}: {job.qty} رول")
+    ask = "در انبار تهران نیست؛ کی تأمین می‌شود؟" if line.bought \
+        else "چند رول در انبار دارید و بقیه کی تولید می‌شود؟"
+    notify(roles.suppliers(line), actor, "submitted",
+           f"سفارش {line.sheet.number} ردیف {line.row}: {job.qty} رول {line.spec} — {ask}", line.sheet)
+    return job
+
+
+def releasers(sheet: OrderSheet) -> list:
+    return [sheet.sales_manager] if sheet.sales_manager else roles.ceo_users()
+
+
+def ready(line: OrderLine, source: str, qty: int, actor, from_production=False) -> Dispatch:
+    """A load is ready: ask مدیر فروش whether it goes; the salesperson sees it too."""
+    d = Dispatch.objects.create(line=line, source=source, qty=qty, from_production=from_production)
+    where = Source(source).label + ((" (تأمین‌شده)" if line.bought else " (تولیدشده)") if from_production else "")
+    log(line, A.READY, actor, "", f"{qty} رول از {where}")
+    text = f"برگه {line.sheet.number} ردیف {line.row}: {qty} رول آماده ارسال از {where} ({line.customer_name})."
+    asked = releasers(line.sheet)
+    notify(asked, actor, "submitted", f"{text} ارسال شود؟", line.sheet)
+    if not roles.is_in(line.sheet.created_by, asked):
+        notify([line.sheet.created_by], actor, "approved", f"{text} منتظر تأیید مدیر فروش.", line.sheet)
+    return d
 
 
 @transaction.atomic
@@ -315,38 +369,85 @@ def _locked(d: Dispatch) -> Dispatch:
 
 
 def sent_up(line: OrderLine) -> int:
-    """Rolls already given to پشتیبانی for this row, from stock or production."""
-    return line.dispatches.exclude(status=Dispatch.Status.CANCELLED).aggregate(s=Sum("qty"))["s"] or 0
+    """Rolls already put up as loads for this row, from stock or production."""
+    return sum(d.qty for d in line.dispatches.all() if d.status != Dispatch.Status.CANCELLED)
 
 
 def shortage(line: OrderLine) -> int:
     """
     کسری — rolls ordered that nothing is going to supply: no open job, no
     load, not waived. While a job is open the answer is zero; it may still
-    make them.
+    make them. Reads whole relations, so a list can prefetch them.
     """
-    if line.stage != Stage.EXECUTION or line.jobs.filter(
-            process=ProductionJob.Process.SLITTING, status__in=ProductionJob.OPEN).exists():
+    if line.stage != Stage.EXECUTION or any(
+            j.process == ProductionJob.Process.SLITTING and j.status in ProductionJob.OPEN for j in line.jobs.all()):
         return 0
     return max(line.rolls - line.qty_waived - sent_up(line), 0)
 
 
-def _guard_dispatch(user):
-    if not roles.is_dispatcher(user):
-        raise PermissionDenied("ثبت ارسال با پشتیبانی است.")
+def _ships(user, d: Dispatch) -> bool:
+    return roles.Hats(user).ships(d.source)
+
+
+def _guard_dispatch(user, d: Dispatch):
+    if not _ships(user, d):
+        raise PermissionDenied("ارسال از انبار تهران با پشتیبانی است." if d.source == Source.TEHRAN
+                               else "ارسال از انبار کارخانه با کارخانه است.")
+    if d.status != Dispatch.Status.READY:
+        raise ValidationError("این محموله آماده ارسال نیست.")
+    if d.release != Dispatch.Release.OK:
+        raise ValidationError("مدیر فروش هنوز ارسال این محموله را تأیید نکرده است.")
+
+
+def _warehouse(d: Dispatch) -> str:
+    return "پشتیبانی" if d.source == Source.TEHRAN else "کارخانه"
+
+
+def _split(d: Dispatch, qty: int) -> None:
+    """`qty` goes on as this load; the rest stays a load of its own, on the
+    same permission."""
+    if qty < d.qty:
+        Dispatch.objects.create(
+            line=d.line, source=d.source, from_production=d.from_production, qty=d.qty - qty,
+            release=d.release, released_by=d.released_by, released_at=d.released_at)
+        d.qty = qty
+
+
+@transaction.atomic
+def release(d: Dispatch, user, ok: bool, note: str = "") -> Dispatch:
+    """مدیر فروش: «ارسال شود» — or «فعلاً نه», which can be turned round later."""
+    d = _locked(d)
+    sheet = d.line.sheet
+    if not roles.Hats(user).releases(sheet):
+        raise PermissionDenied("تأیید ارسال با مدیر فروش است.")
+    if d.status != Dispatch.Status.READY:
+        raise ValidationError(f"ردیف {d.line.row}: این محموله دیگر منتظر ارسال نیست.")
+    d.release = Dispatch.Release.OK if ok else Dispatch.Release.HELD
+    d.released_by, d.released_at = user, timezone.now()
+    d.hold_note = "" if ok else note[:300]
+    d.save()
+    what = f"{d.qty} رول از {d.get_source_display()}"
+    log(d.line, A.RELEASED if ok else A.HELD, user, "مدیر فروش", what + (f" · {note}" if note else ""))
+    where = f"برگه {sheet.number} ردیف {d.line.row}: {what} ({d.line.customer_name})"
+    if ok:
+        shippers = roles.support_users() if d.source == Source.TEHRAN else roles.factory_users()
+        notify(shippers, user, "submitted", f"{where} ارسال شود.", sheet)
+        notify([sheet.created_by], user, "approved", f"{where}: مدیر فروش ارسال را تأیید کرد.", sheet)
+    else:
+        notify([sheet.created_by], user, "revision",
+               f"{where}: مدیر فروش گفت فعلاً ارسال نشود" + (f" — {note}" if note else "."), sheet)
+    return d
 
 
 @transaction.atomic
 def plan_dispatch(d: Dispatch, user, date, note="", qty=None) -> Dispatch:
     """
-    پشتیبانی says when it leaves; the salesperson sees it on the row. With
+    The warehouse says when it leaves; the salesperson sees it on the row. With
     `qty` below the load, only that part is planned — the rest stays a load
     of its own, for its own date (ارسال در چند پارت).
     """
-    _guard_dispatch(user)
     d = _locked(d)
-    if d.status != Dispatch.Status.READY:
-        raise ValidationError("این محموله آماده ارسال نیست.")
+    _guard_dispatch(user, d)
     if not date:
         raise ValidationError("تاریخ ارسال را مشخص کنید.")
     if qty not in (None, ""):
@@ -356,21 +457,18 @@ def plan_dispatch(d: Dispatch, user, date, note="", qty=None) -> Dispatch:
             raise ValidationError("مقدار نامعتبر است.")
         if qty <= 0 or qty > d.qty:
             raise ValidationError(f"مقدار این پارت باید بین ۱ و {d.qty} باشد.")
-        if qty < d.qty:
-            Dispatch.objects.create(line=d.line, source=d.source, from_production=d.from_production,
-                                    qty=d.qty - qty)
-            d.qty = qty
+        _split(d, qty)
     d.planned_on = date
     if note:
         d.note = note
     d.save()
-    log(d.line, A.PLANNED, user, "پشتیبانی", f"{d.qty} رول — ارسال در {_jdate(date)}" + (f" · {note}" if note else ""))
+    log(d.line, A.PLANNED, user, _warehouse(d), f"{d.qty} رول — ارسال در {jdate(date)}" + (f" · {note}" if note else ""))
     notify([d.line.sheet.created_by], user, "approved",
-           f"برگه {d.line.sheet.number} ردیف {d.line.row}: ارسال {d.qty} رول در {_jdate(date)}.", d.line.sheet)
+           f"برگه {d.line.sheet.number} ردیف {d.line.row}: ارسال {d.qty} رول در {jdate(date)}.", d.line.sheet)
     return d
 
 
-def _jdate(d) -> str:
+def jdate(d) -> str:
     from apps.core import jalali
 
     y, m, dd = jalali.from_gregorian(d)
@@ -379,22 +477,16 @@ def _jdate(d) -> str:
 
 @transaction.atomic
 def ship(d: Dispatch, user, date, qty=None, carrier="", note="") -> Dispatch:
-    _guard_dispatch(user)
     d = _locked(d)
-    if d.status != Dispatch.Status.READY:
-        raise ValidationError("این محموله آماده ارسال نیست.")
+    _guard_dispatch(user, d)
     qty = int(qty or d.qty)
     if qty <= 0 or qty > d.qty:
         raise ValidationError(f"مقدار ارسال باید بین ۱ و {d.qty} باشد.")
-    if qty < d.qty:
-        # Part goes now; the rest stays ready on a row of its own.
-        Dispatch.objects.create(line=d.line, source=d.source, from_production=d.from_production,
-                                qty=d.qty - qty)
-        d.qty = qty
+    _split(d, qty)
     d.status = Dispatch.Status.SHIPPED
     d.shipped_on, d.carrier, d.note = date, carrier, note
     d.save()
-    log(d.line, A.SHIPPED, user, "پشتیبانی",
+    log(d.line, A.SHIPPED, user, _warehouse(d),
         f"{qty} رول از {d.get_source_display()}" + (f" · {carrier}" if carrier else ""))
     notify([d.line.sheet.created_by], user, "approved",
            f"برگه {d.line.sheet.number} ردیف {d.line.row}: {qty} رول ارسال شد.", d.line.sheet)
@@ -403,8 +495,8 @@ def ship(d: Dispatch, user, date, qty=None, carrier="", note="") -> Dispatch:
 
 @transaction.atomic
 def deliver(d: Dispatch, user, date, note="") -> Dispatch:
-    if not (roles.is_dispatcher(user) or d.line.sheet.created_by_id == user.pk):
-        raise PermissionDenied("ثبت تحویل با پشتیبانی یا کارشناس فروش است.")
+    if not (_ships(user, d) or d.line.sheet.created_by_id == user.pk):
+        raise PermissionDenied("ثبت تحویل با انبار فرستنده یا کارشناس فروش است.")
     d = _locked(d)
     if d.status != Dispatch.Status.SHIPPED:
         raise ValidationError("این محموله هنوز ارسال نشده است.")

@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { sales2Api, type CustomerDetail, type StatementEntry } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import MoneyInput from "@/components/MoneyInput.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import { apiError } from "@/components/crm/formError";
@@ -67,6 +68,7 @@ function openDoc(id: number, kind: string) {
         <p v-if="c.owner_name" class="text-xs text-slate-500 mt-1">کارشناس: {{ c.owner_name }}</p>
       </div>
       <div class="flex flex-wrap gap-2">
+        <ExcelButton what="customer" :params="{ id: c.id }" />
         <router-link :to="{ name: 'sales2-document-new', params: { kind: 'proforma' }, query: { customer: c.id } }" class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-600">+ پیش‌فاکتور</router-link>
         <router-link :to="{ name: 'sales2-document-new', params: { kind: 'invoice' }, query: { customer: c.id } }" class="rounded-xl px-3 py-2 text-sm bg-panel text-white">+ فاکتور</router-link>
         <router-link :to="{ name: 'sales2-receipts', query: { customer: c.id, new: 1 } }" class="rounded-xl px-3 py-2 text-sm bg-slate-100 text-slate-600">+ دریافت</router-link>

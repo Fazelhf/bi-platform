@@ -7,6 +7,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { sales2Api, type Grade, type GradePart, type GradeRow } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import { apiError } from "@/components/crm/formError";
@@ -79,6 +80,7 @@ const bar = (v: number) => (v >= 75 ? "bg-emerald-500" : v >= 50 ? "bg-sky-500" 
         <button v-for="g in ['SP', 'A', 'B', 'C']" :key="g" class="rounded-full px-3 py-1" :class="filter === g ? 'bg-panel text-white' : GRADE_CLS[g]" @click="filter = g as Grade">{{ g }} {{ FA.format(counts[g]) }}</button>
         <button class="rounded-full px-3 py-1" :class="filter === 'differs' ? 'bg-panel text-white' : 'bg-slate-100 text-slate-600'" @click="filter = 'differs'">مغایر با پیشنهاد</button>
       </div>
+      <ExcelButton what="grades" :params="{ q: q.trim(), filter }" />
     </div>
 
     <p class="text-xs text-slate-500 px-1">

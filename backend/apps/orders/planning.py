@@ -11,7 +11,11 @@ Views check the request's shape and call in here. Three things hold always:
   shipping, cancelling) locks the order row first — `workflow.lock_line` —
   then the job, then reads.
 * **Rolls are handed over once.** `_hand_over` compares what was made with
-  what was already given to پشتیبانی and passes on the difference only.
+  what was already put up as loads and passes on the difference only; مدیر
+  فروش then says of each load whether it goes.
+
+A label or a ribbon is bought in by پشتیبانی, not made: the same job and the
+same recording, on the order row only — never on the plan (`on_plan`).
 
 See docs/production-planning-design.md.
 """
@@ -30,9 +34,11 @@ from apps.core.models import AuditLog
 from apps.orders import roles
 from apps.orders.models import (
     Dispatch, JobOutput, LineEvent, OrderLine, PlanSetting, ProductionJob,
-    ProductionRun, Source, Stage, next_number,
+    ProductionRun, Source, Stage, bought_q, next_number,
 )
-from apps.orders.workflow import lock_line, log, notify, refresh_done, shortage
+from apps.orders.workflow import (
+    jdate, lock_line, log, maker, notify, open_job, ready, refresh_done, releasers, shortage,
+)
 from apps.production.models import DimMachine, Shift
 
 A = LineEvent.Action
@@ -71,6 +77,28 @@ def guard(user, duty: str) -> None:
         raise PermissionDenied(f"«{DUTIES[duty]}» برای شما باز نیست.")
 
 
+def _guard_job(user, job, duty: str) -> None:
+    """The factory's duty on a roll; پشتیبانی's on what is bought in."""
+    if job.line_id and job.line.bought:
+        if not roles.is_support(user):
+            raise PermissionDenied("تأمین لیبل و ریبون با مدیر پشتیبانی است.")
+    else:
+        guard(user, duty)
+
+
+def on_plan():
+    """The jobs برنامه تولید is about: not what is bought in, nor demo sheets."""
+    return ProductionJob.objects.exclude(bought_q("line__")).exclude(line__sheet__is_demo=True)
+
+
+PLAN_STATUS = {S.QUEUED: "در صف برنامه‌ریزی", S.SCHEDULED: "برنامه‌ریزی شد"}
+
+
+def status_label(job) -> str:
+    """In the plan's words; the order row has its own (`status_label` there)."""
+    return PLAN_STATUS.get(job.status) or job.get_status_display()
+
+
 def event_label(event, action="") -> str:
     if event in LineEvent.Action.values:
         return str(A(event).label)
@@ -102,7 +130,7 @@ def _record(job, user, action, text, changes=None) -> None:
     """The audit log always; the order row's own history when there is one."""
     audit.log(user, job, AuditLog.Action.UPDATE, {"event": str(action), "text": text, **(changes or {})})
     if job.line_id:
-        log(job.line, action, user, "کارخانه", f"{job}: {text}" if text else str(job))
+        log(job.line, action, user, maker(job.line), f"{job}: {text}" if text else str(job))
 
 
 def _set_status(job, user, status, action, text="", **fields) -> None:
@@ -232,6 +260,8 @@ def add_run(job, user, date, machine, shift=Shift.DAY, sequence=0, target_qty=No
     guard(user, "edit")
     job = _lock(job.pk)
     _open(job)
+    if job.line_id and job.line.bought:
+        raise ValidationError("لیبل و ریبون در کارخانه تولید نمی‌شود.")
     _check_machine(job, machine)
     _check_free(job, date, machine, shift)
     _check_target(target_qty)
@@ -284,7 +314,7 @@ def delete_run(run, user) -> None:
         raise ValidationError("نوبتی که سابقه‌ی تولید دارد حذف نمی‌شود.")
     where, gone = _where(run), audit.snapshot(run)
     run.delete()
-    if job.status == S.SCHEDULED and not job.runs.exists():
+    if job.status == S.SCHEDULED and not job.planned_date and not job.runs.exists():
         _set_status(job, user, S.QUEUED, A.SCHEDULED, f"حذف نوبت {where}")
     else:
         _record(job, user, A.SCHEDULED, f"حذف نوبت {where}", {"deleted": gone})
@@ -356,12 +386,14 @@ def create_print(line, user, qty=None, **data) -> ProductionJob:
     line = lock_line(line.pk)
     if line.stage != Stage.EXECUTION:
         raise ValidationError("این سفارش در حال اجرا نیست.")
+    if line.bought:
+        raise ValidationError("لیبل و ریبون در کارخانه تولید نمی‌شود.")
     if line.jobs.filter(process=P.PRINT, status__in=ProductionJob.OPEN).exists():
         raise ValidationError("این سفارش برنامه‌ی چاپ باز دارد.")
     job = ProductionJob(line=line, process=P.PRINT, qty=qty or 0)
     _fill(job, {"print_design": line.print_text, **{k: v for k, v in data.items() if k not in ("title", "customer_name")}})
     _check_job(job)
-    job.number = next_number("MO")
+    job.number = next_number("MO", demo=line.sheet.is_demo)
     job.save()
     audit.log(user, job, AuditLog.Action.CREATE, audit.snapshot(job))
     log(line, A.JOB, user, "کارخانه", f"{job}: چاپ {job.qty} متر")
@@ -408,8 +440,74 @@ def create_without_order(user, title, qty, reason, process=P.SLITTING, **data) -
 # -- making -----------------------------------------------------------------
 
 @transaction.atomic
+def supply(line: OrderLine, user, stock: int = 0, ready_by=None) -> OrderLine:
+    """
+    The factory's one answer to a signed row: «`stock` رول در انبار داریم،
+    بقیه تا `ready_by` تولید می‌شود». The stock becomes a load at once; the
+    rest carries its date (`planned_date`) — a promise, not a نوبت. Sent
+    again later, it moves the date or adds stock that turned up.
+
+    پشتیبانی answers the same for a label or a ribbon: how many are in hand
+    (they go out from انبار تهران), and by when the rest is bought.
+    """
+    job = _row_job(line)
+    _guard_job(user, job, "record")
+    job = _lock(job.pk)
+    _open(job)
+    line = job.line
+    made = "تأمین می‌شود" if line.bought else "تولید می‌شود"
+    store = Source.TEHRAN if line.bought else Source.FACTORY
+    left = job.qty - job.produced
+    if left <= 0:
+        raise ValidationError(f"ردیف {line.row}: چیزی نمانده است؛ فقط پایان آن را ثبت کنید.")
+    if not 0 <= stock <= left:
+        raise ValidationError(f"ردیف {line.row}: موجودی انبار باید بین ۰ و {left} باشد.")
+    rest = left - stock
+    if rest and not ready_by:
+        raise ValidationError(f"ردیف {line.row}: {rest} رول دیگر کی {made}؟ تاریخ را مشخص کنید.")
+
+    before = audit.snapshot(job)
+    said = []
+    if stock:
+        field = "qty_tehran" if line.bought else "qty_factory"
+        setattr(line, field, getattr(line, field) + stock)
+        line.qty_produce = max(line.qty_produce - stock, 0)
+        line.save(update_fields=["qty_factory", "qty_tehran", "qty_produce", "updated_at"])
+        job.qty -= stock
+        said.append(f"{stock} رول در {store.label}")
+    if rest:
+        job.planned_date = ready_by
+        if job.status == S.QUEUED:
+            job.status = S.SCHEDULED
+        said.append(f"{rest} رول تا {jdate(ready_by)} {made}")
+    elif job.produced:
+        job.status, job.finished_at, job.finished_by = S.DONE, timezone.now(), user
+    else:
+        job.status = S.CANCELLED
+        job.note = job.cancel_reason = f"همه از {store.label}"
+    job.save()
+    text = "؛ ".join(said)
+    audit.log(user, job, AuditLog.Action.UPDATE,
+              {"event": str(A.SUPPLIED), "text": text, **audit.diff(before, audit.snapshot(job))})
+    log(line, A.SUPPLIED, user, maker(line), text)
+    if rest:
+        notify([line.sheet.created_by, *releasers(line.sheet)], user, "approved",
+               f"برگه {line.sheet.number} ردیف {line.row}: {text}.", line.sheet)
+    if stock:
+        ready(line, store, stock, user)
+    return line
+
+
+def _row_job(line: OrderLine) -> ProductionJob:
+    job = line.jobs.filter(process=P.SLITTING, status__in=ProductionJob.OPEN).first()
+    if job is None:
+        raise ValidationError("این ردیف چیزی برای تأمین ندارد." if line.bought else "این ردیف تولید باز ندارد.")
+    return job
+
+
+@transaction.atomic
 def start(job, user) -> ProductionJob:
-    guard(user, "record")
+    _guard_job(user, job, "record")
     job = _lock(job.pk)
     if job.status not in (S.QUEUED, S.SCHEDULED):
         raise ValidationError("این برنامه تولید قابل شروع نیست.")
@@ -421,13 +519,13 @@ def start(job, user) -> ProductionJob:
 def add_output(job, user, qty: int, date=None, shift="", note="", run=None,
                client_key=None, confirm=False) -> JobOutput:
     """
-    Record what was made, and give it to پشتیبانی at once.
+    Record what was made, and put it up as a load at once.
 
     With `run`, the day and shift are the run's. Without it, the entry joins
     the job's only run of that day (and shift, if named), or stands alone.
     Never creates a run, never closes the job.
     """
-    guard(user, "record")
+    _guard_job(user, job, "record")
     job = _lock(job.pk)
     if client_key:
         again = JobOutput.objects.filter(client_key=client_key).first()
@@ -448,6 +546,8 @@ def add_output(job, user, qty: int, date=None, shift="", note="", run=None,
         run = same[0] if len(same) == 1 else None
     if run is not None:
         date, shift = run.date, run.shift
+    if job.line_id and job.line.bought and qty > job.qty - job.produced:
+        raise ValidationError(f"بیش از مانده ({max(job.qty - job.produced, 0)} رول) است.")
     _check_over(job, qty, confirm)
 
     out = JobOutput.objects.create(
@@ -464,14 +564,21 @@ def add_output(job, user, qty: int, date=None, shift="", note="", run=None,
     return out
 
 
+@transaction.atomic
 def record_produced(line: OrderLine, user, qty: int, date, note="", **kw) -> OrderLine:
-    """The factory says «تولید شد» on the order row itself. Same rules, same
-    record — only the job is found from the row."""
-    guard(user, "record")
-    job = line.jobs.filter(process=P.SLITTING, status__in=ProductionJob.OPEN).first()
-    if job is None:
-        raise ValidationError("این ردیف تولید باز ندارد.")
+    """
+    «تولید شد» on the order row itself — or «رسید» for what پشتیبانی bought
+    in. Same rules, same record; only the job is found from the row.
+
+    A job with no نوبت is followed from its row alone, so there the last roll
+    closes it. One on برنامه تولید waits for «پایان تولید».
+    """
+    job = _row_job(line)
     add_output(job, user, qty, date, note=note, **kw)
+    job = _lock(job.pk)
+    if job.status == S.RUNNING and job.produced >= job.qty and not job.runs.exists():
+        _set_status(job, user, S.DONE, A.PRODUCED, f"{job.produced} {job.unit}",
+                    finished_at=timezone.now(), finished_by=user)
     return line
 
 
@@ -479,7 +586,7 @@ def record_produced(line: OrderLine, user, qty: int, date, note="", **kw) -> Ord
 def void_output(out, user, reason) -> JobOutput:
     """Take an entry back. Its rolls leave the loads still waiting to ship;
     if they have already shipped, it cannot be taken back."""
-    guard(user, "manage")
+    _guard_job(user, out.job, "manage")
     reason = _reason(reason, "دلیل ابطال را بنویسید.")
     job = _lock(out.job_id)
     out = JobOutput.objects.select_for_update().get(pk=out.pk)
@@ -502,7 +609,7 @@ def finish(job, user, note="", confirm=False) -> ProductionJob:
     «پایان تولید»: every run of the job goes green. Reaching zero never does
     this by itself. With something left it takes a yes and a reason.
     """
-    guard(user, "manage")
+    _guard_job(user, job, "manage")
     job = _lock(job.pk)
     _open(job)
     made = job.produced
@@ -525,7 +632,7 @@ def finish(job, user, note="", confirm=False) -> ProductionJob:
 @transaction.atomic
 def reopen(job, user, reason) -> ProductionJob:
     """Undo a mistaken «پایان» — unless the rest was settled some other way."""
-    guard(user, "manage")
+    _guard_job(user, job, "manage")
     reason = _reason(reason, "دلیل بازگشایی را بنویسید.")
     job = _lock(job.pk)
     if job.status != S.DONE:
@@ -544,8 +651,8 @@ def reopen(job, user, reason) -> ProductionJob:
 @transaction.atomic
 def cancel_job(job, user, note) -> ProductionJob:
     """Stop the job. What it already made is real and stays on its way."""
-    if not (can(user, "manage") or roles.is_ceo(user)):
-        raise PermissionDenied("اجازه‌ی لغو برنامه تولید را ندارید.")
+    if not roles.is_ceo(user):
+        _guard_job(user, job, "manage")
     note = _reason(note, "دلیل لغو را بنویسید.")
     job = _lock(job.pk)
     _open(job)
@@ -556,7 +663,7 @@ def cancel_job(job, user, note) -> ProductionJob:
     return job
 
 
-# -- the rolls' way to پشتیبانی ---------------------------------------------
+# -- the rolls' way to the customer -----------------------------------------
 
 def _counts(line: OrderLine) -> tuple[int, int, int]:
     """(made, handed over, the most production may hand over) for a row."""
@@ -571,9 +678,10 @@ def _counts(line: OrderLine) -> tuple[int, int, int]:
 
 def _hand_over(job, user) -> int:
     """
-    Give پشتیبانی what was made and not given yet — of every job of the row,
-    cancelled ones too. Surplus beyond the order is not sent. Joins the load
-    that is still waiting without a date, so ten entries are not ten loads.
+    Put up as a load what was made and not put up yet — of every job of the
+    row, cancelled ones too — and مدیر فروش is asked whether it goes. Surplus
+    beyond the order is not sent. Always a load of its own: one already asked
+    about must not grow under the answer.
     """
     line = job.line
     if line is None or job.process != P.SLITTING or line.stage != Stage.EXECUTION:
@@ -582,16 +690,7 @@ def _hand_over(job, user) -> int:
     qty = min(made, cap) - handed
     if qty <= 0:
         return 0
-    load = line.dispatches.select_for_update().filter(
-        from_production=True, status=Dispatch.Status.READY, planned_on__isnull=True).first()
-    if load:
-        load.qty += qty
-        load.save(update_fields=["qty", "updated_at"])
-    else:
-        Dispatch.objects.create(line=line, source=Source.FACTORY, from_production=True, qty=qty)
-    log(line, A.READY, user, "", f"{qty} رول تولیدشده در انبار کارخانه")
-    notify(roles.support_users() + [line.sheet.created_by], user, "approved",
-           f"{job} تولید شد: {qty} رول آماده ارسال ({line.customer_name}).", line.sheet)
+    ready(line, Source.TEHRAN if line.bought else Source.FACTORY, qty, user, from_production=True)
     return qty
 
 
@@ -632,7 +731,7 @@ def _tell_shortage(job, user) -> None:
     if short:
         log(line, A.SHORTAGE, user, "", f"{short} رول")
         notify(roles.support_users(), user, "submitted",
-               f"برگه {line.sheet.number} ردیف {line.row}: {short} رول کسری تولید — منتظر تصمیم شما.", line.sheet)
+               f"برگه {line.sheet.number} ردیف {line.row}: {short} رول کسری {'تأمین' if line.bought else 'تولید'} — منتظر تصمیم شما.", line.sheet)
 
 
 @transaction.atomic
@@ -652,15 +751,12 @@ def resolve_shortage(line, user, action: str, qty=None, source=None, note="") ->
     if qty <= 0 or qty > short:
         raise ValidationError(f"مقدار باید بین ۱ و {short} باشد.")
     if action == "produce":
-        job = ProductionJob.objects.create(line=line, qty=qty, number=next_number("MO"))
-        audit.log(user, job, AuditLog.Action.CREATE, audit.snapshot(job))
-        text = f"{qty} رول دوباره به تولید رفت ({job})"
-        notify(roles.factory_users(), user, "submitted",
-               f"برنامه تولید {job}: {qty} رول {line.spec} (کسری) — در صف برنامه‌ریزی.", line.sheet)
+        job = open_job(line, qty, user)
+        text = f"{qty} رول دوباره به {'تأمین' if line.bought else 'تولید'} رفت ({job})"
     elif action == "stock":
         if source not in Source.values:
             raise ValidationError("انبار را انتخاب کنید.")
-        Dispatch.objects.create(line=line, source=source, qty=qty)
+        ready(line, source, qty, user)
         text = f"{qty} رول از {Source(source).label}"
     elif action == "waive":
         note = _reason(note, "دلیل پذیرش کسری را بنویسید.")

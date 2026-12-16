@@ -79,7 +79,8 @@ def _write_table(ws, columns, rows, start_row=1, total_row=None):
             cell.border = BORDER
             fmt = FORMATS.get(col.get("fmt", "text"))
             if fmt and isinstance(value, (int, float)):
-                cell.number_format = fmt
+                # A list of شاخص‌ها holds ریال and درصد in one column: `_fmt`.
+                cell.number_format = FORMATS.get(row.get("_fmt"), fmt)
                 cell.alignment = Alignment(horizontal="left")
             if i % 2:
                 cell.fill = BAND_FILL

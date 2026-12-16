@@ -1,5 +1,5 @@
 """
-What the move to production runs (orders 0004 and 0005) meets in this
+What the move to production runs (orders 0008 and 0009) meets in this
 database. Reads only, and only columns that exist on both sides of the
 migration — run it before, keep the output, run it again after: the totals
 at the top must be the same.
@@ -43,7 +43,7 @@ class Command(BaseCommand):
         dup = ProductionJob.objects.filter(status__in=OPEN).order_by().values("line_id") \
             .annotate(n=Count("id")).filter(n__gt=1).values_list("line_id", flat=True)
         self.section("ردیف‌های با بیش از یک برنامه‌ی باز — جلوی مهاجرت را می‌گیرد", [f"ردیف {x}" for x in dup])
-        self.section("برنامه‌های تاریخ‌دار بدون خط — به صف برمی‌گردند",
+        self.section("برنامه‌های تاریخ‌دار بدون خط — تاریخ، موعد می‌ماند و نوبتی ساخته نمی‌شود",
                      [name(j) for j in jobs.values() if j["planned_date"] and not j["machine_id"]])
         self.section("برنامه‌های لغوشده‌ای که تولید دارند",
                      [name(j) for j in jobs.values() if j["status"] == "cancelled" and made[j["id"]]])
@@ -71,7 +71,7 @@ class Command(BaseCommand):
         def row(x):
             return f"{x['sheet__number']} ردیف {x['row']}"
 
-        self.section("تولیدشده ولی هنوز تحویل پشتیبانی نشده — با ثبت یا پایان بعدی تحویل می‌شود",
+        self.section("تولیدشده ولی هنوز آماده‌ی ارسال نشده — با ثبت یا پایان بعدی آماده می‌شود",
                      [f"{row(x)}: {by_line[i] - from_prod.get(i, 0)} رول" for i, x in lines.items()
                       if by_line[i] > from_prod.get(i, 0)])
         self.section("سفارش‌های در حال اجرا که کسری‌شان تازه دیده می‌شود",

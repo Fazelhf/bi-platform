@@ -24,7 +24,7 @@ from apps.core import audit, jalali
 from apps.core.models import JALALI_MONTHS, AuditLog, PeriodKind
 from apps.orders import plan_excel, planning, roles, workflow
 from apps.orders.models import (
-    JobOutput, OrderLine, PlanOption, PlanSetting, ProductionJob, ProductionRun, Stage,
+    JobOutput, OrderLine, PlanOption, PlanSetting, ProductionJob, ProductionRun, Stage, bought_q,
 )
 from apps.orders.views import PlanAccess, _d, visible_sheets
 from apps.production.models import DimMachine, FactPrintColor, FactProduction, Shift
@@ -118,7 +118,7 @@ def _run_fields(data) -> dict:
 
 def jobs_for(user):
     """Jobs this person may see: everyone's, or only their own orders'."""
-    qs = ProductionJob.objects.select_related("line", "line__sheet", "paper", "carton").prefetch_related(
+    qs = planning.on_plan().select_related("line", "line__sheet", "paper", "carton").prefetch_related(
         Prefetch("runs", queryset=ProductionRun.objects.select_related("machine")),
         Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by", "voided_by", "run")),
     )
@@ -132,7 +132,7 @@ def job_brief(j: ProductionJob, led: dict | None = None) -> dict:
     line = j.line if j.line_id else None
     return {
         "id": j.id, "number": j.number, "plan_no": j.plan_no, "process": j.process, "unit": j.unit,
-        "status": j.status, "status_label": j.get_status_display(),
+        "status": j.status, "status_label": planning.status_label(j),
         "qty": j.qty, "produced": led["produced"], "remaining": led["remaining"], "over": led["over"],
         "unmeasured": led["unmeasured"], "from_excel": bool(j.excel_key),
         "title": (line.spec if line else j.title), "customer_name": line.customer_name if line else j.customer_name,
@@ -142,6 +142,8 @@ def job_brief(j: ProductionJob, led: dict | None = None) -> dict:
         "priority": line.priority if line else "normal",
         "priority_label": line.get_priority_display() if line else "",
         "due_date": _d(line.due_date) if line else None,
+        # By when the factory said, on the order row, that it is made.
+        "promised": _d(j.planned_date) if line else None,
         "paper": j.paper_id, "paper_name": j.paper.name if j.paper_id else "",
         "carton": j.carton_id, "carton_name": j.carton.name if j.carton_id else "",
         # What the order itself says, until the planner picks from the lists.
@@ -169,7 +171,7 @@ def job_detail(pk, user) -> dict:
     led = planning.ledger(j)
     history = AuditLog.objects.filter(
         model_label="orders.ProductionJob", object_id=str(j.pk)).select_related("user").order_by("-id")[:200]
-    twins = ProductionJob.objects.filter(plan_no=j.plan_no).exclude(pk=j.pk).exclude(
+    twins = planning.on_plan().filter(plan_no=j.plan_no).exclude(pk=j.pk).exclude(
         line__sheet_id=j.line.sheet_id if j.line_id else None) if j.plan_no else []
     return {
         **job_brief(j, led),
@@ -300,7 +302,7 @@ class QueueView(Base):
         new.sort(key=lambda j: (rank.get(j["priority"], 2), j["due_date"] or "9999", j["id"]))
         out = {"new": new, "rest": rest, "short": [], "orders": []}
 
-        lines = OrderLine.objects.filter(stage=Stage.EXECUTION).select_related("sheet")
+        lines = OrderLine.objects.filter(stage=Stage.EXECUTION, sheet__is_demo=False).exclude(bought_q()).select_related("sheet")
         if not roles.sees_everything(user):
             lines = lines.filter(sheet__in=visible_sheets(user))
         if process == P.SLITTING:
@@ -329,7 +331,7 @@ class RunListView(Base):
 
     def get(self, request):
         p, user = request.query_params, request.user
-        runs = ProductionRun.objects.filter(job__process=_process(request))
+        runs = ProductionRun.objects.filter(job__in=planning.on_plan().filter(process=_process(request)))
         if p.get("q"):
             for word in p["q"].split():
                 runs = runs.filter(
@@ -361,21 +363,25 @@ class RunListView(Base):
         return Response({"runs": [r for _, r in rows], "jobs": jobs, "capped": len(keep) == 1000})
 
 
+def _run(request, pk) -> ProductionRun:
+    return get_object_or_404(ProductionRun.objects.select_related("job"), pk=pk, job__in=jobs_for(request.user))
+
+
 class RunView(Base):
     def patch(self, request, pk):
-        run = get_object_or_404(ProductionRun, pk=pk)
+        run = _run(request, pk)
         seen = parse_datetime(request.data["seen_at"]) if request.data.get("seen_at") else None
         planning.update_run(run, request.user, seen_at=seen, **_run_fields(request.data))
         return Response(job_detail(run.job_id, request.user))
 
     def delete(self, request, pk):
-        planning.delete_run(get_object_or_404(ProductionRun, pk=pk), request.user)
+        planning.delete_run(_run(request, pk), request.user)
         return Response(status=204)
 
 
 class RunOutputView(Base):
     def post(self, request, pk):
-        run = get_object_or_404(ProductionRun.objects.select_related("job"), pk=pk)
+        run = _run(request, pk)
         d = request.data
         planning.add_output(run.job, request.user, _int(d.get("qty")), run=run, note=d.get("note", ""),
                             client_key=_uuid(d.get("client_key")), confirm=d.get("confirm") is True)
@@ -384,7 +390,7 @@ class RunOutputView(Base):
 
 class OutputVoidView(Base):
     def post(self, request, pk):
-        out = get_object_or_404(JobOutput, pk=pk)
+        out = get_object_or_404(JobOutput, pk=pk, job__in=jobs_for(request.user))
         planning.void_output(out, request.user, request.data.get("note"))
         return Response(job_detail(out.job_id, request.user))
 
@@ -416,17 +422,17 @@ class JobView(Base):
         return Response(job_detail(pk, request.user))
 
     def patch(self, request, pk):
-        planning.update_job(get_object_or_404(ProductionJob, pk=pk), request.user, **_job_fields(request.data))
+        planning.update_job(get_object_or_404(jobs_for(request.user), pk=pk), request.user, **_job_fields(request.data))
         return Response(job_detail(pk, request.user))
 
     def delete(self, request, pk):
-        planning.delete_job(get_object_or_404(ProductionJob, pk=pk), request.user)
+        planning.delete_job(get_object_or_404(jobs_for(request.user), pk=pk), request.user)
         return Response(status=204)
 
 
 class JobActionView(Base):
     def post(self, request, pk, action):
-        job, d, u = get_object_or_404(ProductionJob, pk=pk), request.data, request.user
+        job, d, u = get_object_or_404(jobs_for(request.user), pk=pk), request.data, request.user
         note, yes = d.get("note", "") or "", d.get("confirm") is True
         if action == "runs":
             f = _run_fields(d)

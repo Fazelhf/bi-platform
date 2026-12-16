@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { sales2Api, type DashDetail, type DashParams } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import { useMoney } from "@/composables/useMoney";
 import { faNum, faPct } from "./options";
+import { useScrollLock } from "./state";
 
 /**
  * The detail of one section, opened from its chart: click «مشتری جدید» for a
@@ -57,20 +59,22 @@ function sortBy(t: number, key: string) {
 const total = computed(() => d.value?.tables.reduce((n, t) => n + t.rows.length, 0) ?? 0);
 
 function onKey(e: KeyboardEvent) { if (e.key === "Escape") emit("close"); }
-onMounted(() => { window.addEventListener("keydown", onKey); document.body.style.overflow = "hidden"; });
-onBeforeUnmount(() => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; });
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+useScrollLock();
 </script>
 
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-50 flex justify-start bg-slate-900/45" @click.self="emit('close')">
-      <aside class="drawer h-full w-full max-w-3xl bg-canvas shadow-2xl flex flex-col">
+      <aside class="drawer h-full w-full max-w-5xl bg-canvas shadow-2xl flex flex-col">
         <header class="p-4 sm:p-5 border-b border-slate-200 flex items-start gap-3">
           <button class="shrink-0 h-9 px-3 rounded-xl bg-surface border border-slate-200 hover:bg-slate-50 text-sm" @click="emit('close')">→ بازگشت</button>
           <div class="min-w-0 flex-1">
             <h2 class="font-extrabold text-ink truncate">{{ d?.title ?? "…" }}<template v-if="repName"> · {{ repName }}</template></h2>
             <p class="text-xs text-slate-500 mt-0.5">{{ scope }}</p>
           </div>
+          <ExcelButton what="detail" :params="{ ...params, metric }" />
           <button v-if="repName" class="shrink-0 h-9 px-3 rounded-xl bg-panel text-white text-xs hover:opacity-90" @click="emit('card')">کارنامه‌ی کامل کارشناس</button>
         </header>
 

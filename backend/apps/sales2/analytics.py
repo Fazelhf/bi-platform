@@ -584,7 +584,7 @@ def available_months() -> list[dict]:
 def invoice_list(rng: Range, channel: str = "all", rep: int | None = None,
                  province: int | None = None, day: date | None = None,
                  weekday: int | None = None, product: str = "", category: str = "",
-                 limit: int = 300) -> dict:
+                 limit: int | None = 300) -> dict:
     """
     The invoices behind any figure on the dashboards — a day of the calendar,
     a product of the treemap, a کارشناس — so every number opens onto the
@@ -639,7 +639,8 @@ DETAIL_TITLES = {
 
 
 def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None,
-           province: int | None = None) -> dict:
+           province: int | None = None, full: bool = False) -> dict:
+    """`full`: every row, for a file — the drawer draws only the first few hundred."""
     start, end = rng.start, rng.end
     invs = _invoices(start, end, channel, rep, province)
     out: dict = {"metric": metric, "title": DETAIL_TITLES.get(metric, "جزئیات"), "summary": [], "tables": []}
@@ -732,7 +733,7 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
                                    "kind": "money"})
         out["tables"].append({"title": "مانده‌ی مشتریان (طبق مطالبات)", "columns": [
             _col("customer", "مشتری", "customer"), _col("left_rial", "مانده", "money"),
-            _col("old_rial", "بیش از سه ماه", "money")], "rows": open_rows[:300]})
+            _col("old_rial", "بیش از سه ماه", "money")], "rows": open_rows[:None if full else 300]})
 
     elif metric == "products":
         rows = [{"category": _cat(r["product__category__name_fa"]), "product": r["product_name"],
@@ -765,7 +766,7 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
                  "rep": a["owner__full_name_fa"] or "", "kind": Activity.Kind(a["kind"]).label,
                  "result": Activity.Result(a["result"]).label if a["result"] else "", "note": a["note"]}
                 for a in qs.distinct().order_by("-at").values("at", "customer_id", "customer__name_fa",
-                                                               "owner__full_name_fa", "kind", "result", "note")[:400]]
+                                                               "owner__full_name_fa", "kind", "result", "note")[:None if full else 400]]
         ok = sum(1 for r in rows if r["result"] == Activity.Result.SUCCESS.label)
         out["summary"] = [{"label": "تعداد تماس", "value": len(rows), "kind": "num"},
                           {"label": "تماس موفق", "value": _pct(ok, len(rows)), "kind": "pct"}]
@@ -774,7 +775,7 @@ def detail(metric: str, rng: Range, channel: str = "all", rep: int | None = None
             _col("kind", "نوع"), _col("result", "نتیجه"), _col("note", "یادداشت")], "rows": rows})
 
     else:  # invoices
-        lst = invoice_list(rng, channel, rep, province)
+        lst = invoice_list(rng, channel, rep, province, limit=None if full else 300)
         out["metric"] = "invoices"
         out["summary"] = [{"label": "تعداد فاکتور", "value": lst["count"], "kind": "num"},
                           {"label": "فروش خالص", "value": lst["net_rial"], "kind": "money"},

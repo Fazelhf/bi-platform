@@ -27,6 +27,7 @@ class Department(models.TextChoices):
 
     NONE = "", "— (no data-entry section)"
     PRODUCTION = "production", "تولید"
+    SUPPORT = "support", "پشتیبانی"
     SALES_ORG = "sales_org", "فروش بانکی"
     SALES_TEAM = "sales_team", "فروش همکار"
     SALES_B2B = "sales_b2b", "فروش B2B"
@@ -64,6 +65,8 @@ class User(AbstractUser):
     # a transparent background, resized by the client). Printed under what
     # they sign — order forms first, other papers later.
     signature_image = models.TextField(blank=True)
+    #: Off: kept on file, printed nowhere. Both are مدیر سامانه's to set.
+    signature_active = models.BooleanField(default=True)
     last_seen = models.DateTimeField(null=True, blank=True)
 
     # Which CRM dataset this account is looking at. Per-account rather than

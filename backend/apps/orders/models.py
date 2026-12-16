@@ -11,10 +11,14 @@ and its own trail of signatures (`LineEvent`).
 
 After the CEO signs, a row splits into what actually happens to it: rolls
 taken from the factory warehouse or the Tehran depot (`Dispatch`), and rolls
-that have to be made first (`ProductionJob`). The factory gives a job its
-نوبت‌ها (`ProductionRun`: day × line × shift), records what came off the lines
-(`JobOutput`), and every recorded roll joins the dispatch queue. A row is done
-when every roll has reached the customer or پشتیبانی has waived it.
+that have to be made first (`ProductionJob`). The factory answers how many it
+has in stock and by when it makes the rest, may give the job its نوبت‌ها
+(`ProductionRun`: day × line × shift), and records what came off the lines
+(`JobOutput`); every recorded roll becomes a load مدیر فروش is asked about.
+Labels and ribbons are not made in the factory: what انبار تهران lacks of them
+پشتیبانی buys in. The same `ProductionJob` tracks that (`OrderLine.bought`),
+but it is پشتیبانی's and never on برنامه تولید. A row is done when every roll
+has reached the customer or پشتیبانی has waived it.
 
 No remaining quantity is stored anywhere: it always follows from the outputs
 (`planning.ledger`). See docs/production-planning-design.md.
@@ -63,6 +67,15 @@ class Source(models.TextChoices):
     TEHRAN = "tehran", "انبار تهران"
 
 
+class Item(models.TextChoices):
+    """What a row orders. A sheet is one of the two paper forms: thermal
+    rolls, or «فرم لیبل» — which ribbons are ordered on as well."""
+
+    ROLL = "roll", "رول"
+    LABEL = "label", "لیبل"
+    RIBBON = "ribbon", "ریبون"
+
+
 class Counter(models.Model):
     """Last number issued per series and Jalali year — never reused."""
 
@@ -74,24 +87,72 @@ class Counter(models.Model):
         unique_together = ("prefix", "jalali_year")
 
 
-def next_number(prefix: str) -> str:
-    """«SO-1405-0012». Handed out at submit, so an abandoned draft burns none."""
+DEMO = "DEMO"
+
+
+def next_number(prefix: str, demo: bool = False) -> str:
+    """«SO-1405-0012». Handed out at submit, so an abandoned draft burns none.
+
+    A demo sheet counts on its own series («DEMO-SO-1405-0001»), so trying
+    the system out never takes a number from the real paper trail.
+    """
     from django.utils import timezone
 
     from apps.core import jalali
 
     year = jalali.from_gregorian(timezone.localdate())[0]
+    series = f"{prefix}-{DEMO}" if demo else prefix
     with transaction.atomic():
-        c, _ = Counter.objects.select_for_update().get_or_create(prefix=prefix, jalali_year=year)
+        c, _ = Counter.objects.select_for_update().get_or_create(prefix=series, jalali_year=year)
         c.last_value += 1
         c.save(update_fields=["last_value"])
-    return f"{prefix}-{year}-{c.last_value:04d}"
+    head = f"{DEMO}-{prefix}" if demo else prefix
+    return f"{head}-{year}-{c.last_value:04d}"
+
+
+def tidy_counter(number: str) -> None:
+    """After a sheet is deleted, let its series carry on from the highest
+    number still in use — removing test sheets leaves no gap behind."""
+    import re
+
+    m = re.fullmatch(r"(?:(DEMO)-)?([A-Z]+)-(\d{4})-(\d+)", number or "")
+    if not m:
+        return
+    demo, prefix, year = m.group(1), m.group(2), int(m.group(3))
+    head = f"{DEMO}-{prefix}-{year}-" if demo else f"{prefix}-{year}-"
+    model = OrderSheet if prefix == "SO" else ProductionJob
+    used = [int(n[len(head):]) for n in model.objects.filter(number__startswith=head).values_list("number", flat=True)
+            if n[len(head):].isdigit()]
+    Counter.objects.filter(prefix=f"{prefix}-{DEMO}" if demo else prefix, jalali_year=year) \
+        .update(last_value=max(used, default=0))
+
+
+def plain(text: str) -> str:
+    """Persian ی/ک and Latin digits, for comparing names typed two ways."""
+    return (text or "").translate(str.maketrans("يك۰۱۲۳۴۵۶۷۸۹", "یک0123456789"))
+
+
+#: Names of what is bought in rather than made — in آرپا's spelling too.
+_BOUGHT_NAMES = ("لیبل", "ليبل", "ریبون", "ريبون")
+
+
+def bought_q(prefix: str = "") -> models.Q:
+    """`OrderLine.bought` as a filter, e.g. `bought_q("line__")`."""
+    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]})
+    for name in _BOUGHT_NAMES:
+        q |= models.Q(**{f"{prefix}product_label__contains": name})
+    return q
 
 
 class OrderSheet(TimeStampedModel):
     """برگه سفارش — what goes up for signatures together."""
 
+    class Form(models.TextChoices):
+        ROLL = "roll", "رول حرارتی"
+        LABEL = "label", "لیبل و ریبون"
+
     number = models.CharField(max_length=24, blank=True, db_index=True)
+    form = models.CharField(max_length=8, choices=Form.choices, default=Form.ROLL)
     channel = models.CharField(max_length=16, choices=SalesChannel.choices)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="order_sheets"
@@ -104,6 +165,9 @@ class OrderSheet(TimeStampedModel):
     )
     submitted_at = models.DateTimeField(null=True, blank=True)
     note = models.CharField(max_length=300, blank=True)
+    #: For trying the system out: own numbering, no notifications, kept out
+    #: of the کارتابل, the figures and the factory's plan — and deletable.
+    is_demo = models.BooleanField(default=False, db_index=True)
 
     class Meta:
         ordering = ("-id",)
@@ -124,8 +188,13 @@ class OrderLine(TimeStampedModel):
         "crm.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     product_label = models.CharField(max_length=150, blank=True)
+    item = models.CharField(max_length=8, choices=Item.choices, default=Item.ROLL)
     width_mm = models.PositiveSmallIntegerField(null=True, blank=True)  # سایز
     length_m = models.PositiveSmallIntegerField(null=True, blank=True)  # متراژ
+    #: Labels only: height, how many side by side («سه ردیفه»), count per roll.
+    height_mm = models.PositiveSmallIntegerField(null=True, blank=True)
+    label_rows = models.PositiveSmallIntegerField(null=True, blank=True)
+    labels_per_roll = models.PositiveIntegerField(null=True, blank=True)
     grammage = models.PositiveSmallIntegerField(null=True, blank=True)
     paper_type = models.CharField(max_length=60, blank=True)
     print_type = models.CharField(max_length=60, blank=True)
@@ -154,7 +223,10 @@ class OrderLine(TimeStampedModel):
     # -- where it is -------------------------------------------------------
     stage = models.CharField(max_length=10, choices=Stage.choices, default=Stage.DRAFT)
     stage_since = models.DateTimeField(null=True, blank=True)
-    #: The support manager's split. Sums to `rolls` once she has decided.
+    #: Where the rolls come from; sums to `rolls` once پشتیبانی has answered.
+    #: She says only how many انبار تهران has; the rest is the factory's
+    #: (`qty_produce`) until the factory says how many of those it has in
+    #: stock (moved to `qty_factory`) — what is left there is made.
     qty_factory = models.PositiveIntegerField(default=0)
     qty_tehran = models.PositiveIntegerField(default=0)
     qty_produce = models.PositiveIntegerField(default=0)
@@ -169,17 +241,48 @@ class OrderLine(TimeStampedModel):
         return f"{self.sheet} · {self.row}"
 
     @property
+    def bought(self) -> bool:
+        """A label or a ribbon: پشتیبانی supplies it, the factory has no part.
+        By name as well, for rows entered on the roll form before «فرم لیبل»."""
+        return self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
+
+    @property
+    def size(self) -> str:
+        second = self.height_mm if self.item == Item.LABEL else self.length_m
+        return f"{self.width_mm}×{second}" if self.width_mm and second else ""
+
+    @property
+    def title(self) -> str:
+        """The product's name exactly as recorded: nothing cut, nothing added.
+        Only a row entered with no name at all reads as its kind and size."""
+        return self.product_label or (f"{self.get_item_display()} {self.size}" if self.size else "")
+
+    @property
+    def other_size(self) -> str:
+        """The row's own size, when the name does not say the same one."""
+        import re
+
+        if not self.product_label or not self.size:
+            return ""
+        return "" if set(self.size.split("×")) <= set(re.findall(r"\d+", plain(self.product_label))) else self.size
+
+    @property
     def spec(self) -> str:
-        """«۷۹×۲۴۰ · ۵۵گ · حرارتی · ساده» — the row as the factory reads it."""
-        parts = []
-        if self.width_mm and self.length_m:
-            parts.append(f"{self.width_mm}×{self.length_m}")
+        """«79 - 240 - بنکیت - چاپی · ۵۵گ · حرارتی» — the row as the factory reads it."""
+        name = self.title
+        parts = [name] if name else []
+        if self.other_size:
+            parts.append(f"سایز {self.other_size}")
+        if self.label_rows:
+            parts.append(f"{self.label_rows} ردیفه")
+        if self.labels_per_roll:
+            parts.append(f"{self.labels_per_roll} تایی")
         if self.grammage:
             parts.append(f"{self.grammage}گ")
         for v in (self.paper_type, self.print_type, self.print_text):
-            if v:
+            if v and plain(v) not in plain(name):
                 parts.append(v)
-        return " · ".join(parts) or self.product_label
+        return " · ".join(parts)
 
     def progress(self) -> dict:
         """Rolls made, sent and delivered so far — the tracking bar.
@@ -230,6 +333,9 @@ class LineEvent(models.Model):
         VOIDED = "voided", "ابطال ثبت تولید"
         REOPENED = "reopened", "بازگشایی تولید"
         SHORTAGE = "shortage", "کسری تولید"
+        SUPPLIED = "supplied", "پاسخ کارخانه"
+        RELEASED = "released", "تأیید ارسال"
+        HELD = "held", "فعلاً ارسال نشود"
         PLANNED = "planned", "زمان ارسال"
         SHIPPED = "shipped", "ارسال"
         DELIVERED = "delivered", "تحویل"
@@ -250,6 +356,16 @@ class LineEvent(models.Model):
     class Meta:
         ordering = ("at", "id")
         indexes = [models.Index(fields=["line", "at"])]
+
+    #: The same steps in a bought-in row's words.
+    BOUGHT_LABEL = {
+        Action.JOB: "درخواست تأمین", Action.SUPPLIED: "پاسخ پشتیبانی", Action.SCHEDULED: "موعد تأمین",
+        Action.STARTED: "شروع تأمین", Action.OUTPUT: "رسید", Action.PRODUCED: "پایان تأمین",
+    }
+
+    def label(self, line) -> str:
+        """`line` is passed in: the caller has it, already loaded."""
+        return (line.bought and self.BOUGHT_LABEL.get(self.action)) or self.get_action_display()
 
     def __str__(self) -> str:
         return f"{self.line} · {self.get_action_display()}"
@@ -297,6 +413,9 @@ class ProductionJob(TimeStampedModel):
     """
     برنامه تولید — a quantity the factory has to make, across one or many runs.
 
+    For a label or a ribbon it is تأمین: what پشتیبانی has to buy in, never on
+    the plan.
+
     Its `status` is the colour of every one of its runs: آبی (scheduled), زرد
     (running, future runs too), سبز (done). A run has no status of its own.
     """
@@ -306,8 +425,8 @@ class ProductionJob(TimeStampedModel):
         PRINT = "print", "چاپ"
 
     class Status(models.TextChoices):
-        QUEUED = "queued", "در صف برنامه‌ریزی"
-        SCHEDULED = "scheduled", "برنامه‌ریزی شد"
+        QUEUED = "queued", "منتظر پاسخ کارخانه"
+        SCHEDULED = "scheduled", "موعد تولید مشخص شد"
         RUNNING = "running", "در حال تولید"
         DONE = "done", "تولید شد"
         CANCELLED = "cancelled", "لغو شد"
@@ -337,14 +456,14 @@ class ProductionJob(TimeStampedModel):
     print_design = models.CharField(max_length=150, blank=True)
     color_count = models.PositiveSmallIntegerField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
-    # -- superseded by ProductionRun; kept, unread, until their removal is approved
+    #: Superseded by ProductionRun, like `sequence`; kept, unread, until removal is approved.
     machine = models.ForeignKey(
         "production.DimMachine", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="+",
     )
+    #: موعد — by when the factory (or پشتیبانی) said the rest is ready.
     planned_date = models.DateField(null=True, blank=True)
     sequence = models.PositiveSmallIntegerField(default=0)
-    # --
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     finished_by = models.ForeignKey(
@@ -375,6 +494,12 @@ class ProductionJob(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.number or (f"برنامه {self.plan_no}" if self.plan_no else f"MO#{self.pk}")
+
+    @property
+    def status_label(self) -> str:
+        if self.line_id and self.line.bought:
+            return BOUGHT_STATUS.get(self.status) or self.get_status_display()
+        return self.get_status_display()
 
     @property
     def produced(self) -> int:
@@ -414,6 +539,14 @@ class ProductionRun(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.job} · {self.date} · {self.machine} · {self.get_shift_display()}"
+
+
+BOUGHT_STATUS = {
+    ProductionJob.Status.QUEUED: "منتظر تأمین پشتیبانی",
+    ProductionJob.Status.SCHEDULED: "موعد تأمین مشخص شد",
+    ProductionJob.Status.RUNNING: "بخشی رسیده",
+    ProductionJob.Status.DONE: "تأمین شد",
+}
 
 
 class JobOutput(models.Model):
@@ -461,13 +594,26 @@ class Dispatch(TimeStampedModel):
         DELIVERED = "delivered", "تحویل شد"
         CANCELLED = "cancelled", "لغو شد"
 
+    class Release(models.TextChoices):
+        WAITING = "waiting", "منتظر تأیید مدیر فروش"
+        OK = "ok", "ارسال تأیید شد"
+        HELD = "held", "مدیر فروش نگه داشته"
+
     line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="dispatches")
     source = models.CharField(max_length=10, choices=Source.choices, default=Source.FACTORY)
     #: Made for this order, rather than taken from stock.
     from_production = models.BooleanField(default=False)
     qty = models.PositiveIntegerField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.READY)
-    #: When پشتیبانی says it will leave — what the salesperson tells the customer.
+    #: Ready is not enough: مدیر فروش says «ارسال شود» before anything leaves.
+    release = models.CharField(max_length=10, choices=Release.choices, default=Release.WAITING)
+    released_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    released_at = models.DateTimeField(null=True, blank=True)
+    hold_note = models.CharField(max_length=300, blank=True)
+    #: When the warehouse says it will leave — what the salesperson tells the customer.
     planned_on = models.DateField(null=True, blank=True)
     shipped_on = models.DateField(null=True, blank=True)
     delivered_on = models.DateField(null=True, blank=True)

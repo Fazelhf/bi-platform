@@ -43,6 +43,7 @@ const head = (j: PlanJob | QueueLine) => faDigits(
         <template v-if="stock(j)"><dt>تأمین از انبار (اعلام پشتیبانی)</dt><dd class="text-ink">{{ stock(j) }}</dd></template>
         <dt>باید تولید شود</dt><dd class="text-ink font-bold">{{ fa(j.remaining) }} {{ j.unit }}</dd>
         <template v-if="j.ordered_on"><dt>تاریخ سفارش</dt><dd>{{ jalaliLabel(j.ordered_on.slice(0, 10)) }}</dd></template>
+        <template v-if="j.promised"><dt>قول کارخانه تا</dt><dd class="text-ink">{{ jalaliLabel(j.promised) }}</dd></template>
         <template v-if="j.due_date"><dt>تحویل تا</dt><dd class="text-red-600">{{ jalaliLabel(j.due_date) }}</dd></template>
       </dl>
       <button v-if="rights.edit" class="text-sky-700 font-medium py-1" @click="emit('plan', j.id)">برنامه‌ریزی</button>

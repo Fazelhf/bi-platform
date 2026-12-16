@@ -191,11 +191,10 @@ watch(() => route.params.id, load);
           </div>
         </div>
 
-        <!-- Signature: your own, for printed forms. -->
-        <div v-if="isMe && auth.me?.id">
-          <label class="block text-xs text-slate-500 mb-1">امضای شما (در نسخه‌ی چاپی برگه‌ها)</label>
-          <SignatureField :user-id="auth.me.id" :image="auth.me.signature_image"
-                          @saved="(img) => auth.me && (auth.me.signature_image = img)" />
+        <!-- مدیر سامانه is not on the access board, so his own is here. -->
+        <div v-if="isMe && auth.me?.is_superuser">
+          <SignatureField :user-id="auth.me.id" :image="auth.me.signature_image" :active="auth.me.signature_active"
+                          @saved="(img, on) => auth.me && Object.assign(auth.me, { signature_image: img, signature_active: on })" />
         </div>
 
         <div>

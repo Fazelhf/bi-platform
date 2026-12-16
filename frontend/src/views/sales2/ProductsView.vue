@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { sales2Api, type ProductRow } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import ExcelImport from "@/components/ExcelImport.vue";
 import MoneyInput from "@/components/MoneyInput.vue";
 import Skeleton from "@/components/Skeleton.vue";
@@ -129,6 +130,7 @@ const carried = (since: number | null | undefined) => !!since && since !== dayKe
       </select>
       <ExcelImport import-key="sales2-costs" label="اکسل فی حسابداری" :year="year" :month="month" :day="day" @done="load" />
       <ExcelImport import-key="sales2-fixed-prices" label="اکسل قیمت غیررول" :year="year" :month="month" :day="day" @done="load" />
+      <ExcelButton what="products" :params="{ q: q.trim(), year, month, day, filter, missing: filter === 'cost' || filter === 'price' ? filter : '' }" />
       <span class="text-xs text-slate-400">{{ FA.format(rows.length) }} کالا</span>
     </div>
 

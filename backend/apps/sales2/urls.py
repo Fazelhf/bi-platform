@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from apps.sales2 import views, views_grades, views_ledger, views_pricing
+from apps.sales2 import views, views_export, views_grades, views_ledger, views_pricing
 
 router = DefaultRouter()
 router.register("warehouses", views.WarehouseViewSet, basename="sales2-warehouse")
@@ -61,6 +61,7 @@ urlpatterns = [
          name="sales2-ledger-adjustment"),
     path("ledger/customers/<int:pk>/export/", views_ledger.LedgerCustomerExportView.as_view(),
          name="sales2-ledger-customer-export"),
+    path("export/<str:what>/", views_export.ExportView.as_view(), name="sales2-export"),
     path("sales-list/", views.SalesListView.as_view(), name="sales2-sales-list"),
     path("sales-list/export/", views.SalesListExportView.as_view(), name="sales2-sales-list-export"),
     path("", include(router.urls)),

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { inboxApi, type CashSheet, type SalesSheet } from "@/api/platform";
 import { ordersApi, type Inbox as OrdersInbox } from "@/api/orders";
+import { statusText } from "@/components/orders/format";
 import { useAuthStore } from "@/stores/auth";
 import { toast, prompt } from "@/composables/useUi";
 import DashboardSkeleton from "@/components/DashboardSkeleton.vue";
@@ -22,7 +23,7 @@ const auth = useAuthStore();
 const sheets = ref<SalesSheet[]>([]);
 const production = ref<any[]>([]);
 const cash = ref<CashSheet[]>([]);
-/** Order sheets with rows waiting on my signature (or my revision). */
+/** Order sheets with rows waiting on me: to sign, release, correct, make or ship. */
 const orders = ref<OrdersInbox["sheets"]>([]);
 const loading = ref(true);
 const busy = ref<string>("");
@@ -300,7 +301,7 @@ onMounted(load);
       <!-- ============ Orders: rows waiting on my signature → the orders section ============ -->
       <div v-if="orders.length" class="bg-surface rounded-card shadow-soft p-4">
         <div class="flex items-center gap-2 mb-3">
-          <h2 class="text-sm font-semibold text-ink">سفارش‌ها — منتظر امضای شما</h2>
+          <h2 class="text-sm font-semibold text-ink">سفارش‌ها — منتظر شما</h2>
           <span class="flex-1" />
           <router-link :to="{ name: 'orders-home' }" class="text-xs text-sky-600 hover:underline">همه در بخش سفارش‌ها ←</router-link>
         </div>
@@ -315,7 +316,7 @@ onMounted(load);
             </span>
             <span class="text-xs rounded-full px-2 py-0.5"
                   :class="s.lines.some((l) => l.stage === 'revision') ? 'bg-orange-100 text-orange-700' : 'bg-amber-100 text-amber-700'">
-              {{ s.lines.some((l) => l.stage === "revision") ? "برگشت برای اصلاح" : `امضا به‌عنوان ${s.lines[0]?.my_role ?? ""}` }}
+              {{ statusText(s.lines.find((l) => l.stage === "revision") ?? s.lines[0]) }}
               · {{ num(s.lines.length) }} ردیف
             </span>
           </router-link>

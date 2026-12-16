@@ -31,6 +31,8 @@ export function homeRouteFor(department: string): string {
   switch (department) {
     case "production":
       return "production-entry";
+    case "support":
+      return "orders-home";
     case "sales_org":
       return "sales-org-entry";
     case "sales_team":
@@ -532,6 +534,7 @@ const router = createRouter({
         // --- سفارش و تولید: the order form, its signatures, the factory, dispatch ---
         { path: "orders", name: "orders-home", component: () => import("@/views/orders/OrdersHomeView.vue"), meta: { module: "orders" } },
         { path: "orders/new", name: "orders-new", component: () => import("@/views/orders/OrderFormView.vue"), meta: { module: "orders" } },
+        { path: "orders/report", name: "orders-report", component: () => import("@/views/orders/OrdersReportView.vue"), meta: { module: "orders" } },
         { path: "orders/sheets/:id", name: "orders-sheet", component: () => import("@/views/orders/OrderSheetView.vue"), meta: { module: "orders" } },
         { path: "orders/sheets/:id/edit", name: "orders-edit", component: () => import("@/views/orders/OrderFormView.vue"), meta: { module: "orders" } },
         { path: "orders/production", name: "orders-production", component: () => import("@/views/orders/ProductionPlanView.vue"), meta: { module: "production_plan" } },

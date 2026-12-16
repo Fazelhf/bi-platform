@@ -8,7 +8,11 @@ is updated once and the کارتابل follows.
 * **مدیر فروش** of a submitter: climbing from the submitter's own seat, the
   first unit with a head. A head who submits is their own مدیر فروش, so that
   signature is given at once.
-* **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name.
+* **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name —
+  and, for پشتیبانی, any manager account in the «پشتیبانی» section.
+  پشتیبانی answers for انبار تهران and buys in labels and ribbons, which the
+  factory does not make; the factory answers for its own warehouse and for
+  production. Each sends out its own loads.
 * **مدیرعامل**: any account whose access level is CEO (role «executive»),
   not a box on the chart.
 
@@ -56,9 +60,18 @@ def ceo_users() -> list:
 
 
 def support_users() -> list:
-    return _heads_of(SUPPORT_UNIT) or list(
+    people = _heads_of(SUPPORT_UNIT)
+    people += [u for u in User.objects.filter(is_active=True, role="manager", department="support")
+               if not is_in(u, people)]
+    return people or list(
         User.objects.filter(is_active=True, role="manager", job_title_fa__contains=SUPPORT_UNIT)
     )
+
+
+def suppliers(line) -> list:
+    """Who finds what انبار تهران does not have: پشتیبانی buys in labels and
+    ribbons, the factory makes the rolls."""
+    return support_users() if line.bought else factory_users()
 
 
 def factory_users() -> list:
@@ -165,14 +178,40 @@ def is_factory(user) -> bool:
     )
 
 
-def is_dispatcher(user) -> bool:
-    """Sends the goods out — when, in which parts: پشتیبانی only. The factory
-    makes; it does not ship."""
-    return user.is_superuser or is_support(user)
+class Hats:
+    """What `user` is, read from the chart once per request — a list of five
+    hundred rows must not ask the chart five hundred times."""
+
+    def __init__(self, user):
+        from apps.accounts.modules import has
+
+        self.user = user
+        self.ceo = is_ceo(user)
+        self.support = is_support(user)
+        self.factory = is_factory(user)
+        self.makes, self.manages = has(user, "plan_record"), has(user, "plan_manage")
+
+    def releases(self, sheet) -> bool:
+        """Says «ارسال شود»: the sheet's مدیر فروش (the CEO if it has none)."""
+        if self.user.is_superuser or sheet.sales_manager_id == self.user.pk:
+            return True
+        return not sheet.sales_manager_id and self.ceo
+
+    def supplies(self, line) -> bool:
+        """Answers for the part of the row انبار تهران did not have."""
+        return self.support if line.bought else self.makes
+
+    def closes(self, line) -> bool:
+        """Ends that part short of, or at, what was asked."""
+        return self.support if line.bought else self.manages
+
+    def ships(self, source: str) -> bool:
+        """Each warehouse sends its own: تهران is پشتیبانی's, کارخانه the factory's."""
+        return self.support if source == "tehran" else self.factory
 
 
 def sees_everything(user) -> bool:
     return bool(
         user.is_superuser or user.reads_company or is_ceo(user)
-        or is_support(user) or user.department == "production"
+        or is_support(user) or user.department in {"production", "support"}
     )

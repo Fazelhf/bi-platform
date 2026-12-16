@@ -8,7 +8,7 @@
  * Answers are cached for two minutes, so switching between channels and
  * stepping back is instant instead of a skeleton and a jump to the top.
  */
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { sales2Api, type DashChannel, type DashData, type DashParams } from "@/api/sales2";
 
@@ -26,12 +26,14 @@ export interface DashQuery {
   /** The province the map is zoomed into — the geography section only. */
   geo: number | null;
   rep: number | null;
+  /** The month whose کارنامه is open, `1405-09`. */
+  month: string | null;
   inv: InvFilter | null;
   /** A section's detail: `metric` or `metric:repId`. */
   det: string | null;
 }
 
-const KEYS = ["tab", "from", "to", "province", "geo", "rep", "inv", "det"] as const;
+const KEYS = ["tab", "from", "to", "province", "geo", "rep", "month", "inv", "det"] as const;
 
 export function useDashState() {
   const route = useRoute();
@@ -48,6 +50,7 @@ export function useDashState() {
       province: n("province"),
       geo: n("geo"),
       rep: n("rep"),
+      month: /^\d{4}-\d{2}$/.test(s("month")) ? s("month") : null,
       inv: s("inv") || null,
       det: s("det") || null,
     };
@@ -79,6 +82,7 @@ export function useDashState() {
     if (v.det) return push({ det: null });
     if (v.inv) return push({ inv: null });
     if (v.rep) return push({ rep: null });
+    if (v.month) return push({ month: null });
     if (v.geo) return push({ geo: null });
     if (v.province) return push({ province: null });
     if (v.tab !== "all") return push({ tab: "all" });
@@ -99,6 +103,16 @@ export function fetchDash(p: DashParams): Promise<DashData> {
   cache.set(key, { at: Date.now(), p: pr });
   pr.catch(() => cache.delete(key));
   return pr;
+}
+
+/**
+ * Hold the page still behind a card or drawer. Counted, because they stack: a
+ * drawer closing over the month's card must not set the page scrolling again.
+ */
+let locks = 0;
+export function useScrollLock() {
+  onMounted(() => { if (locks++ === 0) document.body.style.overflow = "hidden"; });
+  onBeforeUnmount(() => { if (--locks === 0) document.body.style.overflow = ""; });
 }
 
 export function invLabel(inv: InvFilter, weekdays: string[]): string {

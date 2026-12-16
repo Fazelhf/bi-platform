@@ -1,5 +1,6 @@
 """تقویم کاری: who sees and writes which calendar; holidays and working days."""
-from datetime import date, datetime
+from datetime import date, datetime, timezone as dt_timezone
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -467,7 +468,9 @@ class MeetingWorkflowTests(APITestCase):
         self.assertEqual(self.client.put(self._u("minutes/"), {"minutes": "x"}, format="json").status_code, 403)
         self.assertEqual(self.client.get(self._u()).data["action_items"][0]["assignee"], self.b.pk)
 
-    def test_inbox_and_ics(self):
+    # The inbox keeps 30 days, so the clock stands still beside the fixed dates.
+    @patch("django.utils.timezone.now", return_value=datetime(2026, 11, 14, 8, tzinfo=dt_timezone.utc))
+    def test_inbox_and_ics(self, _now):
         self._as(self.a)
         got = self.client.get("/api/office/calendar/invitations/", {"box": "received"}).data
         self.assertEqual([e["id"] for e in got], [self.ev["id"]])

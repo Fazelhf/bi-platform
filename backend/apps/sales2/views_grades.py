@@ -80,6 +80,39 @@ class KpiView(APIView):
         return Response(kpis.report(jy, jm))
 
 
+def analytics_scope(request):
+    """(range, channel, rep, province) as the dashboard's address names them."""
+    from django.utils import timezone
+
+    from apps.core import jalali
+    from apps.sales2 import analytics
+
+    def ym(key, default):
+        raw = request.query_params.get(key, "")
+        try:
+            y, m = (int(x) for x in raw.split("-"))
+            if 1 <= m <= 12 and 1300 < y < 1600:
+                return y, m
+        except ValueError:
+            pass
+        return default
+
+    today = jalali.from_gregorian(timezone.localdate())[:2]
+    to = ym("to", today)
+    frm = ym("from", to)
+    if frm > to:
+        frm, to = to, frm
+    channel = request.query_params.get("channel", "all")
+    if channel not in analytics.CHANNELS:
+        channel = "all"
+
+    def num(key):
+        v = request.query_params.get(key, "")
+        return int(v) if v.isdigit() else None
+
+    return analytics.Range(*frm, *to), channel, num("rep"), num("province")
+
+
 class AnalyticsView(APIView):
     """
     داشبورد کانال‌ها — `?channel=all|team|b2b|organizational&from=1405-05&to=1405-08`
@@ -89,40 +122,16 @@ class AnalyticsView(APIView):
     permission_classes = [Sales2Access]
     #: `analytics/invoices/` — the documents behind a figure, same filters.
     list_mode = False
+    #: Rows of that list; None for a file, which takes them all.
+    limit = 300
 
     def get(self, request):
-        from django.utils import timezone
-
-        from apps.core import jalali
         from apps.sales2 import analytics
 
-        def ym(key, default):
-            raw = request.query_params.get(key, "")
-            try:
-                y, m = (int(x) for x in raw.split("-"))
-                if 1 <= m <= 12 and 1300 < y < 1600:
-                    return y, m
-            except ValueError:
-                pass
-            return default
-
-        today = jalali.from_gregorian(timezone.localdate())[:2]
-        to = ym("to", today)
-        frm = ym("from", to)
-        if frm > to:
-            frm, to = to, frm
-        channel = request.query_params.get("channel", "all")
-        if channel not in analytics.CHANNELS:
-            channel = "all"
-
-        def num(key):
-            v = request.query_params.get(key, "")
-            return int(v) if v.isdigit() else None
-
-        rng = analytics.Range(*frm, *to)
+        rng, channel, rep, province = analytics_scope(request)
         if self.list_mode == "detail":
             return Response(analytics.detail(
-                request.query_params.get("metric", "invoices"), rng, channel, num("rep"), num("province")))
+                request.query_params.get("metric", "invoices"), rng, channel, rep, province))
         if self.list_mode:
             from datetime import date as _date
 
@@ -131,12 +140,13 @@ class AnalyticsView(APIView):
                 day = _date.fromisoformat(q.get("day", ""))
             except ValueError:
                 day = None
-            wd = num("weekday")
+            wd = int(q["weekday"]) if q.get("weekday", "").isdigit() else None
             return Response(analytics.invoice_list(
-                rng, channel, num("rep"), num("province"), day=day,
+                rng, channel, rep, province, day=day,
                 weekday=wd if wd is not None and wd < 7 else None,
-                product=q.get("product", "")[:200], category=q.get("category", "")[:200]))
+                product=q.get("product", "")[:200], category=q.get("category", "")[:200],
+                limit=self.limit))
         return Response({
-            **analytics.report(rng, channel, num("rep"), num("province")),
+            **analytics.report(rng, channel, rep, province),
             "months": analytics.available_months(),
         })

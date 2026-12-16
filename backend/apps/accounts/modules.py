@@ -68,15 +68,15 @@ def _channel(dept):
 
 def _production(u) -> bool:
     # Its dashboard is readable by everyone; the menu offered it to the
-    # company readers and to production itself.
-    return _authed(u) and (u.reads_company or u.department == "production")
+    # company readers, to production itself and to پشتیبانی.
+    return _authed(u) and (u.reads_company or u.department in {"production", "support"})
 
 
 def _production_entry(u) -> bool:
-    # Recording the factory's day is production's own work. مدیر پشتیبانی
-    # sits in the production department on the chart, but signs orders and
-    # reads the dashboard — it does not enter production figures.
-    if not _production(u):
+    # Recording the factory's day is production's own work. پشتیبانی signs
+    # orders and reads the dashboard — it does not enter production figures,
+    # not even an account still filed under the production department.
+    if not _production(u) or u.department == "support":
         return False
     if u.is_superuser:
         return True
@@ -91,7 +91,7 @@ def _orders(u) -> bool:
         return False
     if u.is_superuser or u.reads_company or u.role == "executive":
         return True
-    if u.department in {"sales_team", "sales_org", "sales_b2b", "production"}:
+    if u.department in {"sales_team", "sales_org", "sales_b2b", "production", "support"}:
         return True
     from apps.orders.roles import is_support
 
@@ -105,7 +105,7 @@ def _production_plan(u) -> bool:
         return False
     from apps.orders.roles import is_factory, is_support
 
-    return is_factory(u) or is_support(u)
+    return is_factory(u) or is_support(u) or u.department == "support"
 
 
 def _plan_work(u) -> bool:

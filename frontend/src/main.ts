@@ -7,6 +7,7 @@ import { useAuthStore } from "./stores/auth";
 import { reloadIfStale } from "./composables/usePwa";
 import { installIosTransitions } from "./lib/iosTransitions";
 import { vEntryTable } from "./lib/entryTable";
+import { installStickyHScroll } from "./lib/stickyHScroll";
 import "./style.css";
 
 // iOS zooms the page into any field under 16px and leaves it there. A maximum
@@ -87,3 +88,4 @@ ui.initAppearance();
 ui.fetch();
 
 app.mount("#app");
+installStickyHScroll();

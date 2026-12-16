@@ -4,11 +4,13 @@ import { useRouter } from "vue-router";
 import type { DashChannel, DashData, DashParams, DashRep } from "@/api/sales2";
 import { useMoney, loadMoneySettings } from "@/composables/useMoney";
 import { useUiStore } from "@/stores/ui";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import { apiError } from "@/components/crm/formError";
 import DashChart, { type Pick } from "./DashChart.vue";
 import KpiTile from "./KpiTile.vue";
 import RepModal from "./RepModal.vue";
+import MonthModal from "./MonthModal.vue";
 import DetailDrawer from "./DetailDrawer.vue";
 import InvoiceDrawer from "./InvoiceDrawer.vue";
 import ProvinceMap from "./ProvinceMap.vue";
@@ -96,16 +98,49 @@ const activePreset = computed(() => {
 });
 const custom = ref(false);
 function setRange(f: string, t: string) { push({ from: f, to: t, det: null, inv: null }); }
-function monthOf(label: string) {
-  const t = d.value?.trend.find((x) => x.label === label);
-  if (t) { const v = ymOf(t); setRange(v, v); }
+
+// ---- کارنامه‌ی ماه ------------------------------------------------------------
+// A month clicked on a chart opens its card; whatever is opened from the card
+// (a کارشناس, a drawer) is then about that month, not the page's range.
+const md = ref<DashData | null>(null);
+const mdFailed = ref(false);
+const mdLoading = ref(false);
+const monthParams = computed<DashParams>(() => ({ ...params.value, from: q.value.month ?? undefined, to: q.value.month ?? undefined }));
+let mseq = 0;
+async function loadMonth() {
+  const my = ++mseq;
+  mdFailed.value = false;
+  if (!q.value.month) { md.value = null; mdLoading.value = false; return; }
+  mdLoading.value = true;
+  try {
+    const res = await fetchDash(monthParams.value);
+    if (my === mseq) md.value = res;
+  } catch {
+    if (my === mseq) { md.value = null; mdFailed.value = true; }
+  } finally {
+    if (my === mseq) mdLoading.value = false;
+  }
 }
+watch(() => (q.value.month ? JSON.stringify(monthParams.value) : ""), loadMonth, { immediate: true });
+function openMonth(label: string, trend = d.value?.trend) {
+  const t = trend?.find((x) => x.label === label);
+  if (t) push({ month: ymOf(t), det: null, inv: null });
+}
+/** What the open cards and drawers are about: the open month, or the page. */
+const at = computed(() => (q.value.month ? monthParams.value : params.value));
+const atData = computed(() => (q.value.month ? md.value : d.value));
+const atReps = computed<DashRep[]>(() => {
+  const rows = (atData.value?.reps ?? []).filter((r) => r.id != null);
+  if (q.value.rep == null || rows.some((r) => r.id === q.value.rep)) return rows;
+  // Sold nothing that month: still a card, with zeros, not a nameless one.
+  const r = reps.value.find((x) => x.id === q.value.rep);
+  return r ? [...rows, { ...r, net_rial: 0, share_pct: 0, rolls: 0, roll_price_rial: null }] : rows;
+});
 
 // ---- data shortcuts ---------------------------------------------------------
 const k = computed(() => d.value?.kpis);
 const p = computed(() => d.value?.kpis_prev);
 const reps = computed<DashRep[]>(() => d.value?.reps ?? []);
-const named = computed(() => reps.value.filter((r) => r.id != null));
 const spark = (key: "net_rial" | "invoices" | "active_customers" | "new_customers") =>
   d.value?.trend.map((t) => t[key]) ?? [];
 const accent = computed(() => CHANNEL_COLOR[props.channel] ?? "#3b6fed");
@@ -210,9 +245,9 @@ const det = computed(() => {
   if (!q.value.det) return null;
   const [metric, rep] = q.value.det.split(":");
   const repId = rep && /^\d+$/.test(rep) ? Number(rep) : null;
-  return { metric, repId, repName: repId == null ? undefined : reps.value.find((r) => r.id === repId)?.name };
+  return { metric, repId, repName: repId == null ? undefined : [...atReps.value, ...reps.value].find((r) => r.id === repId)?.name };
 });
-const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label, provinceName.value].filter(Boolean).join(" · "));
+const scope = computed(() => [CHANNEL_LABEL[props.channel], atData.value?.range.label, provinceName.value].filter(Boolean).join(" · "));
 </script>
 
 <template>
@@ -246,6 +281,7 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
         <label class="flex items-center gap-1.5 text-xs text-slate-500 bg-surface rounded-xl px-3 py-1.5 shadow-soft cursor-pointer">
           <input v-model="showPrev" type="checkbox" class="accent-brand-600" /> نمایش دوره‌ی قبل
         </label>
+        <ExcelButton what="dashboard" :params="{ ...params }" />
         <span v-if="loading" class="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
       </div>
       <!-- Where you are; each chip steps back out -->
@@ -293,9 +329,9 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
 
         <!-- ===== Trend ===== -->
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <DashChart class="lg:col-span-2" title="روند فروش ماهانه" hint="کلیک روی ماه: همان ماه"
+          <DashChart class="lg:col-span-2" title="روند فروش ماهانه" hint="کلیک روی ماه: کارنامه‌ی ماه"
                      :note="channel === 'all' ? 'به تفکیک کانال، با تارگت و مشتری جدید' : 'فروش هر ماه، تارگت و مشتری جدید'"
-                     :option="opts.trend" :height="300" @pick="(e) => monthOf(e.name)" />
+                     :option="opts.trend" :height="300" @pick="(e) => openMonth(e.name)" />
           <DashChart v-if="opts.channels" title="سهم کانال‌ها" hint="کلیک: داشبورد کانال"
                      :option="opts.channels" :height="300" @pick="pickChannel" />
           <DashChart v-else title="تحقق تارگت بازه" hint="کلیک: ماه به ماه" :note="k.target_rial ? `${money(k.net_rial)} از ${money(k.target_rial)}` : ''"
@@ -418,8 +454,8 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
                      :note="d.pareto.customers_for_80 ? `${faNum(d.pareto.customers_for_80)} مشتری از ${faNum(d.pareto.customers)} مشتری، ۸۰٪ فروش را ساخته‌اند` : ''"
                      :option="opts.pareto" :height="320" :empty-text="d.pareto.rows.length ? null : 'فروشی ثبت نشده'"
                      @pick="(e) => pickCustomer(d!.pareto.rows[e.dataIndex]?.id)" />
-          <DashChart title="مشتری جدید و قدیمی" hint="کلیک روی ماه: همان ماه" note="هر ماه، چند مشتری اولین خریدشان بود"
-                     :option="opts.newRepeat" :height="320" @pick="(e) => monthOf(e.name)" />
+          <DashChart title="مشتری جدید و قدیمی" hint="کلیک روی ماه: کارنامه‌ی ماه" note="هر ماه، چند مشتری اولین خریدشان بود"
+                     :option="opts.newRepeat" :height="320" @pick="(e) => openMonth(e.name)" />
         </div>
 
         <!-- ===== زمان ===== -->
@@ -438,12 +474,17 @@ const scope = computed(() => [CHANNEL_LABEL[props.channel], d.value?.range.label
     </template>
 
     <!-- Drill-downs: each is a step in the URL; Back closes it -->
-    <RepModal v-if="q.rep != null && d" :rep-id="q.rep" :channel="channel" :from="q.from" :to="q.to"
-              :reps="named" @update:rep-id="(id) => replace({ rep: id })" @close="back()"
-              @detail="(m) => openDetail(m, q.rep)" @inv="openInv" @month="monthOf" />
+    <MonthModal v-if="q.month && d" :month="q.month" :months="d.months" :data="md" :loading="mdLoading" :failed="mdFailed"
+                :params="monthParams" :province-name="provinceName"
+                @update:month="(m) => replace({ month: m })" @close="back()" @retry="loadMonth"
+                @whole="(m) => push({ from: m, to: m, month: null, det: null, inv: null })"
+                @detail="(m, rep) => openDetail(m, rep)" @inv="openInv" @rep="openCard" @channel="(c) => push({ tab: c })" />
+    <RepModal v-if="q.rep != null && atData" :rep-id="q.rep" :channel="channel" :from="at.from ?? ''" :to="at.to ?? ''"
+              :reps="atReps" @update:rep-id="(id) => replace({ rep: id })" @close="back()"
+              @detail="(m) => openDetail(m, q.rep)" @inv="openInv" @month="(l, t) => openMonth(l, t)" />
     <DetailDrawer v-if="det" :metric="det.metric" :rep-name="det.repName" :scope="scope"
-                  :params="{ ...params, rep: det.repId }" @close="back()" @card="openCard(det.repId)" />
-    <InvoiceDrawer v-if="q.inv && d" :inv="q.inv" :scope="scope" :params="{ ...params, rep: q.rep }"
+                  :params="{ ...at, rep: det.repId }" @close="back()" @card="openCard(det.repId)" />
+    <InvoiceDrawer v-if="q.inv && d" :inv="q.inv" :scope="scope" :params="{ ...at, rep: q.rep }"
                    @close="back()" @rep="(id) => openCard(id)" />
   </div>
 </template>
