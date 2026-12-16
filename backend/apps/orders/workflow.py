@@ -6,13 +6,15 @@ exactly what the screens do.
 from __future__ import annotations
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from apps.core.models import Notification
+from apps.core import audit
+from apps.core.models import AuditLog, Notification
 from apps.orders import roles
 from apps.orders.models import (
-    EDITABLE_STAGES, REVIEW_STAGES, Dispatch, JobOutput, LineEvent, OrderLine,
+    EDITABLE_STAGES, REVIEW_STAGES, Dispatch, LineEvent, OrderLine,
     OrderSheet, ProductionJob, Source, Stage, next_number,
 )
 
@@ -59,6 +61,15 @@ def notify(users, actor, verb: str, message: str, sheet: OrderSheet) -> None:
             target_label="orders.OrderSheet", target_id=str(sheet.pk),
         ))
     Notification.objects.bulk_create(rows)
+
+
+def lock_line(pk) -> OrderLine:
+    """
+    The row, locked. Production, dispatch and cancelling all move the same
+    rolls, so each of them takes this lock first and then reads the counts.
+    (SQLite has no row locks; there the database itself is the lock.)
+    """
+    return OrderLine.objects.select_for_update(of=("self",)).select_related("sheet").get(pk=pk)
 
 
 def _set_stage(line: OrderLine, stage: str) -> None:
@@ -260,6 +271,7 @@ def execute(line: OrderLine, actor) -> None:
         job = ProductionJob.objects.create(
             line=line, qty=line.qty_produce, number=next_number("MO"),
         )
+        audit.log(actor, job, AuditLog.Action.CREATE, audit.snapshot(job))
         log(line, A.JOB, actor, "", f"{job.number}: {job.qty} رول")
         notify(roles.factory_users(), actor, "submitted",
                f"دستور تولید {job.number}: {job.qty} رول {line.spec} — در صف برنامه‌ریزی.", line.sheet)
@@ -272,6 +284,7 @@ def execute(line: OrderLine, actor) -> None:
 
 @transaction.atomic
 def cancel(line: OrderLine, user, note: str) -> OrderLine:
+    line = lock_line(line.pk)
     if line.stage in (Stage.DONE, Stage.CANCELLED, Stage.REJECTED):
         raise ValidationError("این ردیف بسته شده است.")
     own = line.sheet.created_by_id == user.pk and line.stage != Stage.EXECUTION
@@ -279,153 +292,44 @@ def cancel(line: OrderLine, user, note: str) -> OrderLine:
         raise PermissionDenied("اجازه‌ی لغو این ردیف را ندارید.")
     if line.stage != Stage.DRAFT and not note.strip():
         raise ValidationError("دلیل لغو را بنویسید.")
-    line.jobs.filter(status__in=ProductionJob.OPEN).update(status=ProductionJob.Status.CANCELLED)
+    for job in line.jobs.filter(status__in=ProductionJob.OPEN):
+        before = job.status
+        job.status = ProductionJob.Status.CANCELLED
+        job.cancel_reason = (note or "")[:300]
+        job.save(update_fields=["status", "cancel_reason", "updated_at"])
+        audit.log(user, job, AuditLog.Action.UPDATE,
+                  {"status": {"before": before, "after": job.status}, "reason": note})
     line.dispatches.filter(status=Dispatch.Status.READY).update(status=Dispatch.Status.CANCELLED)
     log(line, A.CANCELLED, user, "", note)
     _set_stage(line, Stage.CANCELLED)
     return line
 
 
-# -- production -------------------------------------------------------------
-
-def _guard_factory(user):
-    if not roles.is_factory(user):
-        raise PermissionDenied("برنامه‌ریزی و ثبت تولید با کارخانه است.")
-
-
-@transaction.atomic
-def schedule(job: ProductionJob, user, machine=None, planned_date=None,
-             sequence=None, note=None) -> ProductionJob:
-    _guard_factory(user)
-    if job.status not in ProductionJob.OPEN:
-        raise ValidationError("این دستور تولید بسته شده است.")
-    job.machine = machine
-    job.planned_date = planned_date
-    if sequence is not None:
-        job.sequence = sequence
-    if note is not None:
-        job.note = note
-    if job.status == ProductionJob.Status.QUEUED and planned_date:
-        job.status = ProductionJob.Status.SCHEDULED
-    if not planned_date and job.status == ProductionJob.Status.SCHEDULED:
-        job.status = ProductionJob.Status.QUEUED
-    job.save()
-    where = " · ".join(x for x in (str(machine or ""), str(planned_date or "")) if x)
-    log(job.line, A.SCHEDULED, user, "کارخانه", f"{job.number}: {where}")
-    return job
-
-
-@transaction.atomic
-def start(job: ProductionJob, user) -> ProductionJob:
-    _guard_factory(user)
-    if job.status not in (ProductionJob.Status.QUEUED, ProductionJob.Status.SCHEDULED):
-        raise ValidationError("این دستور تولید قابل شروع نیست.")
-    job.status = ProductionJob.Status.RUNNING
-    job.started_at = timezone.now()
-    job.save()
-    log(job.line, A.STARTED, user, "کارخانه", job.number)
-    return job
-
-
-@transaction.atomic
-def add_output(job: ProductionJob, user, qty: int, date, shift="", note="") -> JobOutput:
-    _guard_factory(user)
-    if job.status not in ProductionJob.OPEN:
-        raise ValidationError("این دستور تولید بسته شده است.")
-    if not qty or qty <= 0:
-        raise ValidationError("مقدار تولید را وارد کنید.")
-    if job.status != ProductionJob.Status.RUNNING:
-        job.status = ProductionJob.Status.RUNNING
-        job.started_at = job.started_at or timezone.now()
-        job.save()
-    out = JobOutput.objects.create(job=job, qty=qty, date=date, shift=shift, note=note, created_by=user)
-    log(job.line, A.OUTPUT, user, "کارخانه", f"{job.number}: {qty} رول")
-    return out
-
-
-@transaction.atomic
-def finish(job: ProductionJob, user, note="") -> ProductionJob:
-    _guard_factory(user)
-    if job.status not in ProductionJob.OPEN:
-        raise ValidationError("این دستور تولید بسته شده است.")
-    made = job.produced
-    if not made:
-        raise ValidationError("هنوز تولیدی ثبت نشده است.")
-    job.status = ProductionJob.Status.DONE
-    job.finished_at = timezone.now()
-    job.save()
-    short = f" (کمتر از دستور: {job.qty})" if made < job.qty else ""
-    log(job.line, A.PRODUCED, user, "کارخانه", f"{job.number}: {made} رول{short} {note}".strip())
-    _hand_over(job.line, user, f"{job.number} تولید شد")
-    return job
-
-
-def _hand_over(line: OrderLine, user, what: str) -> int:
-    """
-    What the factory has made and not yet handed to پشتیبانی becomes a load
-    ready to ship from the factory's store. Returns how many rolls.
-    """
-    from django.db.models import Sum
-
-    made = JobOutput.objects.filter(job__line=line).exclude(job__status=ProductionJob.Status.CANCELLED) \
-        .aggregate(s=Sum("qty"))["s"] or 0
-    handed = line.dispatches.filter(from_production=True).exclude(status=Dispatch.Status.CANCELLED) \
-        .aggregate(s=Sum("qty"))["s"] or 0
-    qty = made - handed
-    if qty <= 0:
-        return 0
-    Dispatch.objects.create(line=line, source=Source.FACTORY, from_production=True, qty=qty)
-    log(line, A.READY, user, "", f"{qty} رول تولیدشده در انبار کارخانه")
-    notify(roles.support_users() + [line.sheet.created_by], user, "approved",
-           f"{what}: {qty} رول آماده ارسال ({line.customer_name}).", line.sheet)
-    return qty
-
-
-@transaction.atomic
-def record_produced(line: OrderLine, user, qty: int, date, note: str = "") -> OrderLine:
-    """
-    The factory says «تولید شد» on the row itself — no برنامه تولید needed.
-    The rolls go straight to پشتیبانی as a load ready to ship; once the
-    whole order is made, the production job closes.
-    """
-    _guard_factory(user)
-    job = line.jobs.filter(status__in=ProductionJob.OPEN).order_by("pk").first()
-    if job is None:
-        raise ValidationError("این ردیف تولید باز ندارد.")
-    if not qty or qty <= 0:
-        raise ValidationError("مقدار تولید را وارد کنید.")
-    left = job.qty - job.produced
-    if qty > left:
-        raise ValidationError(f"بیش از مانده‌ی تولید ({left} رول) است.")
-    JobOutput.objects.create(job=job, qty=qty, date=date, note=note, created_by=user)
-    log(line, A.OUTPUT, user, "کارخانه", f"{job.number}: {qty} رول" + (f" · {note}" if note else ""))
-    job.started_at = job.started_at or timezone.now()
-    if job.produced >= job.qty:
-        job.status = ProductionJob.Status.DONE
-        job.finished_at = timezone.now()
-        log(line, A.PRODUCED, user, "کارخانه", f"{job.number}: {job.produced} رول")
-    else:
-        job.status = ProductionJob.Status.RUNNING
-    job.save()
-    _hand_over(line, user, f"{job.number} تولید شد")
-    return line
-
-
-@transaction.atomic
-def cancel_job(job: ProductionJob, user, note: str) -> ProductionJob:
-    if not (roles.is_factory(user) or roles.is_ceo(user) or user.is_superuser):
-        raise PermissionDenied("اجازه‌ی لغو دستور تولید را ندارید.")
-    if job.status not in ProductionJob.OPEN:
-        raise ValidationError("این دستور تولید بسته شده است.")
-    if not note.strip():
-        raise ValidationError("دلیل لغو را بنویسید.")
-    job.status = ProductionJob.Status.CANCELLED
-    job.save()
-    log(job.line, A.CANCELLED, user, "کارخانه", f"{job.number}: {note}")
-    return job
-
-
 # -- dispatch ---------------------------------------------------------------
+
+def _locked(d: Dispatch) -> Dispatch:
+    line = lock_line(d.line_id)
+    d = Dispatch.objects.select_for_update().get(pk=d.pk)
+    d.line = line
+    return d
+
+
+def sent_up(line: OrderLine) -> int:
+    """Rolls already given to پشتیبانی for this row, from stock or production."""
+    return line.dispatches.exclude(status=Dispatch.Status.CANCELLED).aggregate(s=Sum("qty"))["s"] or 0
+
+
+def shortage(line: OrderLine) -> int:
+    """
+    کسری — rolls ordered that nothing is going to supply: no open job, no
+    load, not waived. While a job is open the answer is zero; it may still
+    make them.
+    """
+    if line.stage != Stage.EXECUTION or line.jobs.filter(
+            process=ProductionJob.Process.SLITTING, status__in=ProductionJob.OPEN).exists():
+        return 0
+    return max(line.rolls - line.qty_waived - sent_up(line), 0)
+
 
 def _guard_dispatch(user):
     if not roles.is_dispatcher(user):
@@ -440,6 +344,7 @@ def plan_dispatch(d: Dispatch, user, date, note="", qty=None) -> Dispatch:
     of its own, for its own date (ارسال در چند پارت).
     """
     _guard_dispatch(user)
+    d = _locked(d)
     if d.status != Dispatch.Status.READY:
         raise ValidationError("این محموله آماده ارسال نیست.")
     if not date:
@@ -475,6 +380,7 @@ def _jdate(d) -> str:
 @transaction.atomic
 def ship(d: Dispatch, user, date, qty=None, carrier="", note="") -> Dispatch:
     _guard_dispatch(user)
+    d = _locked(d)
     if d.status != Dispatch.Status.READY:
         raise ValidationError("این محموله آماده ارسال نیست.")
     qty = int(qty or d.qty)
@@ -499,6 +405,7 @@ def ship(d: Dispatch, user, date, qty=None, carrier="", note="") -> Dispatch:
 def deliver(d: Dispatch, user, date, note="") -> Dispatch:
     if not (roles.is_dispatcher(user) or d.line.sheet.created_by_id == user.pk):
         raise PermissionDenied("ثبت تحویل با پشتیبانی یا کارشناس فروش است.")
+    d = _locked(d)
     if d.status != Dispatch.Status.SHIPPED:
         raise ValidationError("این محموله هنوز ارسال نشده است.")
     d.status = Dispatch.Status.DELIVERED
@@ -512,13 +419,16 @@ def deliver(d: Dispatch, user, date, note="") -> Dispatch:
 
 
 def refresh_done(line: OrderLine, user=None) -> None:
-    """Close the row once nothing is left to make or to deliver."""
-    if line.stage != Stage.EXECUTION:
+    """Close the row once every roll ordered is delivered or waived. A job
+    finished short leaves it open — پشتیبانی decides about the rest."""
+    if line is None or line.stage != Stage.EXECUTION:
         return
-    if line.jobs.filter(status__in=ProductionJob.OPEN).exists():
+    if line.jobs.filter(process=ProductionJob.Process.SLITTING, status__in=ProductionJob.OPEN).exists():
         return
     live = line.dispatches.exclude(status=Dispatch.Status.CANCELLED)
     if not live.exists() or live.exclude(status=Dispatch.Status.DELIVERED).exists():
+        return
+    if sent_up(line) + line.qty_waived < line.rolls:
         return
     _set_stage(line, Stage.DONE)
     notify([line.sheet.created_by], user, "approved",

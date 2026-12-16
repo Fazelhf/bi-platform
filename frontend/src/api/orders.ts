@@ -26,7 +26,7 @@ export interface LineBrief {
 }
 
 export interface Job {
-  id: number; number: string; qty: number; status: string; status_label: string;
+  id: number; number: string; plan_no: string; process: "slitting" | "print"; qty: number; status: string; status_label: string;
   machine: number | null; machine_name: string; planned_date: string | null; sequence: number;
   started_at: string | null; finished_at: string | null; note: string; produced: number;
   outputs: JobOutput[]; line?: LineBrief;
@@ -44,6 +44,8 @@ export interface Line extends LineBrief {
   customer: number | null; marketer: number | null; settlement: string; note: string;
   stage_since: string | null; allocation: Allocation;
   progress: { to_produce: number; produced: number; shipped: number; delivered: number };
+  /** Rolls closed short that پشتیبانی has not decided on; those customers went without. */
+  shortage: number; qty_waived: number;
   track_label: string; waiting_for: string[]; my_role: string | null;
   editable: boolean; can_cancel: boolean;
   events?: LineEvent[]; jobs?: Job[]; dispatches?: Dispatch[];
@@ -65,6 +67,7 @@ export interface Sheet extends SheetSummary {
 export interface Me {
   can_create: boolean; channels: { value: string; label: string }[];
   is_ceo: boolean; is_support: boolean; is_factory: boolean; is_dispatcher: boolean; can_plan: boolean;
+  rights: { edit: boolean; record: boolean; manage: boolean; shortage: boolean };
   sales_manager: { id: number; name: string } | null; sees_all: boolean;
   /** First signer for each channel the sheet can be in. */
   sales_managers?: Record<string, { id: number; name: string } | null>;
@@ -155,18 +158,16 @@ export const ordersApi = {
   async lines(params: Record<string, string> = {}): Promise<Line[]> {
     return (await api.get("/orders/lines/", { params })).data;
   },
-  async jobs(params: Record<string, string> = {}): Promise<Job[]> {
-    return (await api.get("/orders/jobs/", { params })).data;
-  },
-  async jobAction(id: number, action: string, body: any = {}): Promise<Job> {
-    return (await api.post(`/orders/jobs/${id}/${action}/`, body)).data;
-  },
   async dispatches(params: Record<string, string> = {}): Promise<Dispatch[]> {
     return (await api.get("/orders/dispatches/", { params })).data;
   },
   /** کارخانه: «تولید شد» on a row, without برنامه تولید. */
-  async produced(lineId: number, body: { qty: number; date?: string; note?: string }): Promise<Sheet> {
+  async produced(lineId: number, body: { qty: number; date?: string; note?: string; client_key?: string; confirm?: boolean }): Promise<Sheet> {
     return (await api.post(`/orders/lines/${lineId}/produced/`, body)).data;
+  },
+  /** پشتیبانی: what becomes of the rolls the factory closed short. */
+  async shortage(lineId: number, body: { action: "produce" | "stock" | "waive"; qty?: number; source?: string; note?: string }): Promise<Sheet> {
+    return (await api.post(`/orders/lines/${lineId}/shortage/`, body)).data;
   },
   async dispatchAction(id: number, action: string, body: any = {}): Promise<Dispatch> {
     return (await api.post(`/orders/dispatches/${id}/${action}/`, body)).data;
@@ -195,14 +196,6 @@ export const STAGE_CLASS: Record<string, string> = {
   done: "bg-emerald-50 text-emerald-700",
   revision: "bg-orange-50 text-orange-700",
   rejected: "bg-red-50 text-red-600",
-  cancelled: "bg-slate-100 text-slate-400",
-};
-
-export const JOB_CLASS: Record<string, string> = {
-  queued: "bg-amber-50 text-amber-700",
-  scheduled: "bg-sky-50 text-sky-700",
-  running: "bg-violet-50 text-violet-700",
-  done: "bg-emerald-50 text-emerald-700",
   cancelled: "bg-slate-100 text-slate-400",
 };
 

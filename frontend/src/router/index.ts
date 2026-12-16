@@ -108,6 +108,12 @@ const router = createRouter({
       component: () => import("@/views/orders/OrderPrintView.vue"),
       meta: { requiresAuth: true, module: "orders" },
     },
+    {
+      path: "/orders/production/print",
+      name: "orders-plan-print",
+      component: () => import("@/views/orders/PlanPrintView.vue"),
+      meta: { requiresAuth: true, module: "production_plan" },
+    },
     // فروش ۲ — its own workspace, like CRM: its shell replaces AppShell's
     // sidebar with a rail of its own pages. `adminPanel` is the guard, the
     // same rule the API applies (apps.sales2.permissions).

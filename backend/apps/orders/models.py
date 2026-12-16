@@ -11,9 +11,13 @@ and its own trail of signatures (`LineEvent`).
 
 After the CEO signs, a row splits into what actually happens to it: rolls
 taken from the factory warehouse or the Tehran depot (`Dispatch`), and rolls
-that have to be made first (`ProductionJob`). The factory plans the jobs,
-records what came off the lines (`JobOutput`), and the finished rolls join
-the dispatch queue. A row is done when every roll has reached the customer.
+that have to be made first (`ProductionJob`). The factory gives a job its
+نوبت‌ها (`ProductionRun`: day × line × shift), records what came off the lines
+(`JobOutput`), and every recorded roll joins the dispatch queue. A row is done
+when every roll has reached the customer or پشتیبانی has waived it.
+
+No remaining quantity is stored anywhere: it always follows from the outputs
+(`planning.ledger`). See docs/production-planning-design.md.
 
 Nothing here talks to آرپا: these orders are entered by hand, by the people
 who used to fill in the paper.
@@ -22,9 +26,10 @@ from __future__ import annotations
 
 from django.conf import settings
 from django.db import models, transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 
 from apps.core.models import TimeStampedModel
+from apps.production.models import Shift
 from apps.sales.models import SalesChannel
 
 
@@ -153,6 +158,8 @@ class OrderLine(TimeStampedModel):
     qty_factory = models.PositiveIntegerField(default=0)
     qty_tehran = models.PositiveIntegerField(default=0)
     qty_produce = models.PositiveIntegerField(default=0)
+    #: کسری پذیرفته‌شده — rolls پشتیبانی agreed will never be delivered.
+    qty_waived = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ("sheet_id", "row", "id")
@@ -175,15 +182,22 @@ class OrderLine(TimeStampedModel):
         return " · ".join(parts) or self.product_label
 
     def progress(self) -> dict:
-        """Rolls made, sent and delivered so far — the tracking bar."""
-        jobs = self.jobs.exclude(status=ProductionJob.Status.CANCELLED)
-        produced = JobOutput.objects.filter(job__in=jobs).aggregate(s=Sum("qty"))["s"] or 0
+        """Rolls made, sent and delivered so far — the tracking bar.
+
+        Rolls only: a print job counts metres and is left out. An open job
+        still owes its whole quantity; a closed one only what it made.
+        """
+        to_produce = produced = 0
+        for job in self.jobs.filter(process=ProductionJob.Process.SLITTING):
+            made = job.produced
+            produced += made
+            to_produce += job.qty if job.status in ProductionJob.OPEN else min(job.qty, made)
         live = self.dispatches.exclude(status=Dispatch.Status.CANCELLED)
         shipped = live.filter(status__in=[Dispatch.Status.SHIPPED, Dispatch.Status.DELIVERED]) \
             .aggregate(s=Sum("qty"))["s"] or 0
         delivered = live.filter(status=Dispatch.Status.DELIVERED).aggregate(s=Sum("qty"))["s"] or 0
         return {
-            "to_produce": sum(j.qty for j in jobs),
+            "to_produce": to_produce,
             "produced": produced,
             "shipped": shipped,
             "delivered": delivered,
@@ -213,6 +227,9 @@ class LineEvent(models.Model):
         OUTPUT = "output", "ثبت تولید"
         PRODUCED = "produced", "پایان تولید"
         READY = "ready", "آماده ارسال"
+        VOIDED = "voided", "ابطال ثبت تولید"
+        REOPENED = "reopened", "بازگشایی تولید"
+        SHORTAGE = "shortage", "کسری تولید"
         PLANNED = "planned", "زمان ارسال"
         SHIPPED = "shipped", "ارسال"
         DELIVERED = "delivered", "تحویل"
@@ -238,8 +255,55 @@ class LineEvent(models.Model):
         return f"{self.line} · {self.get_action_display()}"
 
 
+class PlanOption(TimeStampedModel):
+    """نوع کاغذ و کارتن — lists the factory keeps itself. A value in use is
+    switched off, never deleted."""
+
+    class Kind(models.TextChoices):
+        PAPER = "paper", "نوع کاغذ"
+        CARTON = "carton", "نوع کارتن"
+
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    name = models.CharField(max_length=80)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ("kind", "sort_order", "name")
+        constraints = [models.UniqueConstraint(fields=["kind", "name"], name="plan_option_once")]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class PlanSetting(TimeStampedModel):
+    """One row: what happens when more is made than was planned."""
+
+    class OverPolicy(models.TextChoices):
+        BLOCK = "block", "جلوگیری"
+        WARN = "warn", "هشدار و اجازه"
+        TOLERANCE = "tolerance", "اجازه تا سقف درصد"
+
+    over_policy = models.CharField(max_length=10, choices=OverPolicy.choices, default=OverPolicy.TOLERANCE)
+    #: Of the whole job's quantity — never per run, or every run could use it up again.
+    over_tolerance_pct = models.PositiveSmallIntegerField(default=5)
+
+    @classmethod
+    def load(cls) -> "PlanSetting":
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+
 class ProductionJob(TimeStampedModel):
-    """دستور تولید — the rolls of one row that the factory has to make."""
+    """
+    برنامه تولید — a quantity the factory has to make, across one or many runs.
+
+    Its `status` is the colour of every one of its runs: آبی (scheduled), زرد
+    (running, future runs too), سبز (done). A run has no status of its own.
+    """
+
+    class Process(models.TextChoices):
+        SLITTING = "slitting", "برش"
+        PRINT = "print", "چاپ"
 
     class Status(models.TextChoices):
         QUEUED = "queued", "در صف برنامه‌ریزی"
@@ -251,45 +315,138 @@ class ProductionJob(TimeStampedModel):
     OPEN = (Status.QUEUED, Status.SCHEDULED, Status.RUNNING)
 
     number = models.CharField(max_length=24, blank=True, db_index=True)
-    line = models.ForeignKey(OrderLine, on_delete=models.CASCADE, related_name="jobs")
+    #: شماره‌ی کارخانه («۱۰۸۳۲»). Not unique: one number often covers several sizes.
+    plan_no = models.CharField(max_length=24, blank=True, db_index=True)
+    process = models.CharField(max_length=10, choices=Process.choices, default=Process.SLITTING)
+    #: Empty for a job no order asked for — then `title` and the reason are required.
+    line = models.ForeignKey(OrderLine, null=True, blank=True, on_delete=models.CASCADE, related_name="jobs")
+    title = models.CharField(max_length=150, blank=True)
+    customer_name = models.CharField(max_length=200, blank=True)
+    no_order_reason = models.CharField(max_length=300, blank=True)
+    #: Number, size and quantity as the factory's Excel had them; reading the
+    #: file again finds the job by this. Empty for jobs born here.
+    excel_key = models.CharField(max_length=200, null=True, blank=True, unique=True, editable=False)
+    #: The cells already read, so a نوبت moved or deleted here does not come back.
+    excel_cells = models.JSONField(default=list, blank=True, editable=False)
+    #: Rolls for slitting, metres for print.
     qty = models.PositiveIntegerField()
+    paper = models.ForeignKey(PlanOption, null=True, blank=True,
+                              on_delete=models.PROTECT, related_name="+")
+    carton = models.ForeignKey(PlanOption, null=True, blank=True,
+                               on_delete=models.PROTECT, related_name="+")
+    print_design = models.CharField(max_length=150, blank=True)
+    color_count = models.PositiveSmallIntegerField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
+    # -- superseded by ProductionRun; kept, unread, until their removal is approved
     machine = models.ForeignKey(
         "production.DimMachine", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="+",
     )
     planned_date = models.DateField(null=True, blank=True)
-    #: Order on the machine's day — the queue the operator works down.
     sequence = models.PositiveSmallIntegerField(default=0)
+    # --
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
+    finished_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    finish_reason = models.CharField(max_length=300, blank=True)
+    cancel_reason = models.CharField(max_length=300, blank=True)
     note = models.CharField(max_length=300, blank=True)
 
     class Meta:
-        ordering = ("planned_date", "machine_id", "sequence", "id")
-        verbose_name = "دستور تولید"
+        ordering = ("id",)
+        verbose_name = "برنامه تولید"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["line", "process"], name="one_open_job_per_line",
+                condition=Q(status__in=["queued", "scheduled", "running"]),
+            ),
+            models.CheckConstraint(
+                name="job_has_order_or_reason",
+                condition=Q(line__isnull=False) | (~Q(title="") & ~Q(no_order_reason="")),
+            ),
+            models.CheckConstraint(
+                name="job_print_fields_only_on_print",
+                condition=Q(process="print") | Q(print_design="", color_count__isnull=True),
+            ),
+        ]
 
     def __str__(self) -> str:
-        return self.number or f"MO#{self.pk}"
+        return self.number or (f"برنامه {self.plan_no}" if self.plan_no else f"MO#{self.pk}")
 
     @property
     def produced(self) -> int:
-        return self.outputs.aggregate(s=Sum("qty"))["s"] or 0
+        return self.outputs.filter(voided_at__isnull=True).aggregate(s=Sum("qty"))["s"] or 0
+
+    @property
+    def unit(self) -> str:
+        return "متر" if self.process == self.Process.PRINT else "رول"
+
+
+class ProductionRun(TimeStampedModel):
+    """نوبت — a job on one line, in one shift of one day. A night shift
+    carries the date it starts on."""
+
+    job = models.ForeignKey(ProductionJob, on_delete=models.CASCADE, related_name="runs")
+    date = models.DateField()
+    machine = models.ForeignKey("production.DimMachine", on_delete=models.PROTECT, related_name="+")
+    shift = models.CharField(max_length=10, choices=Shift.choices, default=Shift.DAY)
+    #: Order on the line's shift — the queue the operator works down.
+    sequence = models.PositiveSmallIntegerField(default=0)
+    #: What this run should make, if the planner says so.
+    target_qty = models.PositiveIntegerField(null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+
+    class Meta:
+        # «day» sorts before «night».
+        ordering = ("date", "shift", "machine__sort_order", "machine_id", "sequence", "id")
+        verbose_name = "نوبت تولید"
+        constraints = [
+            models.UniqueConstraint(fields=["job", "date", "machine", "shift"], name="one_run_per_slot"),
+        ]
+        indexes = [models.Index(fields=["date", "machine", "shift"])]
+
+    def __str__(self) -> str:
+        return f"{self.job} · {self.date} · {self.machine} · {self.get_shift_display()}"
 
 
 class JobOutput(models.Model):
-    """What came off the line for a job on a day — partial is normal."""
+    """
+    What came off the line for a job — partial is normal.
+
+    Append-only: a wrong figure is voided with a reason and entered again.
+    `run` is empty for what was recorded on the order row itself, and for
+    old entries that match no run; they count in the job like any other.
+    """
 
     job = models.ForeignKey(ProductionJob, on_delete=models.CASCADE, related_name="outputs")
+    run = models.ForeignKey(
+        # RESTRICT: never lost with its run, yet goes with the whole order.
+        ProductionRun, null=True, blank=True, on_delete=models.RESTRICT, related_name="outputs"
+    )
     date = models.DateField()
     qty = models.PositiveIntegerField()
     shift = models.CharField(max_length=20, blank=True)
     note = models.CharField(max_length=200, blank=True)
+    #: Sent by the form with each entry, so a double click records once.
+    client_key = models.UUIDField(null=True, blank=True, unique=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
         on_delete=models.SET_NULL, related_name="+",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
+    void_reason = models.CharField(max_length=300, blank=True)
 
     class Meta:
         ordering = ("date", "id")

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from apps.orders import views as v
+from apps.orders import views as v, views_plan as plan
 
 urlpatterns = [
     path("me/", v.MeView.as_view()),
@@ -16,8 +16,20 @@ urlpatterns = [
     path("lines/", v.LineListView.as_view()),
     path("lines/<int:pk>/cancel/", v.LineCancelView.as_view()),
     path("lines/<int:pk>/produced/", v.LineProducedView.as_view()),
-    path("jobs/", v.JobListView.as_view()),
-    path("jobs/<int:pk>/<str:action>/", v.JobActionView.as_view()),
+    path("lines/<int:pk>/shortage/", v.LineShortageView.as_view()),
+    path("plan/options/", plan.OptionsView.as_view()),
+    path("plan/options/<int:pk>/", plan.OptionView.as_view()),
+    path("plan/settings/", plan.SettingsView.as_view()),
+    path("plan/excel/", plan.ExcelView.as_view()),
+    path("plan/queue/", plan.QueueView.as_view()),
+    path("plan/dashboard/", plan.DashboardView.as_view()),
+    path("plan/runs/", plan.RunListView.as_view()),
+    path("plan/runs/<int:pk>/", plan.RunView.as_view()),
+    path("plan/runs/<int:pk>/output/", plan.RunOutputView.as_view()),
+    path("plan/outputs/<int:pk>/void/", plan.OutputVoidView.as_view()),
+    path("plan/jobs/", plan.JobListView.as_view()),
+    path("plan/jobs/<int:pk>/", plan.JobView.as_view()),
+    path("plan/jobs/<int:pk>/<str:action>/", plan.JobActionView.as_view()),
     path("dispatches/", v.DispatchListView.as_view()),
     path("dispatches/<int:pk>/<str:action>/", v.DispatchActionView.as_view()),
 ]

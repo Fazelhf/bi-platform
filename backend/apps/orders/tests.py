@@ -116,14 +116,14 @@ class OrdersTestCase(APITestCase):
 
         # The factory plans, makes and closes the job.
         self.as_(self.rep)
-        self.assertEqual(self.client.post(f"/api/orders/jobs/{job.id}/start/").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/orders/plan/jobs/{job.id}/start/").status_code, 403)
         self.as_(self.factory)
-        r = self.client.post(f"/api/orders/jobs/{job.id}/schedule/",
-                             {"machine": self.machine.id, "planned_date": "2026-12-12"}, format="json")
+        r = self.client.post(f"/api/orders/plan/jobs/{job.id}/runs/",
+                             {"machine": self.machine.id, "date": "2026-12-12"}, format="json")
         self.assertEqual(r.data["status"], "scheduled")
-        self.client.post(f"/api/orders/jobs/{job.id}/output/", {"qty": 1000}, format="json")
-        self.client.post(f"/api/orders/jobs/{job.id}/output/", {"qty": 800}, format="json")
-        r = self.client.post(f"/api/orders/jobs/{job.id}/finish/", format="json")
+        self.client.post(f"/api/orders/plan/jobs/{job.id}/output/", {"qty": 1000}, format="json")
+        self.client.post(f"/api/orders/plan/jobs/{job.id}/output/", {"qty": 800}, format="json")
+        r = self.client.post(f"/api/orders/plan/jobs/{job.id}/finish/", format="json")
         self.assertEqual(r.data["status"], "done")
         made = line.dispatches.get(from_production=True)
         self.assertEqual(made.qty, 1800)
@@ -219,12 +219,12 @@ class OrdersTestCase(APITestCase):
 
     def test_plan_page_is_factory_and_support_only(self):
         self.as_(self.rep)
-        self.assertEqual(self.client.get("/api/orders/jobs/").status_code, 403)
+        self.assertEqual(self.client.get("/api/orders/plan/jobs/").status_code, 403)
         self.as_(self.ceo)
-        self.assertEqual(self.client.get("/api/orders/jobs/").status_code, 403)
+        self.assertEqual(self.client.get("/api/orders/plan/jobs/").status_code, 403)
         for u in (self.factory, self.support):
             self.as_(u)
-            self.assertEqual(self.client.get("/api/orders/jobs/").status_code, 200)
+            self.assertEqual(self.client.get("/api/orders/plan/jobs/").status_code, 200)
 
     def test_support_announces_the_dispatch_date(self):
         line_id = self.new_sheet(by=self.mgr)["lines"][0]["id"]

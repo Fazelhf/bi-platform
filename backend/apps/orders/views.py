@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter as Tally
+import uuid
 from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
@@ -17,10 +18,10 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.orders import roles, workflow
+from apps.orders import planning, roles, workflow
 from apps.orders.models import (
     CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, JobOutput, LineEvent,
-    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage,
+    OrderLine, OrderSheet, Priority, ProductionJob, ProductionRun, Source, Stage,
 )
 from apps.sales.models import SalesChannel
 
@@ -77,21 +78,26 @@ def _user(u):
 
 
 def job_dict(j: ProductionJob, with_line=False) -> dict:
+    runs = list(j.runs.all())
+    outputs = [o for o in j.outputs.all() if not o.voided_at]
+    # The order's own page names one slot: the first run.
+    first = runs[0] if runs else None
     out = {
-        "id": j.id, "number": j.number, "qty": j.qty, "status": j.status,
-        "status_label": j.get_status_display(), "machine": j.machine_id,
-        "machine_name": str(j.machine) if j.machine_id else "",
-        "planned_date": _d(j.planned_date), "sequence": j.sequence,
+        "id": j.id, "number": j.number, "plan_no": j.plan_no, "process": j.process,
+        "qty": j.qty, "status": j.status,
+        "status_label": j.get_status_display(), "machine": first and first.machine_id,
+        "machine_name": str(first.machine) if first else "",
+        "planned_date": _d(first and first.date), "sequence": first.sequence if first else 0,
         "started_at": _d(j.started_at), "finished_at": _d(j.finished_at),
-        "note": j.note, "produced": sum(o.qty for o in j.outputs.all()),
+        "note": j.note, "produced": sum(o.qty for o in outputs),
         "outputs": [
-            {"id": o.id, "date": _d(o.date), "qty": o.qty, "shift": o.shift, "note": o.note,
+            {"id": o.id, "date": _d(o.date), "qty": o.qty, "shift": planning.shift_label(o.shift), "note": o.note,
              "by": str(o.created_by or "")}
-            for o in j.outputs.all()
+            for o in outputs
         ],
     }
     if with_line:
-        out["line"] = line_brief(j.line)
+        out["line"] = line_brief(j.line) if j.line_id else None
     return out
 
 
@@ -125,7 +131,7 @@ def track_label(l: OrderLine, p: dict) -> str:
     """One phrase for where an approved row is: what anyone asks first."""
     if l.stage != Stage.EXECUTION:
         return l.get_stage_display()
-    jobs = list(l.jobs.all())
+    jobs = [j for j in l.jobs.all() if j.process == ProductionJob.Process.SLITTING]
     open_jobs = [j for j in jobs if j.status in ProductionJob.OPEN]
     if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
         return f"در حال تولید ({p['produced']} از {p['to_produce']})"
@@ -133,6 +139,9 @@ def track_label(l: OrderLine, p: dict) -> str:
         return "برنامه‌ریزی تولید شد"
     if open_jobs:
         return "در صف برنامه‌ریزی تولید"
+    short = workflow.shortage(l)
+    if short:
+        return f"کسری تولید ({short} رول)"
     if p["shipped"] > p["delivered"]:
         return "ارسال شد، در راه"
     ready = [d for d in l.dispatches.all() if d.status == Dispatch.Status.READY]
@@ -150,7 +159,8 @@ def line_dict(l: OrderLine, user, detail=False) -> dict:
         "customer": l.customer_id, "marketer": l.marketer_id, "settlement": l.settlement,
         "note": l.note, "stage_since": _d(l.stage_since),
         "allocation": {"factory": l.qty_factory, "tehran": l.qty_tehran, "produce": l.qty_produce},
-        "progress": p, "track_label": track_label(l, p),
+        "progress": p, "track_label": track_label(l, p), "shortage": workflow.shortage(l),
+        "qty_waived": l.qty_waived,
         "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
         "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
@@ -192,13 +202,18 @@ def _sheet_qs():
     )
 
 
+_JOB_PARTS = (
+    Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by")),
+    Prefetch("runs", queryset=ProductionRun.objects.select_related("machine")),
+)
+
+
 def _line_qs():
     return OrderLine.objects.select_related(
         "sheet", "sheet__created_by", "sheet__sales_manager", "product", "customer", "marketer"
     ).prefetch_related(
         Prefetch("events", queryset=LineEvent.objects.select_related("actor")),
-        Prefetch("jobs", queryset=ProductionJob.objects.select_related("machine").prefetch_related(
-            Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by")))),
+        Prefetch("jobs", queryset=ProductionJob.objects.prefetch_related(*_JOB_PARTS)),
         "dispatches",
     )
 
@@ -288,7 +303,7 @@ class MeView(Base):
             if can_create(u) else [],
             "is_ceo": roles.is_ceo(u), "is_support": roles.is_support(u),
             "is_factory": roles.is_factory(u), "is_dispatcher": roles.is_dispatcher(u),
-            "can_plan": can_plan(u),
+            "can_plan": can_plan(u), "rights": planning.rights(u),
             "sales_manager": _user(roles.sales_manager_for(u)) if can_create(u) else None,
             # Who signs first, per channel the sheet can be in.
             "sales_managers": {c: _user(roles.sales_manager_for(u, c)) for c in roles.channels_for(u)}
@@ -548,10 +563,28 @@ class LineProducedView(Base):
             qty = int(request.data.get("qty") or 0)
         except (TypeError, ValueError):
             raise ValidationError("مقدار نامعتبر است.")
-        raw = request.data.get("date")
-        when = date.fromisoformat(raw) if raw else timezone.localdate()
-        workflow.record_produced(line, request.user, qty, when, (request.data.get("note") or "")[:200])
-        workflow.refresh_done(line, request.user)
+        raw, key = request.data.get("date"), request.data.get("client_key")
+        try:
+            when = date.fromisoformat(raw) if raw else timezone.localdate()
+            key = uuid.UUID(key) if key else None
+        except (TypeError, ValueError, AttributeError):
+            raise ValidationError("تاریخ یا کلید ثبت نامعتبر است.")
+        planning.record_produced(line, request.user, qty, when, (request.data.get("note") or "")[:200],
+                                 client_key=key, confirm=request.data.get("confirm") is True)
+        return Response(sheet_detail(line.sheet_id, request.user))
+
+
+class LineShortageView(Base):
+    """POST {action: produce | stock | waive, qty?, source?, note?} — پشتیبانی."""
+
+    def post(self, request, pk):
+        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        d = request.data
+        try:
+            qty = int(d["qty"]) if d.get("qty") not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ValidationError("مقدار نامعتبر است.")
+        planning.resolve_shortage(line, request.user, d.get("action"), qty, d.get("source"), d.get("note", "") or "")
         return Response(sheet_detail(line.sheet_id, request.user))
 
 
@@ -599,7 +632,8 @@ class InboxView(Base):
         for l in mine:
             s = by_sheet.setdefault(l.sheet_id, {**sheet_summary(l.sheet), "lines": []})
             s["lines"].append(line_dict(l, u, detail=True))
-        jobs = ProductionJob.objects.filter(status=ProductionJob.Status.QUEUED).count() \
+        jobs = ProductionJob.objects.filter(
+            status=ProductionJob.Status.QUEUED, process=ProductionJob.Process.SLITTING).count() \
             if roles.is_factory(u) else 0
         ready = Dispatch.objects.filter(status=Dispatch.Status.READY).count() \
             if roles.is_dispatcher(u) else 0
@@ -613,14 +647,8 @@ class InboxView(Base):
 
 # -- production ---------------------------------------------------------------
 
-def _jobs_qs():
-    return ProductionJob.objects.select_related("machine", "line", "line__sheet").prefetch_related(
-        Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by"))
-    )
-
-
 def can_plan(user) -> bool:
-    """The production plan: the factory's and پشتیبانی's page by default
+    """Seeing the production plan: the factory's and پشتیبانی's page by default
     (module «برنامه تولید»), opened or closed for anyone in دسترسی‌ها."""
     from apps.accounts.modules import _production_plan, allows
 
@@ -632,61 +660,6 @@ class PlanAccess(BasePermission):
 
     def has_permission(self, request, view):
         return can_plan(request.user)
-
-
-class PlanBase(APIView):
-    """برنامه تولید is its own module: it does not need «سفارش‌ها» open."""
-    permission_classes = [PlanAccess]
-
-
-class JobListView(PlanBase):
-    def get(self, request):
-        if not can_plan(request.user):
-            raise PermissionDenied("برنامه تولید برای شما باز نیست.")
-        qs = _jobs_qs()
-        p = request.query_params
-        if p.get("status"):
-            qs = qs.filter(status__in=p["status"].split(","))
-        if p.get("open"):
-            qs = qs.filter(status__in=ProductionJob.OPEN)
-        if p.get("from"):
-            qs = qs.filter(Q(planned_date__gte=p["from"]) | Q(planned_date__isnull=True))
-        if p.get("to"):
-            qs = qs.filter(Q(planned_date__lte=p["to"]) | Q(planned_date__isnull=True))
-        if p.get("machine"):
-            qs = qs.filter(machine_id=p["machine"])
-        if not roles.sees_everything(request.user):
-            qs = qs.filter(line__sheet__in=visible_sheets(request.user))
-        return Response([job_dict(j, with_line=True) for j in qs[:500]])
-
-
-class JobActionView(PlanBase):
-    def post(self, request, pk, action):
-        from apps.production.models import DimMachine
-
-        job = get_object_or_404(_jobs_qs(), pk=pk)
-        d, u = request.data, request.user
-        if action == "schedule":
-            machine = DimMachine.objects.filter(pk=d.get("machine")).first() if d.get("machine") else None
-            planned = date.fromisoformat(d["planned_date"]) if d.get("planned_date") else None
-            workflow.schedule(job, u, machine, planned, d.get("sequence"), d.get("note"))
-        elif action == "start":
-            workflow.start(job, u)
-        elif action == "output":
-            try:
-                qty = int(d.get("qty") or 0)
-            except (TypeError, ValueError):
-                raise ValidationError("مقدار نامعتبر است.")
-            when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
-            workflow.add_output(job, u, qty, when, d.get("shift", ""), d.get("note", ""))
-        elif action == "finish":
-            workflow.finish(job, u, d.get("note", ""))
-        elif action == "cancel":
-            workflow.cancel_job(job, u, d.get("note", "") or "")
-        else:
-            raise ValidationError("عمل نامعتبر است.")
-        workflow.refresh_done(job.line, u)
-        return Response(job_dict(_jobs_qs().get(pk=pk), with_line=True))
 
 
 class DispatchListView(Base):
@@ -730,7 +703,7 @@ class SummaryView(Base):
             by_stage[row["stage"]] = {"count": row["n"], "rolls": row["r"] or 0}
         now = timezone.now()
         late = lines.filter(stage__in=REVIEW_STAGES, stage_since__lt=now - timedelta(days=2))
-        jobs = ProductionJob.objects.filter(line__sheet__in=sheets)
+        jobs = ProductionJob.objects.filter(line__sheet__in=sheets, process=ProductionJob.Process.SLITTING)
         job_stats = {s: jobs.filter(status=s).aggregate(n=Count("id"), q=Sum("qty")) for s in ProductionJob.OPEN}
         disp = Dispatch.objects.filter(line__sheet__in=sheets)
         today = timezone.localdate()
@@ -744,7 +717,9 @@ class SummaryView(Base):
             "jobs": {s: {"count": v["n"] or 0, "rolls": v["q"] or 0} for s, v in job_stats.items()},
             "ready_rolls": disp.filter(status=Dispatch.Status.READY).aggregate(s=Sum("qty"))["s"] or 0,
             "in_transit_rolls": disp.filter(status=Dispatch.Status.SHIPPED).aggregate(s=Sum("qty"))["s"] or 0,
-            "produced_month": JobOutput.objects.filter(job__line__sheet__in=sheets, date__gte=month_start)
+            "produced_month": JobOutput.objects.filter(
+                job__line__sheet__in=sheets, job__process=ProductionJob.Process.SLITTING,
+                voided_at__isnull=True, date__gte=month_start)
             .aggregate(s=Sum("qty"))["s"] or 0,
             "delivered_month": disp.filter(status=Dispatch.Status.DELIVERED, delivered_on__gte=month_start)
             .aggregate(s=Sum("qty"))["s"] or 0,

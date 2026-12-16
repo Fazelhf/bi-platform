@@ -22,7 +22,7 @@ from django.utils import timezone
 
 from apps.core.models import Notification
 from apps.crm.models import Customer, Product
-from apps.orders import roles, workflow
+from apps.orders import planning, roles, workflow
 from apps.orders.models import (
     Counter, Dispatch, LineEvent, OrderLine, OrderSheet, ProductionJob, Stage,
 )
@@ -92,7 +92,8 @@ class Command(BaseCommand):
         self.factory = (roles.factory_users() or [None])[0]
         if not all([self.team_rep, self.team_mgr, self.support, self.ceo, self.factory]):
             raise CommandError("کاربران لازم (کارشناس فروش، مدیر فروش، پشتیبانی، مدیرعامل، کارخانه) پیدا نشدند.")
-        self.machines = list(DimMachine.objects.filter(is_active=True).order_by("sort_order"))
+        self.machines = list(DimMachine.objects.filter(
+            is_active=True, kind=DimMachine.Kind.CUTTING).order_by("sort_order"))
         self.today = timezone.localdate()
 
         made = []
@@ -215,12 +216,12 @@ class Command(BaseCommand):
     def produce(self, sheet, schedule_in, outputs, machine=0, finish=False):
         m = self.machines[machine % len(self.machines)] if self.machines else None
         for job in ProductionJob.objects.filter(line__sheet=sheet):
-            workflow.schedule(job, self.factory, m, self.today + timedelta(days=schedule_in), 1)
+            planning.add_run(job, self.factory, self.today + timedelta(days=schedule_in), m, sequence=1)
             for k, q in enumerate(outputs):
-                workflow.add_output(job, self.factory, q, self.today + timedelta(days=schedule_in + k),
+                planning.add_output(job, self.factory, q, self.today + timedelta(days=schedule_in + k),
                                     shift="صبح" if k % 2 == 0 else "عصر")
             if finish:
-                workflow.finish(job, self.factory)
+                planning.finish(job, self.factory)
 
     def ship(self, sheet, parts, deliver=False):
         for qty, carrier in parts:

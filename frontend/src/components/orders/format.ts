@@ -26,8 +26,9 @@ export function specRest(l: Partial<Line>): string {
 }
 
 /** For a brief row (no width/length fields): turn the server's spec into Persian digits. */
-export function briefSpec(l: LineBrief): string {
-  return faDigits(l.spec.replace(/(\d+)×(\d+)/, "$1 × $2").replace(/(\d+)گ/, "گرماژ $1"));
+export const briefSpec = (l: LineBrief): string => specFa(l.spec);
+export function specFa(spec: string): string {
+  return faDigits(spec.replace(/(\d+)×(\d+)/, "$1 × $2").replace(/(\d+)گ/, "گرماژ $1"));
 }
 
 export type StepState = "done" | "current" | "todo" | "skip" | "stop";

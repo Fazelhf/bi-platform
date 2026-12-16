@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { errorText, ordersApi, type Dispatch, type Line, type Me } from "@/api/orders";
+import { attempt, newKey, planApi } from "@/api/plan";
 import { prompt, toast } from "@/composables/useUi";
 import { faDigits, jalaliLabel, todayIso } from "@/utils/jalali";
 import JalaliDateField from "@/components/JalaliDateField.vue";
@@ -80,24 +81,50 @@ async function sign(action: "approve" | "reject" | "revision") {
 }
 
 // -- production (کارخانه): «تولید شد» on the row, no برنامه تولید needed ---------
-const canMake = computed(() => !!me.value?.is_factory);
-const openJob = computed(() => (props.line.jobs ?? []).find((j) => !["done", "cancelled"].includes(j.status)) ?? null);
+const canMake = computed(() => !!me.value?.rights.record);
+const openJob = computed(() => (props.line.jobs ?? []).find((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status)) ?? null);
+let madeKey = newKey();
 const made = reactive({ qty: 0, date: todayIso(), note: "" });
 watch(openJob, (j) => { made.qty = j ? Math.max(j.qty - j.produced, 0) : 0; }, { immediate: true });
 async function recordMade() {
   if (!openJob.value) return;
   busy.value = true;
-  err.value = "";
-  try {
-    await ordersApi.produced(props.line.id, { qty: +made.qty, date: made.date, note: made.note });
-    toast.success("تولید ثبت شد و برای ارسال به پشتیبانی رفت");
-    made.note = "";
-    emit("changed");
-  } catch (e) {
-    err.value = errorText(e);
-  } finally {
-    busy.value = false;
+  const out = await attempt((x) => ordersApi.produced(props.line.id,
+    { qty: +made.qty, date: made.date, note: made.note, client_key: madeKey, ...x }),
+  "تولید ثبت شد و برای ارسال به پشتیبانی رفت");
+  busy.value = false;
+  if (!out) return;
+  made.note = "";
+  madeKey = newKey();
+  emit("changed");
+}
+/** The job stays open until someone says it is over. */
+async function finishJob() {
+  const j = openJob.value!;
+  const left = Math.max(j.qty - j.produced, 0);
+  let note = "";
+  if (left) {
+    note = (await prompt({ title: `پایان تولید با ${fa(left)} رول کمتر`, message: "کسری برای تصمیم به پشتیبانی می‌رود. دلیل:" })) ?? "";
+    if (!note) return;
   }
+  busy.value = true;
+  if (await attempt(() => planApi.act(j.id, "finish", { note, confirm: true }), "تولید تمام شد")) emit("changed");
+  busy.value = false;
+}
+
+// -- shortage (پشتیبانی): make it again, send it from a warehouse, or let it go
+const canDecide = computed(() => !!me.value?.rights.shortage && props.line.shortage > 0);
+const short = reactive({ qty: 0, source: "factory" });
+watch(() => props.line.shortage, (n) => { short.qty = n; }, { immediate: true });
+async function decideShortage(action: "produce" | "stock" | "waive") {
+  let note = "";
+  if (action === "waive") {
+    note = (await prompt({ title: `${fa(short.qty)} رول تحویل نمی‌شود`, message: "دلیل (با مشتری هماهنگ شده؟):" })) ?? "";
+    if (!note) return;
+  }
+  busy.value = true;
+  if (await attempt(() => ordersApi.shortage(props.line.id, { action, qty: +short.qty, source: short.source, note }), "تصمیم ثبت شد")) emit("changed");
+  busy.value = false;
 }
 
 // -- dispatch (پشتیبانی): when, and in which parts ------------------------------
@@ -227,9 +254,9 @@ const DOT: Record<string, string> = {
             <h4 class="text-xs text-slate-400">تولید</h4>
             <div v-for="j in line.jobs" :key="j.id" class="rounded-xl border border-slate-100 p-3">
               <div class="flex items-center gap-2">
-                <span class="font-medium text-ink">{{ j.status_label }}</span>
+                <span class="font-medium text-ink">{{ j.process === "print" ? "چاپ: " : "" }}{{ j.status_label }}</span>
                 <span class="flex-1" />
-                <span class="text-slate-500">{{ fa(j.produced) }} از {{ fa(j.qty) }} رول</span>
+                <span class="text-slate-500">{{ fa(j.produced) }} از {{ fa(j.qty) }} {{ j.process === "print" ? "متر" : "رول" }}</span>
               </div>
               <div class="h-1.5 bg-slate-100 rounded-full mt-2 overflow-hidden">
                 <div class="h-full bg-emerald-500" :style="{ width: `${Math.min(100, (j.produced / (j.qty || 1)) * 100)}%` }" />
@@ -249,9 +276,30 @@ const DOT: Record<string, string> = {
                 <button class="bg-emerald-600 text-white rounded-xl px-3 py-2" :disabled="busy || !made.qty" @click="recordMade">ثبت تولید</button>
               </div>
               <p class="text-[11px] text-slate-500">
-                مانده‌ی تولید: {{ fa(openJob.qty - openJob.produced) }} رول · ثبت که شود، همان مقدار برای ارسال به پشتیبانی می‌رود.
+                مانده‌ی تولید: {{ fa(Math.max(openJob.qty - openJob.produced, 0)) }} رول · ثبت که شود، همان مقدار برای ارسال به پشتیبانی می‌رود.
               </p>
+              <button v-if="me?.rights.manage && openJob.produced" class="text-emerald-700 text-xs font-medium py-1" :disabled="busy" @click="finishJob">پایان تولید این ردیف</button>
             </div>
+          </section>
+
+          <!-- closed short -->
+          <section v-if="line.shortage || line.qty_waived" class="rounded-xl bg-orange-50 p-3 space-y-2">
+            <p v-if="line.shortage" class="font-medium text-orange-800">کسری تولید: {{ fa(line.shortage) }} رول</p>
+            <p v-if="line.qty_waived" class="text-xs text-orange-800">{{ fa(line.qty_waived) }} رول با تصمیم پشتیبانی تحویل نمی‌شود.</p>
+            <template v-if="canDecide">
+              <div class="flex items-end gap-2">
+                <label class="lbl w-28">چند رول<input v-model.number="short.qty" type="number" min="1" :max="line.shortage" class="inp" /></label>
+                <label class="lbl flex-1">انبار
+                  <select v-model="short.source" class="inp"><option value="factory">کارخانه</option><option value="tehran">تهران</option></select>
+                </label>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button class="bg-surface text-ink rounded-xl px-3 py-2" :disabled="busy" @click="decideShortage('produce')">دوباره تولید شود</button>
+                <button class="bg-surface text-ink rounded-xl px-3 py-2" :disabled="busy" @click="decideShortage('stock')">از انبار برود</button>
+                <button class="bg-surface text-red-600 rounded-xl px-3 py-2" :disabled="busy" @click="decideShortage('waive')">تحویل نشود</button>
+              </div>
+            </template>
+            <p v-else-if="line.shortage" class="text-xs text-orange-800">منتظر تصمیم پشتیبانی.</p>
           </section>
 
           <!-- dispatch -->

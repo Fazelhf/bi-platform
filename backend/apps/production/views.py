@@ -4,7 +4,7 @@ from django.db.models import F, Sum
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -48,21 +48,41 @@ from apps.sales.permissions import CanApprove, CanEnterData
 from apps.sales.serializers import KPIResultSerializer, PeriodSerializer
 
 
+class DimensionPermission(BasePermission):
+    """Everyone signed in reads the lines, products and cost headings; only
+    the administrators, the CEO and the factory's head change them — a piece
+    rate or a line switched off moves every report."""
+
+    message = "تغییر این فهرست با مدیر سامانه، مدیرعامل و مدیر کارخانه است."
+
+    def has_permission(self, request, view):
+        from apps.accounts.modules import can_manage
+        from apps.orders.roles import factory_users, is_in
+
+        u = request.user
+        if not (u and u.is_authenticated):
+            return False
+        return request.method in SAFE_METHODS or can_manage(u) or is_in(u, factory_users())
+
+
 # -------------------- Dimensions --------------------
 class MachineViewSet(viewsets.ModelViewSet):
     queryset = DimMachine.objects.all()
     serializer_class = MachineSerializer
+    permission_classes = [DimensionPermission]
     filterset_fields = ["kind", "is_active"]
 
 
 class ProductViewSet(viewsets.ModelViewSet):
     queryset = DimProduct.objects.all()
     serializer_class = ProductSerializer
+    permission_classes = [DimensionPermission]
 
 
 class CostCategoryViewSet(viewsets.ModelViewSet):
     queryset = DimCostCategory.objects.all()
     serializer_class = CostCategorySerializer
+    permission_classes = [DimensionPermission]
 
 
 class BenchmarkViewSet(viewsets.ModelViewSet):

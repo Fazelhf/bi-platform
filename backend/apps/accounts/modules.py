@@ -108,6 +108,23 @@ def _production_plan(u) -> bool:
     return is_factory(u) or is_support(u)
 
 
+def _plan_work(u) -> bool:
+    # واحد تولید without مدیر پشتیبانی, who reads the plan but does not make it.
+    if not _authed(u):
+        return False
+    from apps.orders.roles import is_factory
+
+    return is_factory(u)
+
+
+def _plan_manage(u) -> bool:
+    if not _authed(u):
+        return False
+    from apps.orders.roles import factory_users, is_in
+
+    return u.is_superuser or is_in(u, factory_users())
+
+
 def _commercial(u) -> bool:
     return _authed(u) and (u.reads_company or u.is_superuser or u.department == "commercial")
 
@@ -160,10 +177,18 @@ MODULES: list[Module] = [
            hint="فرم روزانه‌ی تولید. مدیر پشتیبانی به‌طور پیش‌فرض ندارد."),
     Module("orders", "سفارش‌ها", "تولید", _orders, api=("/api/orders/",),
            # The plan's own endpoints, and the two the plan page reads too.
-           api_except=("/api/orders/jobs/", "/api/orders/me/", "/api/orders/options/"),
+           api_except=("/api/orders/plan/", "/api/orders/me/", "/api/orders/options/"),
            hint="فرم سفارش، امضاها و ارسال."),
-    Module("production_plan", "برنامه تولید", "تولید", _production_plan, api=("/api/orders/jobs/",),
-           hint="کارهای تولید: زمان‌بندی، شروع، ثبت تولید و پایان. پیش‌فرض: کارخانه و پشتیبانی."),
+    Module("production_plan", "برنامه تولید", "تولید", _production_plan, api=("/api/orders/plan/",),
+           hint="دیدن و چاپ برنامه. پیش‌فرض: کارخانه و پشتیبانی."),
+    # What one may do on that page. Unlike the rest these open *writing*
+    # (apps.orders.planning.can); the page itself is the switch above.
+    Module("plan_edit", "برنامه تولید: برنامه‌ریزی", "تولید", _plan_work,
+           hint="ساخت و ویرایش نوبت‌ها (برنامه‌ریز). پیش‌فرض: واحد تولید."),
+    Module("plan_record", "برنامه تولید: ثبت تولید", "تولید", _plan_work,
+           hint="شروع و ثبت تولید واقعی (سرپرست و اپراتور). پیش‌فرض: واحد تولید."),
+    Module("plan_manage", "برنامه تولید: مدیریت", "تولید", _plan_manage,
+           hint="پایان، بازگشایی، لغو، ابطال ثبت، برنامه‌ی بدون سفارش و تنظیمات. پیش‌فرض: مدیر کارخانه."),
     Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),
     Module("commercial", "بازرگانی داخلی", "بازرگانی", _commercial,
            api=("/api/commercial/",), api_except=("/api/commercial/foreign/",)),
