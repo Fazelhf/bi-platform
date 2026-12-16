@@ -13,7 +13,9 @@ After the CEO signs, a row splits into what actually happens to it: rolls
 taken from the factory warehouse or the Tehran depot (`Dispatch`), and rolls
 that have to be made first (`ProductionJob`). The factory plans the jobs,
 records what came off the lines (`JobOutput`), and the finished rolls join
-the dispatch queue. A row is done when every roll has reached the customer.
+the dispatch queue. Labels and ribbons are not made in the factory: what
+انبار تهران lacks of them پشتیبانی buys in. The same `ProductionJob` tracks
+that (`OrderLine.bought`), but it is پشتیبانی's and the factory never sees it. A row is done when every roll has reached the customer.
 
 Nothing here talks to آرپا: these orders are entered by hand, by the people
 who used to fill in the paper.
@@ -123,6 +125,18 @@ def plain(text: str) -> str:
     return (text or "").translate(str.maketrans("يك۰۱۲۳۴۵۶۷۸۹", "یک0123456789"))
 
 
+#: Names of what is bought in rather than made — in آرپا's spelling too.
+_BOUGHT_NAMES = ("لیبل", "ليبل", "ریبون", "ريبون")
+
+
+def bought_q(prefix: str = "") -> models.Q:
+    """`OrderLine.bought` as a filter, e.g. `bought_q("line__")`."""
+    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]})
+    for name in _BOUGHT_NAMES:
+        q |= models.Q(**{f"{prefix}product_label__contains": name})
+    return q
+
+
 class OrderSheet(TimeStampedModel):
     """برگه سفارش — what goes up for signatures together."""
 
@@ -216,6 +230,12 @@ class OrderLine(TimeStampedModel):
 
     def __str__(self) -> str:
         return f"{self.sheet} · {self.row}"
+
+    @property
+    def bought(self) -> bool:
+        """A label or a ribbon: پشتیبانی supplies it, the factory has no part.
+        By name as well, for rows entered on the roll form before «فرم لیبل»."""
+        return self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
 
     @property
     def size(self) -> str:
@@ -318,12 +338,23 @@ class LineEvent(models.Model):
         ordering = ("at", "id")
         indexes = [models.Index(fields=["line", "at"])]
 
+    #: The same steps in a bought-in row's words.
+    BOUGHT_LABEL = {
+        Action.JOB: "درخواست تأمین", Action.SUPPLIED: "پاسخ پشتیبانی", Action.SCHEDULED: "موعد تأمین",
+        Action.STARTED: "شروع تأمین", Action.OUTPUT: "رسید", Action.PRODUCED: "پایان تأمین",
+    }
+
+    def label(self, line) -> str:
+        """`line` is passed in: the caller has it, already loaded."""
+        return (line.bought and self.BOUGHT_LABEL.get(self.action)) or self.get_action_display()
+
     def __str__(self) -> str:
         return f"{self.line} · {self.get_action_display()}"
 
 
 class ProductionJob(TimeStampedModel):
-    """دستور تولید — the rolls of one row that the factory has to make."""
+    """دستور تولید — the rolls of one row that the factory has to make; for a
+    label or a ribbon, تأمین — what پشتیبانی has to buy in."""
 
     class Status(models.TextChoices):
         QUEUED = "queued", "منتظر پاسخ کارخانه"
@@ -357,8 +388,22 @@ class ProductionJob(TimeStampedModel):
         return self.number or f"MO#{self.pk}"
 
     @property
+    def status_label(self) -> str:
+        if self.line.bought:
+            return BOUGHT_STATUS.get(self.status) or self.get_status_display()
+        return self.get_status_display()
+
+    @property
     def produced(self) -> int:
         return self.outputs.aggregate(s=Sum("qty"))["s"] or 0
+
+
+BOUGHT_STATUS = {
+    ProductionJob.Status.QUEUED: "منتظر تأمین پشتیبانی",
+    ProductionJob.Status.SCHEDULED: "موعد تأمین مشخص شد",
+    ProductionJob.Status.RUNNING: "بخشی رسیده",
+    ProductionJob.Status.DONE: "تأمین شد",
+}
 
 
 class JobOutput(models.Model):

@@ -395,6 +395,84 @@ class OrdersTestCase(APITestCase):
         self.assertEqual((a["rolls"], a["spec"]), (240, "لیبل 57×40 · 1 ردیفه · 750 تایی · حرارتی"))
         self.assertEqual((r.data["form"], b["item"]), ("label", "label"))  # a roll cannot sit on a label form
 
+    def label_line(self, by=None, **extra):
+        """A label row signed up to the CEO, with none in انبار تهران."""
+        self.as_(by or self.rep)
+        r = self.client.post("/api/orders/sheets/", {"form": "label", "channel": "team", "submit": True, "lines": [
+            {"item": "label", "width_mm": 57, "height_mm": 40, "per_carton": 60, "cartons": 4,
+             "customer": self.customer.id, **extra}]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        line_id = r.data["lines"][0]["id"]
+        self.assertEqual(self.decide(self.mgr, line_id).status_code, 200)
+        self.assertEqual(self.decide(self.support, line_id, allocation={"tehran": 40}).status_code, 200)
+        self.assertEqual(self.decide(self.ceo, line_id).status_code, 200)
+        return line_id
+
+    def test_labels_and_ribbons_are_bought_by_support_not_made(self):
+        from apps.core.models import Notification
+
+        for item in ("label", "ribbon"):
+            line_id = self.label_line(item=item)
+            self.assertFalse(Notification.objects.filter(recipient=self.factory).exists())
+            self.assertEqual(self.todo(self.factory), [])
+            self.assertEqual(self.client.get("/api/orders/jobs/").data, [])  # not on برنامه تولید
+            self.assertEqual(self.supply(self.factory, line_id, 0, "2026-12-20").status_code, 403)
+            job = ProductionJob.objects.get(line=line_id)
+            self.assertEqual((job.qty, job.number[:3]), (200, "PO-"))
+            self.client.force_authenticate(self.factory)
+            self.assertEqual(self.client.post(f"/api/orders/jobs/{job.id}/start/").status_code, 403)
+
+            self.assertEqual(self.todo(self.support), [["supply"]])
+            r = self.supply(self.support, line_id, 0, "2026-12-20")
+            self.assertEqual(r.status_code, 200, r.data)
+            self.assertEqual(r.data["lines"][0]["track_label"], "آماده؛ منتظر تأیید مدیر فروش")
+            r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 200}, format="json")
+            self.assertEqual(r.status_code, 200, r.data)
+            line = r.data["lines"][0]
+            self.assertIn("رسید", [e["action_label"] for e in line["events"]])
+            self.assertNotIn("کارخانه", [e["as_role"] for e in line["events"]])
+            # All of it leaves from انبار تهران, by پشتیبانی.
+            self.assertEqual([(d["source"], d["qty"]) for d in line["dispatches"]], [("tehran", 200), ("tehran", 40)])
+            for d in line["dispatches"]:
+                self.as_(self.mgr)
+                self.client.post(f"/api/orders/dispatches/{d['id']}/release/", {"ok": True}, format="json")
+                self.as_(self.support)
+                for act in ("ship", "deliver"):
+                    r = self.client.post(f"/api/orders/dispatches/{d['id']}/{act}/", {}, format="json")
+                    self.assertEqual(r.status_code, 200, r.data)
+            self.assertEqual(OrderLine.objects.get(pk=line_id).stage, Stage.DONE)
+
+    def test_labels_already_in_hand_go_out_from_tehran(self):
+        line_id = self.label_line()
+        self.assertEqual(self.supply(self.support, line_id, 200).status_code, 200)
+        line = OrderLine.objects.get(pk=line_id)
+        self.assertEqual((line.qty_tehran, line.qty_factory, line.qty_produce), (240, 0, 0))
+
+    def test_support_manager_files_an_order(self):
+        self.as_(self.support)
+        self.assertTrue(self.client.get("/api/orders/me/").data["can_create"])
+        sheet = self.new_sheet(by=self.support)
+        self.assertEqual(sheet["sales_manager"]["id"], self.mgr.id)
+        self.assertEqual(sheet["lines"][0]["stage"], Stage.SALES)
+
+    def test_support_section(self):
+        from apps.accounts.modules import has
+
+        boss = User.objects.create_user(username="sup2", password="pw12345!", role="manager", department="support")
+        clerk = User.objects.create_user(username="sup3", password="pw12345!", role="operator", department="support")
+        self.assertEqual(roles.support_users(), [self.support, boss])
+        for u in (boss, clerk):
+            self.assertFalse(roles.is_factory(u))
+            self.assertTrue(has(u, "orders") and has(u, "production_plan") and has(u, "production"))
+            self.assertFalse(has(u, "production_entry"))
+        line_id = self.new_sheet()["lines"][0]["id"]
+        self.decide(self.mgr, line_id)
+        self.assertEqual(self.decide(clerk, line_id, allocation={"tehran": 0}).status_code, 403)
+        self.as_(clerk)
+        self.assertEqual(len(self.client.get("/api/orders/lines/").data), 1)  # reads every order
+        self.assertFalse(self.client.get("/api/orders/me/").data["can_create"])
+        self.assertEqual(self.decide(boss, line_id, allocation={"tehran": 0}).status_code, 200)
+
     def test_seller_may_enter_for_another_channel(self):
         b2b = User.objects.create_user(username="b2bmgr", password="pw12345!", role="manager", department="sales_b2b")
         self.as_(self.rep)

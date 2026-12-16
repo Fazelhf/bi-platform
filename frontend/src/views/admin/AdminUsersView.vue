@@ -25,9 +25,12 @@ const columns: CrudColumn[] = [
     options: [
       { value: "", label: "— بدون بخش" },
       { value: "production", label: "تولید" },
+      { value: "support", label: "پشتیبانی" },
       { value: "sales_org", label: "فروش بانکی" },
       { value: "sales_team", label: "فروش همکار" },
       { value: "sales_b2b", label: "فروش B2B" },
+      { value: "finance", label: "مالی" },
+      { value: "commercial", label: "بازرگانی" },
     ],
   },
   { key: "is_active", label: "فعال", type: "boolean" },

@@ -31,7 +31,8 @@ async function cancelLine() {
   }
 }
 
-const ROLE_WORD: Record<string, string> = { factory: "انبار کارخانه", tehran: "انبار تهران", produce: "کارخانه" };
+const ROLE_WORD: Record<string, string> = { factory: "انبار کارخانه", tehran: "انبار تهران" };
+const roleWord = (k: string) => ROLE_WORD[k] ?? (props.line.bought ? "تأمین با پشتیبانی" : "کارخانه");
 
 const FIELD: Record<string, string> = {
   rolls: "تعداد رول", cartons: "تعداد کارتن", per_carton: "در کارتن", customer_name: "خریدار",
@@ -40,7 +41,7 @@ const FIELD: Record<string, string> = {
 function changeText(ch: Record<string, any>): string {
   if (ch.allocation) {
     return Object.entries(ch.allocation as Record<string, number>).filter(([, v]) => v > 0)
-      .map(([k, v]) => `${fa(v)} ${ROLE_WORD[k]}`).join("، ");
+      .map(([k, v]) => `${fa(v)} ${roleWord(k)}`).join("، ");
   }
   return Object.entries(ch).filter(([k]) => FIELD[k])
     .map(([k, [a, b]]) => `${FIELD[k]} ${typeof a === "number" ? fa(a) : a ?? "—"} ← ${typeof b === "number" ? fa(b) : b ?? "—"}`).join("، ");

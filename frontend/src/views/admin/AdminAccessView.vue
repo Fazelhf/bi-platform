@@ -46,7 +46,7 @@ const selectedId = ref<number | null>(null);
 const saving = ref<string | null>(null);
 
 const DEPT: Record<string, string> = {
-  "": "بدون بخش", production: "تولید", sales_org: "فروش بانکی", sales_team: "فروش همکار",
+  "": "بدون بخش", production: "تولید", support: "پشتیبانی", sales_org: "فروش بانکی", sales_team: "فروش همکار",
   sales_b2b: "فروش B2B", finance: "مالی", commercial: "بازرگانی",
 };
 const ROLE: Record<string, string> = {

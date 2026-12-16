@@ -238,6 +238,13 @@ function orderItems(): Item[] {
 function foldOrders(items: Item[]) {
   const extra = orderItems();
   if (!extra.length) return;
+  // Their own section: the orders first, the factory's pages after.
+  if (auth.department === "support" && !auth.isExecutive) {
+    items.splice(0, items.length, {
+      name: "group-production", label: "پشتیبانی", icon: "stamp", badge: () => ordersCount.value, children: [...extra, ...items],
+    });
+    return;
+  }
   const prodNames = ["production-dashboard", "production-entry"];
   const at = items.findIndex((it) => prodNames.includes(it.name));
   if (at >= 0) {
@@ -335,6 +342,8 @@ const menuByRole = computed<Item[]>(() => {
       { name: "production-entry", label: "ورود تولید", icon: "factory" },
       { name: "production-dashboard", label: "داشبورد تولید", icon: "chart" },
     );
+  } else if (auth.department === "support") {
+    items.push({ name: "production-dashboard", label: "داشبورد تولید", icon: "chart" });
   } else if (auth.department === "sales_org") {
     items.push(
       { name: "sales-org-entry", label: "ورود فروش بانکی", icon: "bank" },

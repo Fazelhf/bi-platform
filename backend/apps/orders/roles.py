@@ -8,9 +8,11 @@ is updated once and the کارتابل follows.
 * **مدیر فروش** of a submitter: climbing from the submitter's own seat, the
   first unit with a head. A head who submits is their own مدیر فروش, so that
   signature is given at once.
-* **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name.
-  پشتیبانی answers for انبار تهران only; the factory for its own warehouse
-  and for production. Each sends out its own loads.
+* **مدیر پشتیبانی**, **مدیر کارخانه**: the head of the department of that name —
+  and, for پشتیبانی, any manager account in the «پشتیبانی» section.
+  پشتیبانی answers for انبار تهران and buys in labels and ribbons, which the
+  factory does not make; the factory answers for its own warehouse and for
+  production. Each sends out its own loads.
 * **مدیرعامل**: any account whose access level is CEO (role «executive»),
   not a box on the chart.
 
@@ -58,9 +60,18 @@ def ceo_users() -> list:
 
 
 def support_users() -> list:
-    return _heads_of(SUPPORT_UNIT) or list(
+    people = _heads_of(SUPPORT_UNIT)
+    people += [u for u in User.objects.filter(is_active=True, role="manager", department="support")
+               if not is_in(u, people)]
+    return people or list(
         User.objects.filter(is_active=True, role="manager", job_title_fa__contains=SUPPORT_UNIT)
     )
+
+
+def suppliers(line) -> list:
+    """Who finds what انبار تهران does not have: پشتیبانی buys in labels and
+    ribbons, the factory makes the rolls."""
+    return support_users() if line.bought else factory_users()
 
 
 def factory_users() -> list:
@@ -183,6 +194,10 @@ class Hats:
             return True
         return not sheet.sales_manager_id and self.ceo
 
+    def supplies(self, line) -> bool:
+        """Answers for the part of the row انبار تهران did not have."""
+        return self.support if line.bought else self.factory
+
     def ships(self, source: str) -> bool:
         """Each warehouse sends its own: تهران is پشتیبانی's, کارخانه the factory's."""
         return self.support if source == "tehran" else self.factory
@@ -191,5 +206,5 @@ class Hats:
 def sees_everything(user) -> bool:
     return bool(
         user.is_superuser or user.reads_company or is_ceo(user)
-        or is_support(user) or user.department == "production"
+        or is_support(user) or user.department in {"production", "support"}
     )

@@ -55,7 +55,7 @@ const REVIEW = ["sales", "support", "ceo"];
 
 /**
  * The road of one row, for the stepper: three signatures, the factory (only
- * if some of it is theirs), مدیر فروش's «ارسال شود», dispatch and delivery.
+ * if some of it is theirs; «تأمین» for labels and ribbons), مدیر فروش's «ارسال شود», dispatch and delivery.
  */
 export function steps(l: Line): Step[] {
   const stopped = ["rejected", "cancelled"].includes(l.stage);
@@ -80,7 +80,7 @@ export function steps(l: Line): Step[] {
     sig("sales", "مدیر فروش", 0),
     sig("support", "پشتیبانی", 1),
     sig("ceo", "مدیرعامل", 2),
-    { key: "make", label: "کارخانه", state: (running || done) && !factory ? "skip" : after(openJob, true) },
+    { key: "make", label: l.bought ? "تأمین" : "کارخانه", state: (running || done) && !factory ? "skip" : after(openJob, true) },
     { key: "release", label: "تأیید ارسال", state: after(asked, settled) },
     { key: "ship", label: "ارسال", state: after(cleared, settled && !asked) },
     { key: "deliver", label: "تحویل", state: after(onRoad, false) },
@@ -96,7 +96,7 @@ export function steps(l: Line): Step[] {
 /** What a row asks of the reader, in their own terms. */
 const TODO: Record<string, string> = {
   sign: "منتظر تأیید شما", revise: "برگشته برای اصلاح شما", supply: "منتظر پاسخ شما",
-  release: "ارسال شود؟ منتظر شما", ship: "ارسالش با شماست", make: "در دست تولید",
+  release: "ارسال شود؟ منتظر شما", ship: "ارسالش با شماست",
 };
 
 /** One short phrase: where the row is, in the words people use. */
@@ -115,7 +115,7 @@ export function supplyText(l: Line): string {
   return [
     a.tehran ? `${fa(a.tehran)} انبار تهران` : "",
     a.factory ? `${fa(a.factory)} انبار کارخانه` : "",
-    a.produce ? `${fa(a.produce)} ${open ? "کارخانه" : "تولید"}` : "",
+    a.produce ? `${fa(a.produce)} ${l.bought ? (open ? "تأمین با پشتیبانی" : "تأمین") : open ? "کارخانه" : "تولید"}` : "",
   ].filter(Boolean).join("، ");
 }
 

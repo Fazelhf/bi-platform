@@ -14,7 +14,7 @@ from apps.adminpanel.models import LoginEvent, Team
 from apps.core.models import AuditLog, FactKPI
 
 DEPT_LABEL = {
-    "": "—", "production": "تولید", "sales_org": "فروش بانکی",
+    "": "—", "production": "تولید", "support": "پشتیبانی", "sales_org": "فروش بانکی",
     "sales_team": "فروش همکار", "sales_b2b": "فروش B2B",
 }
 ROLE_LABEL = {

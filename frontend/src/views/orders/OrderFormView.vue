@@ -66,6 +66,8 @@ const form = reactive({ channel: "", note: "", is_demo: false, rows: [] as Row[]
 
 function blank(): Row {
   const last = form.rows[form.rows.length - 1];
+  // Someone who does not sell (مدیر پشتیبانی) enters for a کارشناس, and picks who.
+  const self = opts.value?.marketers.find((m) => m.id === auth.me?.id);
   return {
     item: isLabel.value ? "label" : "roll", height_mm: null, label_rows: isLabel.value ? 1 : null, labels_per_roll: null,
     product: null, product_label: "", width_mm: null, length_m: null, grammage: null,
@@ -74,8 +76,8 @@ function blank(): Row {
     // A sheet usually goes out for one marketer and often one customer:
     // carry them down so the second row is mostly done.
     customer: last?.customer ?? null, customer_name: last?.customer_name ?? "",
-    marketer: last?.marketer ?? auth.me?.id ?? null,
-    marketer_name: last?.marketer_name ?? auth.me?.display_name_fa ?? "",
+    marketer: last?.marketer ?? self?.id ?? null,
+    marketer_name: last?.marketer_name ?? self?.name ?? "",
     settlement: last?.settlement ?? "", priority: "normal", due_date: "", note: "", more: false,
   };
 }

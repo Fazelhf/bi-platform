@@ -108,7 +108,7 @@ def build(lines) -> dict:
 def event_dict(e, l) -> dict:
     return {
         "id": e.id, "line": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "row": l.row,
-        "at": timezone.localtime(e.at).isoformat(), "action": e.action, "action_label": e.get_action_display(),
+        "at": timezone.localtime(e.at).isoformat(), "action": e.action, "action_label": e.label(l),
         "actor": str(e.actor or ""), "as_role": e.as_role, "note": e.note,
         "customer_name": l.customer_name, "rep": rep_of(l),
         "stage": l.stage, "stage_label": l.get_stage_display(),
@@ -121,7 +121,7 @@ EVENT_HEADS = ["زمان", "برگه", "ردیف", "کارشناس", "خریدا
 ROW_HEADS = [
     "برگه", "ردیف", "تاریخ ارسال", "کارشناس", "ثبت‌کننده", "کانال", "نوع", "کالا", "مشخصات", "کارتن",
     "تعداد کارتن", "در کارتن", "رول", "خریدار", "تسویه", "اولویت", "تحویل تا", "وضعیت", "دفعات برگشت",
-    "انبار تهران", "انبار کارخانه", "تولید", "تولیدشده", "ارسال‌شده", "تحویل‌شده", "آخرین اتفاق", "توضیحات",
+    "انبار تهران", "انبار کارخانه", "تولید یا تأمین", "تولید یا تأمین‌شده", "ارسال‌شده", "تحویل‌شده", "آخرین اتفاق", "توضیحات",
 ]
 
 
@@ -131,14 +131,14 @@ def _text(v):
 
 
 def _event_row(e, l) -> list:
-    return [jtime(e.at), l.sheet.number, l.row, rep_of(l), l.customer_name, l.spec, e.get_action_display(),
+    return [jtime(e.at), l.sheet.number, l.row, rep_of(l), l.customer_name, l.spec, e.label(l),
             str(e.actor or ""), e.as_role, e.note, l.get_stage_display()]
 
 
 def _line_row(l) -> list:
     p = l.progress()
     evs = list(l.events.all())
-    last = f"{evs[-1].get_action_display()} {jtime(evs[-1].at)}" if evs else ""
+    last = f"{evs[-1].label(l)} {jtime(evs[-1].at)}" if evs else ""
     return [
         l.sheet.number, l.row, jday(sent_on(l)), rep_of(l), str(l.sheet.created_by),
         l.sheet.get_channel_display(), l.get_item_display(), l.title, l.spec, l.carton_type,

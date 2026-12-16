@@ -133,6 +133,7 @@ export function currentPeriodId(periods: Period[]): number | null {
 export type Department =
   | ""
   | "production"
+  | "support"
   | "sales_org"
   | "sales_team"
   | "sales_b2b"

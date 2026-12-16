@@ -27,6 +27,7 @@ class Department(models.TextChoices):
 
     NONE = "", "— (no data-entry section)"
     PRODUCTION = "production", "تولید"
+    SUPPORT = "support", "پشتیبانی"
     SALES_ORG = "sales_org", "فروش بانکی"
     SALES_TEAM = "sales_team", "فروش همکار"
     SALES_B2B = "sales_b2b", "فروش B2B"

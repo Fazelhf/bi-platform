@@ -22,6 +22,8 @@ export interface LineEvent {
 export interface JobOutput { id: number; date: string; qty: number; shift: string; note: string; by: string }
 
 export interface LineBrief {
+  /** A label or a ribbon: پشتیبانی buys it in, the factory has no part in it. */
+  bought: boolean;
   id: number; sheet: number; sheet_number: string; is_demo: boolean; row: number; spec: string;
   /** The product name exactly as recorded; the row's size when the name says another. */
   title: string; other_size: string;
@@ -217,11 +219,11 @@ export const ordersApi = {
   async dispatches(params: Record<string, string> = {}): Promise<Dispatch[]> {
     return (await api.get("/orders/dispatches/", { params })).data;
   },
-  /** کارخانه: how many are in its store, and by when the rest is made. */
+  /** کارخانه: how many are in its store, and by when the rest is made (پشتیبانی: bought). */
   async supply(lineId: number, body: { stock: number; date?: string }): Promise<Sheet> {
     return (await api.post(`/orders/lines/${lineId}/supply/`, body)).data;
   },
-  /** کارخانه: «تولید شد» on a row, without برنامه تولید. */
+  /** کارخانه: «تولید شد» on a row, without برنامه تولید; پشتیبانی: «رسید». */
   async produced(lineId: number, body: { qty: number; date?: string; note?: string }): Promise<Sheet> {
     return (await api.post(`/orders/lines/${lineId}/produced/`, body)).data;
   },

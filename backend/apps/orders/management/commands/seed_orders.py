@@ -268,7 +268,7 @@ class Command(BaseCommand):
             if until == Stage.EXECUTION and alloc and alloc[idx][0]:
                 # The factory answered: this many in its store, the rest made.
                 f, _, p = alloc[idx]
-                workflow.supply(line, self.factory, f, self.today + timedelta(days=4) if p else None)
+                workflow.supply(line, self.support if line.bought else self.factory, f, self.today + timedelta(days=4) if p else None)
             if late_days:
                 OrderLine.objects.filter(pk=line.pk).update(
                     stage_since=timezone.now() - timedelta(days=late_days))

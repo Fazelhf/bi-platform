@@ -37,6 +37,7 @@ const DEPARTMENTS = [
   { value: "sales_org", label: "فروش بانکی" },
   { value: "sales_b2b", label: "فروش B2B" },
   { value: "production", label: "تولید" },
+  { value: "support", label: "پشتیبانی" },
   { value: "finance", label: "مالی" },
   { value: "commercial", label: "بازرگانی" },
 ];

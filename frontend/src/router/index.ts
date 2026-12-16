@@ -31,6 +31,8 @@ export function homeRouteFor(department: string): string {
   switch (department) {
     case "production":
       return "production-entry";
+    case "support":
+      return "orders-home";
     case "sales_org":
       return "sales-org-entry";
     case "sales_team":

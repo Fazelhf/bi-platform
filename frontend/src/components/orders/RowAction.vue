@@ -80,10 +80,11 @@ async function hold() {
     <button v-else-if="kind === 'revise'" class="btn bg-panel text-white" @click="emit('open')">دیدن دلیل و اصلاح</button>
 
     <template v-else-if="kind === 'supply'">
-      <span class="text-slate-500">{{ fa(left) }} رول؛ موجود</span>
-      <input v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp w-20" aria-label="موجودی انبار کارخانه" />
+      <span v-if="line.bought" class="text-slate-500">{{ fa(left) }} رول باید تأمین شود</span>
+      <span v-else class="text-slate-500">{{ fa(left) }} رول؛ موجود</span>
+      <input v-if="!line.bought" v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp w-20" aria-label="موجودی انبار کارخانه" />
       <template v-if="rest">
-        <span class="text-slate-500">بقیه تا</span>
+        <span class="text-slate-500">{{ line.bought ? "تا" : "بقیه تا" }}</span>
         <div class="w-36"><JalaliDateField v-model="f.date" /></div>
       </template>
       <button class="btn bg-emerald-600 text-white" :disabled="busy || (!!rest && !f.date)"
@@ -91,9 +92,9 @@ async function hold() {
     </template>
 
     <template v-else-if="kind === 'make'">
-      <input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp w-20" aria-label="تعداد تولیدشده" />
+      <input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp w-20" :aria-label="line.bought ? 'تعداد رسیده' : 'تعداد تولیدشده'" />
       <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
-        @click="run(() => ordersApi.produced(line.id, { qty: Number(f.made) }), 'تولید ثبت شد')">تولید شد</button>
+        @click="run(() => ordersApi.produced(line.id, { qty: Number(f.made) }), line.bought ? 'رسید ثبت شد' : 'تولید ثبت شد')">{{ line.bought ? "رسید" : "تولید شد" }}</button>
     </template>
 
     <template v-else-if="load && kind === 'release'">
