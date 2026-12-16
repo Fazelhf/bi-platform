@@ -71,7 +71,7 @@ const f = (v: number | string | null | undefined) => (v === null || v === undefi
             <td>{{ [rowsText(l.label_rows), l.labels_per_roll ? `${f(l.labels_per_roll)} تایی` : ""].filter(Boolean).join(" ") }}</td>
           </template>
           <template v-else><td>{{ f(l.width_mm) }}</td><td>{{ f(l.length_m) }}</td><td>{{ f(l.grammage) }}</td></template>
-          <td>{{ l.paper_type }}</td><td>{{ [l.print_type, l.print_text].filter(Boolean).join(" · ") }}</td>
+          <td>{{ [l.paper_type, l.variant].filter(Boolean).join(" · ") }}</td><td>{{ [l.print_type, l.print_text].filter(Boolean).join(" · ") }}</td>
           <td>{{ l.carton_type }}</td><td>{{ f(l.per_carton) }}</td><td><b>{{ f(l.rolls) }}</b></td><td>{{ f(l.cartons) }}</td>
           <td>{{ l.customer_name }}</td><td>{{ l.note }}</td><td>{{ l.marketer_name }}</td><td>{{ l.settlement }}</td>
           <td>{{ supply(l) }}</td><td>{{ l.stage_label }}</td>

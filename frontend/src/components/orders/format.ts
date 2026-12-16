@@ -30,10 +30,10 @@ export function sizeText(l: { width_mm: number | null; length_m: number | null; 
 
 const ITEM: Record<string, string> = { roll: "رول", label: "لیبل", ribbon: "ریبون" };
 
-/** «رول ۷۹ × ۲۴۰», «لیبل ۵۷ × ۴۰», «ریبون ۱۱۰ × ۳۰۰» — the row's name. */
-export function itemTitle(l: { item?: string; product_label?: string; label?: string; width_mm: number | null; length_m: number | null; height_mm?: number | null }): string {
+/** «رول ۷۹ × ۲۴۰», «رول ۷۹ × ۲۳۰ بنکیت», «لیبل ۵۷ × ۴۰», «ریبون ۱۱۰ × ۳۰۰» — the row's name. */
+export function itemTitle(l: { item?: string; product_label?: string; label?: string; variant?: string; width_mm: number | null; length_m: number | null; height_mm?: number | null }): string {
   const size = sizeText(l);
-  return size ? `${ITEM[l.item ?? "roll"]} ${size}` : l.product_label || l.label || "";
+  return size ? [`${ITEM[l.item ?? "roll"]} ${size}`, faDigits(l.variant ?? "")].filter(Boolean).join(" ") : l.product_label || l.label || "";
 }
 
 /** «تک ردیفه», «سه ردیفه». */

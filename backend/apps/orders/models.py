@@ -118,6 +118,24 @@ def tidy_counter(number: str) -> None:
         .update(last_value=max(used, default=0))
 
 
+def variant_of(label: str, known=()) -> str:
+    """What the catalogue name says beyond size and print: «79 - 230 - بنکیت -
+    ساده» → «بنکیت». The machine the roll is cut for (بنکیت، وینکور، جی آر جی،
+    ان سی آر) is only in the name, and the factory has to know it. `known` is
+    what the row already says in its own columns."""
+    import re
+
+    out = []
+    for part in re.split(r"\s*-\s*", (label or "").replace("ي", "ی").replace("ك", "ک")):
+        part = re.sub(r"رول|ساده|چاپی|چاپ", " ", part)
+        part = re.sub(r"^[\d\s./*×]+(?=[^\d\s])", "", " ".join(part.split()))
+        if not part or re.fullmatch(r"[\d\s./*×xX]*\d[\d\s./*×xX]*", part):
+            continue
+        if part not in known and part not in out:
+            out.append(part)
+    return " · ".join(out)
+
+
 class OrderSheet(TimeStampedModel):
     """برگه سفارش — what goes up for signatures together."""
 
@@ -213,6 +231,12 @@ class OrderLine(TimeStampedModel):
         return f"{self.sheet} · {self.row}"
 
     @property
+    def variant(self) -> str:
+        if self.item != Item.ROLL or not self.width_mm:
+            return ""  # without a size the name is shown whole anyway
+        return variant_of(self.product_label, {self.paper_type, self.print_type, self.print_text, self.carton_type})
+
+    @property
     def spec(self) -> str:
         """«۷۹×۲۴۰ · ۵۵گ · حرارتی · ساده» — the row as the factory reads it."""
         parts = []
@@ -220,6 +244,8 @@ class OrderLine(TimeStampedModel):
         if self.width_mm and second:
             head = "" if self.item == Item.ROLL else f"{self.get_item_display()} "
             parts.append(f"{head}{self.width_mm}×{second}")
+        if self.variant:
+            parts.append(self.variant)
         if self.label_rows:
             parts.append(f"{self.label_rows} ردیفه")
         if self.labels_per_roll:

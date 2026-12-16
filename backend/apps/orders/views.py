@@ -20,7 +20,7 @@ from rest_framework.views import APIView
 from apps.orders import roles, workflow
 from apps.orders.models import (
     CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
-    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter,
+    OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter, variant_of,
 )
 from apps.sales.models import SalesChannel
 from apps.core.models import Notification
@@ -130,7 +130,7 @@ def dispatch_dict(d: Dispatch, with_line=False, hats: roles.Hats | None = None, 
 def line_brief(l: OrderLine) -> dict:
     return {
         "id": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "is_demo": l.sheet.is_demo, "row": l.row,
-        "spec": l.spec, "product_label": l.product_label, "rolls": l.rolls,
+        "spec": l.spec, "variant": l.variant, "product_label": l.product_label, "rolls": l.rolls,
         "customer_name": l.customer_name, "marketer_name": l.marketer_name,
         "priority": l.priority, "priority_label": l.get_priority_display(),
         "due_date": _d(l.due_date), "stage": l.stage, "stage_label": l.get_stage_display(),
@@ -466,6 +466,7 @@ class ProductsView(Base):
                 continue  # آرپا brought the same product in twice
             seen.add(key)
             hits.append({"id": p.id, "label": p.name_fa, "width_mm": w, "length_m": ln,
+                         "variant": variant_of(p.name_fa) if w else "",
                          "print_type": "چاپی" if printed else "ساده"})
         # Exact size first, then shorter names (the plain product before variants).
         def rank(h):

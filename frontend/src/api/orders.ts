@@ -23,6 +23,8 @@ export interface JobOutput { id: number; date: string; qty: number; shift: strin
 
 export interface LineBrief {
   id: number; sheet: number; sheet_number: string; is_demo: boolean; row: number; spec: string;
+  /** The machine the roll is for, from the product name: «بنکیت», «وینکور». */
+  variant: string;
   product_label: string; rolls: number; customer_name: string; marketer_name: string;
   priority: string; priority_label: string; due_date: string | null;
   stage: Stage; stage_label: string; print_text: string; carton_type: string;
@@ -102,7 +104,7 @@ export interface Options {
 }
 
 export interface ProductHit {
-  id: number; label: string; width_mm: number | null; length_m: number | null; print_type: string;
+  id: number; label: string; width_mm: number | null; length_m: number | null; print_type: string; variant?: string;
   item?: Item; height_mm?: number | null; label_rows?: number | null; labels_per_roll?: number | null; paper_type?: string;
   last: { grammage: number | null; paper_type: string; carton_type: string; per_carton: number | null } | null;
 }

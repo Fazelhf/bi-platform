@@ -412,3 +412,14 @@ class OrdersTestCase(APITestCase):
         self.assertEqual(printed(), {str(self.mgr.id): img})
         self.client.put(url, {"active": False}, format="json")
         self.assertEqual(printed(), {})
+
+    def test_the_machine_a_roll_is_for_shows_on_the_row(self):
+        from apps.orders.models import variant_of
+
+        for name, want in {"79 - 230 - بنکيت - ساده": "بنکیت", "240 - 79 - ساده": "", "79 - 240 - وینکور - چاپی": "وینکور",
+                           "رول 79 240": "", "57*40": "", "79 120 وینکور": "وینکور", "57 - 40 - لوله 40": "لوله 40", "79 - 80 - جی آر جی - ساده": "جی آر جی"}.items():
+            self.assertEqual(variant_of(name), want, name)
+        row = {"product_label": "79 - 230 - بنکيت - ساده", "width_mm": 79, "length_m": 230, "print_type": "ساده",
+               "rolls": 10, "customer": self.customer.id}
+        line = self.new_sheet(rows=[row])["lines"][0]
+        self.assertEqual((line["variant"], line["spec"]), ("بنکیت", "79×230 · بنکیت · ساده"))
