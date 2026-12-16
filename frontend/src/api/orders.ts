@@ -61,7 +61,12 @@ export interface Line extends LineBrief {
   track_label: string; waiting_for: string[]; my_role: string | null;
   /** What the row needs from this user now; empty = not their turn. */
   todo: ("sign" | "revise" | "supply" | "make" | "release" | "ship")[];
-  can_make: boolean; created_by_name: string; channel_label: string;
+  can_make: boolean; created_by_name: string; channel: string; channel_label: string;
+  submitted_at: string | null;
+  /** Whose order: the row's بازاریاب, else who entered it. */
+  rep: string;
+  /** Times sent back; and whether it was ever sent back or rejected. */
+  returns: number; was_back: boolean;
   editable: boolean; can_cancel: boolean;
   events?: LineEvent[]; jobs?: Job[]; dispatches?: Dispatch[];
 }
@@ -125,6 +130,23 @@ export interface Summary {
   ready_rolls: number; in_transit_rolls: number; produced_month: number; delivered_month: number;
 }
 
+export interface ReportEvent {
+  id: number; line: number; sheet: number; sheet_number: string; row: number; at: string;
+  action: string; action_label: string; actor: string; as_role: string; note: string;
+  customer_name: string; rep: string; stage: Stage; stage_label: string;
+}
+
+export interface Report {
+  rows: number; rolls: number;
+  reps: {
+    rep: string; rows: number; rolls: number; open: number; done: number; back: number;
+    returns: number; rejected: number; cancelled: number; days_to_sign: number | null;
+  }[];
+  stages: { stage: Stage; label: string; rows: number; rolls: number }[];
+  channels: { channel: string; label: string; rows: number; rolls: number }[];
+  events: ReportEvent[]; event_count: number; back: ReportEvent[]; rep_names: string[];
+}
+
 export interface Decision {
   line: number; action: "approve" | "reject" | "revision"; note?: string;
   /** پشتیبانی answers for انبار تهران only; the rest is the factory's. */
@@ -149,6 +171,12 @@ export const ordersApi = {
   },
   async summary(): Promise<Summary> {
     return (await api.get("/orders/summary/")).data;
+  },
+  async report(params: Record<string, string>): Promise<Report> {
+    return (await api.get("/orders/report/", { params })).data;
+  },
+  async reportExcel(params: Record<string, string>): Promise<Blob> {
+    return (await api.get("/orders/report/excel/", { params, responseType: "blob" })).data;
   },
   async inbox(): Promise<Inbox> {
     return (await api.get("/orders/inbox/")).data;

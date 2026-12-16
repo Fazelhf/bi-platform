@@ -38,7 +38,9 @@
 | `backend/apps/orders/roles.py` | چه کسی کیست، از چارت سازمانی؛ `Hats` یک‌بار در هر درخواست |
 | `backend/apps/orders/models.py` | مدل‌ها، شماره‌گذاری، `variant_of` (بنکیت، وینکور و… از نام کالا) |
 | `backend/apps/orders/views.py` | API زیر `/api/orders/`؛ خواندن نام لیبل `_parse_label`، کانال‌ها `open_channels` |
-| `frontend/src/views/orders/` | لیست، برگه، فرم، چاپ، برنامه تولید |
+| `backend/apps/orders/report.py` | گزارش و خروجی اکسل؛ هر دو از `build`، با همان دسترسی لیست و بدون دمو |
+| `frontend/src/composables/useOrderFilter.ts` | فیلترها (در آدرس صفحه) و `SORTS` مرتب‌سازی لیست |
+| `frontend/src/views/orders/` | لیست، گزارش، برگه، فرم، چاپ، برنامه تولید |
 | `frontend/src/components/orders/` | `LineRow` ردیف، `RowAction` کار هر نفر، `LineDrawer` و `LineWork` پنل، `format.ts` متن‌ها |
 | `frontend/src/composables/useSigning.ts` | انتخاب و تأیید گروهی |
 

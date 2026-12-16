@@ -8,6 +8,8 @@ urlpatterns = [
     path("products/", v.ProductsView.as_view()),
     path("customers/", v.CustomersView.as_view()),
     path("summary/", v.SummaryView.as_view()),
+    path("report/", v.ReportView.as_view()),
+    path("report/excel/", v.ReportView.as_view(excel=True)),
     path("inbox/", v.InboxView.as_view()),
     path("sheets/", v.SheetListView.as_view()),
     path("sheets/<int:pk>/", v.SheetDetailView.as_view()),

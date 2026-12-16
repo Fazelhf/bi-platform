@@ -124,6 +124,7 @@ const CHILD_PARENT: Record<string, string> = {
   "foreign-order": "foreign-orders",
   "orders-sheet": "orders-home",
   "orders-new": "orders-home",
+  "orders-report": "orders-home",
   "orders-edit": "orders-home",
 };
 

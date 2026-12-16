@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ordersApi, type Line, type Me, type SheetSummary } from "@/api/orders";
 import { useSigning } from "@/composables/useSigning";
+import { SORTS, useOrderFilter } from "@/composables/useOrderFilter";
+import OrderFilters from "@/components/orders/OrderFilters.vue";
 import LineRow from "@/components/orders/LineRow.vue";
 import OrderHead from "@/components/orders/OrderHead.vue";
 import SelectAll from "@/components/orders/SelectAll.vue";
@@ -43,12 +45,20 @@ const counts = computed(() => Object.fromEntries(FILTERS.map((f) => [f.key, line
 /** The «دمو» tab exists only while there are demo rows; once they are all deleted it goes. */
 const tabs = computed(() => FILTERS.filter((f) => f.key !== "demo" || counts.value.demo > 0));
 
+const { f: by, params, active, clear, test: passes } = useOrderFilter();
+const reps = computed(() => [...new Set(lines.value.filter((l) => !l.is_demo).map((l) => l.rep))].sort((a, b) => a.localeCompare(b, "fa")));
+const sort = ref(SORTS.some((s) => s.key === route.query.sort) ? String(route.query.sort) : "new");
+const order = computed(() => SORTS.find((s) => s.key === sort.value)!);
+// A status picked by hand is looked for among all rows, not inside one tab.
+watch(() => by.stage, (s) => { if (s && filter.value !== "demo") filter.value = "all"; });
+
 const shown = computed(() => {
   const f = FILTERS.find((x) => x.key === filter.value) ?? FILTERS[1];
   const term = q.value.trim();
   // A search looks through every real sheet, whichever tab is open.
-  return lines.value.filter((l) => (term && f.key !== "demo" ? !l.is_demo : f.test(l)) && (!term ||
-    `${l.sheet_number} ${l.customer_name} ${l.product_label} ${l.marketer_name} ${l.print_text} ${l.note}`.includes(term)));
+  return lines.value.filter((l) => passes(l) && (term && f.key !== "demo" ? !l.is_demo : f.test(l)) && (!term ||
+    `${l.sheet_number} ${l.customer_name} ${l.product_label} ${l.marketer_name} ${l.print_text} ${l.note}`.includes(term)))
+    .sort((a, b) => order.value.by(a, b) || b.sheet - a.sheet || a.row - b.row);
 });
 
 /** Rows grouped under their sheet, newest sheet first. */
@@ -65,6 +75,9 @@ const groups = computed(() => {
 const FLAT = "orders.flat";
 const flat = ref(localStorage.getItem(FLAT) === "1");
 watch(flat, (v) => localStorage.setItem(FLAT, v ? "1" : "0"));
+
+/** Ordered by the row itself, sheets no longer hold together. */
+const asTable = computed(() => flat.value || order.value.flat);
 
 const open = computed(() => lines.value.find((l) => l.id === openId.value) ?? null);
 const sign = useSigning(shown, () => load());
@@ -84,7 +97,8 @@ async function load() {
   }
 }
 
-watch(filter, (f) => router.replace({ query: { ...route.query, f } }));
+watch([filter, sort, params], ([f, s, p]) =>
+  router.replace({ query: { f, ...(s !== "new" ? { sort: s } : {}), ...p } }));
 watch(() => counts.value.demo, (n) => { if (!n && filter.value === "demo" && !loading.value) filter.value = "mine"; });
 onMounted(load);
 </script>
@@ -107,10 +121,17 @@ onMounted(load);
         </button>
       </div>
       <input v-model="q" placeholder="جستجوی مشتری، شماره یا کالا" class="bg-surface shadow-soft rounded-xl px-3 py-2 text-base lg:text-sm outline-none flex-1 min-w-[160px]" />
+      <button class="bg-surface shadow-soft text-ink rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-report', query: params })">گزارش</button>
       <button v-if="me?.can_create" class="bg-panel text-white rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-new' })">
         برگه سفارش جدید
       </button>
     </div>
+
+    <OrderFilters :f="by" :reps="reps" :active="active" title="فیلتر و مرتب‌سازی" @clear="clear">
+      <select v-model="sort" class="sel" aria-label="مرتب‌سازی">
+        <option v-for="s in SORTS" :key="s.key" :value="s.key">مرتب: {{ s.label }}</option>
+      </select>
+    </OrderFilters>
 
     <!-- drafts -->
     <div v-if="drafts.length" class="flex flex-wrap items-center gap-2 text-sm text-slate-500 px-1">
@@ -131,14 +152,15 @@ onMounted(load);
 
       <div v-else class="flex items-center justify-between -mb-1">
         <SelectAll :sign="sign" />
-        <button class="mr-auto px-1 text-xs text-slate-500 hover:text-ink py-1" @click="flat = !flat">{{ flat ? "به تفکیک برگه" : "همه‌ی ردیف‌ها یکجا" }}</button>
+        <span v-if="active || q" class="text-xs text-slate-500 px-4">{{ fa(shown.length) }} ردیف</span>
+        <button v-if="!order.flat" class="mr-auto px-1 text-xs text-slate-500 hover:text-ink py-1" @click="flat = !flat">{{ flat ? "به تفکیک برگه" : "همه‌ی ردیف‌ها یکجا" }}</button>
       </div>
 
-      <section v-if="flat && shown.length" class="bg-surface rounded-card shadow-soft overflow-hidden">
+      <section v-if="asTable && shown.length" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="shown.some(sign.canPick)" />
         <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
-      <section v-for="(g, i) in flat ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
+      <section v-for="(g, i) in asTable ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <button class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 bg-slate-50 hover:text-ink" @click="router.push({ name: 'orders-sheet', params: { id: g.id } })">
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
           <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>

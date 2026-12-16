@@ -423,3 +423,27 @@ class OrdersTestCase(APITestCase):
                "rolls": 10, "customer": self.customer.id}
         line = self.new_sheet(rows=[row])["lines"][0]
         self.assertEqual((line["variant"], line["spec"]), ("بنکیت", "79×230 · بنکیت · ساده"))
+
+    def test_report_counts_returns_and_exports_everything(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        back = self.new_sheet()["lines"][0]["id"]
+        self.decide(self.mgr, back, "revision", note="=تعداد غلط است")
+        self.new_sheet(by=self.mgr)
+        self.as_(self.ceo)
+        r = self.client.get("/api/orders/report/").data
+        rep = next(x for x in r["reps"] if x["rep"] == "parsa")
+        self.assertEqual((r["rows"], rep["rows"], rep["back"], rep["returns"], rep["open"]), (2, 1, 1, 1, 1))
+        self.assertEqual([e["note"] for e in r["back"]], ["=تعداد غلط است"])
+        self.assertEqual(self.client.get("/api/orders/report/?stage=back").data["rows"], 1)
+        self.assertEqual(self.client.get("/api/orders/report/?to=2020-01-01").data["rows"], 0)
+        self.assertEqual(self.client.get("/api/orders/report/?from=bad").status_code, 400)
+        wb = load_workbook(BytesIO(self.client.get("/api/orders/report/excel/").content))
+        self.assertEqual(wb.sheetnames, ["کارشناسان", "وضعیت", "کانال", "ردیف‌ها", "برگشتی و ردشده", "اتفاقات"])
+        self.assertEqual(wb["برگشتی و ردشده"].cell(row=5, column=10).value, "'=تعداد غلط است")
+        self.assertEqual(wb["ردیف‌ها"].max_row, 6)
+        # A کارشناس gets a report of their own orders only.
+        self.as_(self.rep)
+        self.assertEqual(self.client.get("/api/orders/report/").data["rows"], 1)

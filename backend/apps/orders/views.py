@@ -17,7 +17,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.orders import roles, workflow
+from apps.orders import report, roles, workflow
 from apps.orders.models import (
     CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
     OrderLine, OrderSheet, Priority, ProductionJob, Source, Stage, tidy_counter, variant_of,
@@ -180,6 +180,9 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
         "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
         "todo": workflow.todo(l, hats), "can_make": hats.factory,
+        "submitted_at": _d(l.sheet.submitted_at), "rep": report.rep_of(l), "channel": l.sheet.channel,
+        "returns": sum(e.action == LineEvent.Action.REVISION for e in l.events.all()),
+        "was_back": any(e.action in report.BACK for e in l.events.all()),
         "created_by_name": str(l.sheet.created_by), "channel_label": l.sheet.get_channel_display(),
         "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
         "can_cancel": l.stage not in CLOSED_STAGES and (
@@ -708,6 +711,57 @@ class LineListView(Base):
         qs = qs.order_by("-sheet_id", "row")[:500]
         hats = roles.Hats(request.user)
         return Response([line_dict(l, request.user, detail=True, hats=hats) for l in qs])
+
+
+def _report_day(raw):
+    try:
+        return date.fromisoformat(raw) if raw else None
+    except ValueError:
+        raise ValidationError("تاریخ نامعتبر است.")
+
+
+class ReportView(Base):
+    """
+    Every sent row this person may see, narrowed by ?rep&stage&channel&from&to,
+    summed by کارشناس, وضعیت and کانال, with everything that happened to them.
+    report/ is the page, report/excel/ the same as a workbook, log in full.
+    """
+
+    SCREEN_EVENTS = 300
+    excel = False
+
+    def get(self, request):
+        q = request.query_params
+        p = {"rep": q.get("rep", ""), "stage": q.get("stage", ""), "channel": q.get("channel", ""),
+             "since": _report_day(q.get("from")), "until": _report_day(q.get("to"))}
+        if p["stage"] and p["stage"] != "back" and p["stage"] not in Stage.values:
+            raise ValidationError("وضعیت نامعتبر است.")
+        everything = list(_line_qs().filter(sheet__in=visible_sheets(request.user)).exclude(sheet__number="")
+                          .order_by("-sheet_id", "row"))
+        data = report.build(report.keep(everything, **p))
+        if self.excel:
+            return self._workbook(data, p)
+        return Response({
+            "rows": len(data["lines"]), "rolls": sum(l.rolls for l in data["lines"]),
+            "reps": data["reps"], "stages": data["stages"], "channels": data["channels"],
+            "events": [report.event_dict(e, l) for e, l in data["events"][:self.SCREEN_EVENTS]],
+            "event_count": len(data["events"]),
+            "back": [report.event_dict(e, l) for e, l in data["back"]],
+            "rep_names": sorted({report.rep_of(l) for l in everything}),
+        })
+
+    @staticmethod
+    def _workbook(data, p):
+        from io import BytesIO
+
+        from django.http import HttpResponse
+
+        buf = BytesIO()
+        report.workbook(data, report.describe(p)).save(buf)
+        r = HttpResponse(buf.getvalue(),
+                         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        r["Content-Disposition"] = 'attachment; filename="orders-report.xlsx"'
+        return r
 
 
 class InboxView(Base):
