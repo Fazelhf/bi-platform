@@ -779,6 +779,9 @@ const B = "/sales2";
 
 export const sales2Api = {
   options: () => api.get<Options>(`${B}/options/`).then((r) => r.data),
+  /** A page's rows as a workbook: `what` names the page, `p` is what it asked for. */
+  exportFile: (what: string, p: Params = {}) =>
+    api.get<Blob>(`${B}/export/${what}/`, { params: clean(p), responseType: "blob" }),
   summary: () => api.get<Summary>(`${B}/summary/`).then((r) => r.data),
   analytics: (p: DashParams) =>
     api.get<DashData>(`${B}/analytics/`, {

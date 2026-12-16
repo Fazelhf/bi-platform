@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { sales2Api, type DashInvoiceList, type DashParams } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import { useMoney } from "@/composables/useMoney";
 import { CHANNEL_COLOR, CHANNEL_LABEL, WEEKDAYS, faNum } from "./options";
-import { invLabel, type InvFilter } from "./state";
+import { invLabel, useScrollLock, type InvFilter } from "./state";
 
 /**
  * The invoices behind whatever was clicked — a day, a product, a کارشناس —
@@ -18,19 +19,23 @@ const data = ref<DashInvoiceList | null>(null);
 const loading = ref(false);
 const search = ref("");
 
-async function load() {
-  loading.value = true;
+const asked = computed(() => {
   const [kind, ...rest] = props.inv.split(":");
   const v = rest.join(":");
+  return {
+    ...props.params,
+    day: kind === "day" ? v : undefined,
+    weekday: kind === "wd" ? Number(v) : undefined,
+    product: kind === "prod" ? v : undefined,
+    category: kind === "cat" ? v : undefined,
+    ...(kind === "prov" ? { province: Number(v) } : {}),
+  };
+});
+
+async function load() {
+  loading.value = true;
   try {
-    data.value = await sales2Api.analyticsInvoices({
-      ...props.params,
-      day: kind === "day" ? v : undefined,
-      weekday: kind === "wd" ? Number(v) : undefined,
-      product: kind === "prod" ? v : undefined,
-      category: kind === "cat" ? v : undefined,
-      ...(kind === "prov" ? { province: Number(v) } : {}),
-    });
+    data.value = await sales2Api.analyticsInvoices(asked.value);
   } finally {
     loading.value = false;
   }
@@ -45,8 +50,9 @@ const rows = computed(() => {
 });
 
 function onKey(e: KeyboardEvent) { if (e.key === "Escape") emit("close"); }
-onMounted(() => { window.addEventListener("keydown", onKey); document.body.style.overflow = "hidden"; });
-onBeforeUnmount(() => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; });
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+useScrollLock();
 </script>
 
 <template>
@@ -59,6 +65,7 @@ onBeforeUnmount(() => { window.removeEventListener("keydown", onKey); document.b
             <h2 class="font-extrabold text-ink truncate">{{ invLabel(inv, WEEKDAYS) }}</h2>
             <p class="text-xs text-slate-500 mt-0.5">{{ scope }}</p>
           </div>
+          <ExcelButton what="invoices" :params="asked" />
         </header>
 
         <div class="px-4 sm:px-5 py-3 grid grid-cols-2 gap-3">

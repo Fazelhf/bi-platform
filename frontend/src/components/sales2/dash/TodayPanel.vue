@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { sales2Api, type KpiMonth, type Summary } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import { apiError } from "@/components/crm/formError";
 import { useMoney, loadMoneySettings } from "@/composables/useMoney";
@@ -47,6 +48,7 @@ onMounted(async () => {
         <router-link :to="{ name: 'sales2-document-new', params: { kind: 'proforma' } }" class="rounded-xl px-4 py-2 text-sm bg-slate-100 text-slate-700">+ پیش‌فاکتور</router-link>
         <router-link :to="{ name: 'sales2-document-new', params: { kind: 'invoice' } }" class="rounded-xl px-4 py-2 text-sm bg-panel text-white">+ فاکتور فروش</router-link>
         <router-link :to="{ name: 'sales2-receipts', query: { new: 1 } }" class="rounded-xl px-4 py-2 text-sm bg-slate-100 text-slate-700">+ دریافت</router-link>
+        <ExcelButton class="mr-auto" what="today" />
       </div>
 
       <h2 class="text-sm font-bold text-ink">{{ MONTH_NAMES[s.month.jalali_month - 1] }} {{ FA.format(s.month.jalali_year).replace(/٬/g, "") }}</h2>

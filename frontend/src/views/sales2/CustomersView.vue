@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { sales2Api, type CustomerRow } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import ExcelImport from "@/components/ExcelImport.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
@@ -40,6 +41,7 @@ onMounted(load);
         class="bg-slate-100 rounded-xl px-3 py-2 text-sm text-ink outline-none flex-1 min-w-[220px]"
       />
       <ExcelImport import-key="sales2-credit" label="اکسل اعتبار مشتریان" @done="load" />
+      <ExcelButton what="customers" :params="{ q: q.trim() }" />
       <span class="text-xs text-slate-400 px-2">{{ q ? "نتیجه‌ی جستجو (حداکثر ۶۰)" : "مشتریانی که در فروش ۲ سند یا دریافت دارند" }}</span>
     </div>
 

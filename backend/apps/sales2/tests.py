@@ -1699,3 +1699,37 @@ class LedgerAdjustmentTests(LedgerBookBase):
         ModuleAccess.objects.create(user=fin, module="sales2", allowed=True)
         self.client.force_authenticate(fin)
         self.assertEqual(self._add(acc, -700).status_code, 201)
+
+
+class ExportTests(AnalyticsTests):
+    """خروجی اکسل هر صفحه: opens, and holds what the page holds."""
+
+    def book(self, what, **params):
+        from openpyxl import load_workbook
+
+        r = self.client.get(f"{URL}/export/{what}/", params)
+        self.assertEqual(r.status_code, 200, what)
+        return load_workbook(BytesIO(r.content))
+
+    def test_every_export_opens(self):
+        from apps.sales2.views_export import EXPORTS
+
+        for what in EXPORTS:
+            params = {"id": self.customer.id} if what == "customer" else {"channel": "all"}
+            self.assertIn("فیلترها", self.book(what, **params).sheetnames)
+        for metric in ("new_customers", "customers", "target", "collection", "receivables", "products", "calls"):
+            self.book("detail", metric=metric, channel="all")
+
+    def test_documents_follow_the_filters(self):
+        doc = SalesDocument.objects.filter(kind="invoice", status="issued").first()
+        ws = self.book("documents", kind="invoice", search=doc.number).worksheets[0]
+        self.assertEqual([c.value for c in ws["B"]][3:], [doc.number])
+        net = [c.value for c in ws[3]].index("خالص (ریال)") + 1
+        self.assertEqual(ws.cell(4, net).value, float(doc.net_rial))
+        self.assertEqual(self.book("documents", kind="return").worksheets[0].max_row, 3)
+
+    def test_only_those_who_may_see_the_page(self):
+        self.client.force_authenticate(_user("rep1", role="operator"))
+        self.assertEqual(self.client.get(f"{URL}/export/documents/").status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(f"{URL}/export/nothing/").status_code, 404)

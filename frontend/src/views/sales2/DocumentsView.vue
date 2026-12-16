@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { sales2Api, type DocKind, type DocSummary } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
@@ -74,6 +75,7 @@ function open(r: DocSummary) {
         {{ FA.format(rows.length) }} سند · خالص <span class="ltr-nums">{{ fa(totalNet) }}</span>
         <template v-if="kind !== 'return'"> · سود <span class="ltr-nums">{{ fa(totalProfit) }}</span></template>
       </span>
+      <ExcelButton what="documents" :params="{ kind, status, search: search.trim(), date_from: dateFrom, date_to: dateTo }" />
       <router-link
         v-if="kind !== 'return'"
         :to="{ name: 'sales2-document-new', params: { kind } }"

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import SeriesChart from "@/components/charts/SeriesChart.vue";
 import DashboardSkeleton from "@/components/DashboardSkeleton.vue";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import type { DashChannel, DashData, DashRep } from "@/api/sales2";
 import { rial } from "@/utils/format";
@@ -143,6 +144,7 @@ const det = computed(() => {
         <select v-model="month" class="bg-surface border border-slate-200 rounded-xl px-3 py-1.5 text-sm">
           <option v-for="m in months" :key="ym(m)" :value="ym(m)">{{ m.label }}</option>
         </select>
+        <ExcelButton what="dashboard" :params="{ channel, from: month, to: month }" />
         <label class="flex items-center gap-1.5 text-sm text-slate-500 bg-surface border border-slate-200 rounded-xl px-3 py-1.5 cursor-pointer hover:bg-slate-50">
           <input v-model="compare" type="checkbox" class="rounded accent-brand-600" /> مقایسه با ماه دیگر
         </label>

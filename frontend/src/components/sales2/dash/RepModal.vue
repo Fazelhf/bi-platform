@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
-import { sales2Api, type DashChannel, type DashData, type DashRep } from "@/api/sales2";
+import { sales2Api, type DashChannel, type DashData, type DashRep, type DashTrend } from "@/api/sales2";
 import { useMoney } from "@/composables/useMoney";
 import { useUiStore } from "@/stores/ui";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import DashChart from "./DashChart.vue";
 import KpiTile from "./KpiTile.vue";
 import ProductsPanel from "./ProductsPanel.vue";
+import CustomersTable, { type CustRow } from "./CustomersTable.vue";
+import { useScrollLock } from "./state";
 import {
   faNum, faPct, gaugeOption, trendOption, type Fmt,
 } from "./options";
@@ -26,9 +28,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "close"): void; (e: "update:repId", id: number): void;
   /** A section's detail for this کارشناس, a list of invoices, a month. */
-  (e: "detail", metric: string): void; (e: "inv", f: string): void; (e: "month", label: string): void;
+  (e: "detail", metric: string): void; (e: "inv", f: string): void; (e: "month", label: string, trend: DashTrend[]): void;
 }>();
-const router = useRouter();
 
 const { money, toUnit, compact } = useMoney();
 const ui = useUiStore();
@@ -36,25 +37,7 @@ const fmt: Fmt = { toUnit, compact };
 const d = ref<DashData | null>(null);
 const loading = ref(false);
 const failed = ref(false);
-interface CustRow {
-  customer_id: number; customer: string; province: string; net_rial: number; invoices: number;
-  first: string | null; last: string; is_new: string; avg_rial: number; share_pct: number; receivable_rial: number;
-}
 const customers = ref<CustRow[]>([]);
-const custQ = ref("");
-const custAll = ref(false);
-const custSort = ref<"net_rial" | "last" | "receivable_rial" | "invoices">("net_rial");
-const custRows = computed(() => {
-  const t = custQ.value.trim();
-  const r = t ? customers.value.filter((c) => c.customer.includes(t) || c.province.includes(t)) : customers.value;
-  const k = custSort.value;
-  return [...r].sort((a, b) => (k === "last" ? b.last.localeCompare(a.last) : Number(b[k]) - Number(a[k])));
-});
-const custTop = computed(() => Math.max(1, ...customers.value.map((c) => c.net_rial)));
-const custNew = computed(() => customers.value.filter((c) => c.is_new === "جدید").length);
-const custOwed = computed(() => customers.value.reduce((s, c) => s + c.receivable_rial, 0));
-const faDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("fa-IR", { day: "numeric", month: "short" }) : "—");
-const openCustomer = (id: number) => router.push({ name: "sales2-customer", params: { id } });
 const provinces = computed(() => (d.value?.provinces ?? []).filter((r) => r.net_rial > 0).slice(0, 6));
 
 const idx = computed(() => props.reps.findIndex((r) => r.id === props.repId));
@@ -79,7 +62,7 @@ async function load() {
     loading.value = false;
   }
 }
-watch(() => props.repId, load);
+watch(() => [props.repId, props.from, props.to], load);
 onMounted(load);
 
 function onKey(e: KeyboardEvent) {
@@ -90,8 +73,9 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "ArrowLeft") step(1);
   if (e.key === "ArrowRight") step(-1);
 }
-onMounted(() => { window.addEventListener("keydown", onKey); document.body.style.overflow = "hidden"; });
-onBeforeUnmount(() => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; });
+onMounted(() => window.addEventListener("keydown", onKey));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
+useScrollLock();
 
 const opts = computed(() => {
   void ui.chartTheme;
@@ -123,6 +107,7 @@ const initials = computed(() => (row.value?.name ?? "").split(" ").map((w) => w[
             </p>
           </div>
           <div class="flex items-center gap-1">
+            <ExcelButton class="ml-1" what="dashboard" :params="{ channel, from, to, rep: repId }" />
             <button class="w-9 h-9 rounded-xl bg-surface border border-slate-200 hover:bg-slate-50" title="قبلی" @click="step(-1)">→</button>
             <button class="w-9 h-9 rounded-xl bg-surface border border-slate-200 hover:bg-slate-50" title="بعدی" @click="step(1)">←</button>
             <button class="w-9 h-9 rounded-xl bg-surface border border-slate-200 hover:bg-red-50 hover:text-red-600 mr-1" title="بستن" @click="emit('close')">✕</button>
@@ -146,64 +131,12 @@ const initials = computed(() => (row.value?.name ?? "").split(" ").map((w) => w[
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <DashChart class="lg:col-span-2" title="روند ماهانه" hint="کلیک روی ماه: همان ماه" note="فروش هر ماه، تارگت و مشتری جدید" :option="opts.trend" :height="260" @pick="(e) => emit('month', e.name)" />
+            <DashChart class="lg:col-span-2" title="روند ماهانه" hint="کلیک روی ماه: کارنامه‌اش در همان ماه" note="فروش هر ماه، تارگت و مشتری جدید" :option="opts.trend" :height="260" @pick="(e) => emit('month', e.name, d!.trend)" />
             <DashChart title="تحقق تارگت" :note="k.target_rial ? `تارگت دوره: ${money(k.target_rial)}` : 'برای این دوره تارگتی تعریف نشده'" :option="opts.gauge" whole :height="260" hint="کلیک: ماه به ماه" @pick="emit('detail', 'target')" />
           </div>
 
           <!-- this person's customers, every one of them -->
-          <section class="bg-surface rounded-card shadow-soft p-4 min-w-0">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <div>
-                <h3 class="text-sm font-bold text-ink">مشتریان {{ row?.name }}</h3>
-                <p class="text-[11px] text-slate-400 mt-0.5">
-                  {{ faNum(customers.length) }} مشتری · {{ faNum(custNew) }} جدید · مانده بدهی همه {{ money(custOwed) }} · روی هر مشتری بزنید تا صفحه‌اش باز شود
-                </p>
-              </div>
-              <div class="flex items-center gap-2">
-                <select v-model="custSort" class="bg-canvas border border-slate-200 rounded-lg px-2 py-1 text-xs">
-                  <option value="net_rial">بیشترین خرید</option>
-                  <option value="last">تازه‌ترین خرید</option>
-                  <option value="receivable_rial">بیشترین بدهی</option>
-                  <option value="invoices">بیشترین فاکتور</option>
-                </select>
-                <input v-model="custQ" placeholder="جستجوی مشتری یا استان" class="bg-canvas border border-slate-200 rounded-lg px-2 py-1 text-xs w-44" />
-              </div>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full text-xs">
-                <thead>
-                  <tr class="text-slate-400 border-b border-slate-100">
-                    <th class="text-right font-medium py-1.5">مشتری</th>
-                    <th class="text-right font-medium py-1.5 hidden md:table-cell">استان</th>
-                    <th class="text-right font-medium py-1.5 hidden md:table-cell">اولین / آخرین خرید</th>
-                    <th class="text-left font-medium py-1.5">فاکتور</th>
-                    <th class="text-left font-medium py-1.5 w-44">خرید در این بازه</th>
-                    <th class="text-left font-medium py-1.5">مانده بدهی</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="c in custAll ? custRows : custRows.slice(0, 15)" :key="c.customer_id" class="border-b border-slate-50 hover:bg-sky-50/50 cursor-pointer group" @click="openCustomer(c.customer_id)">
-                    <td class="py-1.5">
-                      <span class="font-medium text-ink group-hover:text-sky-700">{{ c.customer }}</span>
-                      <span v-if="c.is_new === 'جدید'" class="mr-1.5 rounded px-1.5 py-px text-[10px] bg-emerald-50 text-emerald-700" title="اولین خریدش در همین بازه بوده">جدید</span>
-                    </td>
-                    <td class="py-1.5 text-slate-600 hidden md:table-cell">{{ c.province || "—" }}</td>
-                    <td class="py-1.5 text-slate-500 hidden md:table-cell whitespace-nowrap">{{ faDate(c.first) }} / {{ faDate(c.last) }}</td>
-                    <td class="py-1.5 text-left text-slate-600">{{ faNum(c.invoices) }}</td>
-                    <td class="py-1.5 text-left">
-                      <p class="font-semibold text-ink whitespace-nowrap">{{ money(c.net_rial) }} <span class="text-[10px] font-normal text-slate-400">{{ faPct(c.share_pct) }}</span></p>
-                      <div class="mt-1 h-1 rounded-full bg-slate-100"><div class="h-1 rounded-full bg-sky-500" :style="{ width: Math.max(3, (c.net_rial / custTop) * 100) + '%' }" /></div>
-                    </td>
-                    <td class="py-1.5 text-left whitespace-nowrap" :class="c.receivable_rial > 0 ? 'text-amber-700 font-medium' : 'text-slate-300'">{{ c.receivable_rial > 0 ? money(c.receivable_rial) : "تسویه" }}</td>
-                  </tr>
-                  <tr v-if="!custRows.length"><td colspan="6" class="py-6 text-center text-slate-400">مشتری‌ای پیدا نشد</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <button v-if="custRows.length > 15" class="mt-2 text-xs text-sky-700 hover:underline" @click="custAll = !custAll">
-              {{ custAll ? "فقط ۱۵ مشتری اول" : `نمایش همه‌ی ${faNum(custRows.length)} مشتری` }}
-            </button>
-          </section>
+          <CustomersTable :title="`مشتریان ${row?.name ?? ''}`" :rows="customers" />
 
           <ProductsPanel :products="d.products" @inv="(f) => emit('inv', f)" />
 

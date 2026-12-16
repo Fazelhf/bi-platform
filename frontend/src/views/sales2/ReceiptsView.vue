@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { sales2Api, type Options, type Receipt } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import ReceiptForm from "@/components/sales2/ReceiptForm.vue";
 import ExcelImport from "@/components/ExcelImport.vue";
 import Skeleton from "@/components/Skeleton.vue";
@@ -36,13 +37,14 @@ const CHEQUE_CLASS: Record<string, string> = {
   returned: "bg-slate-100 text-slate-500",
 };
 
+const params = computed(() => (tab.value === "cheques"
+  ? { method: "cheque", status: "issued", ordering: "due", search: search.value.trim() }
+  : { method: method.value, search: search.value.trim(), customer: route.query.customer as string }));
+
 async function load() {
   loading.value = true;
   try {
-    const p = tab.value === "cheques"
-      ? { method: "cheque", status: "issued", ordering: "due", search: search.value.trim() }
-      : { method: method.value, search: search.value.trim(), customer: route.query.customer as string };
-    let list = await sales2Api.receipts(p);
+    let list = await sales2Api.receipts(params.value);
     if (tab.value === "cheques") list = list.filter((r) => ["in_hand", "deposited"].includes(r.cheque_status));
     rows.value = list;
   } catch (e) {
@@ -135,6 +137,7 @@ function onSaved(r: Receipt) {
         <option v-for="m in options?.receipt_methods" :key="m.value" :value="m.value">{{ m.label }}</option>
       </select>
       <span class="text-xs text-slate-400 px-2">{{ FA.format(rows.length) }} مورد · جمع <span class="ltr-nums">{{ fa(total) }}</span></span>
+      <ExcelButton what="receipts" :params="{ ...params, open_cheques: tab === 'cheques' ? 1 : null }" />
       <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm" @click="showForm = true">+ ثبت دریافت</button>
     </div>
 

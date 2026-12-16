@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { sales2Api, type Delivery, type Options } from "@/api/sales2";
+import ExcelButton from "@/components/sales2/ExcelButton.vue";
 import DeliveryForm from "@/components/sales2/DeliveryForm.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
@@ -105,6 +106,7 @@ async function remove(d: Delivery) {
         <option value="cancelled">ابطال</option>
       </select>
       <span class="text-xs text-slate-400 px-2">{{ FA.format(rows.length) }} حواله</span>
+      <ExcelButton what="deliveries" :params="{ search: search.trim(), status }" />
       <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm" @click="openForm(null)">+ حواله خروج</button>
     </div>
 
