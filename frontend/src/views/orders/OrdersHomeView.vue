@@ -231,7 +231,7 @@ onMounted(load);
               @click="toggleQuick('ok')"
             >
               <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-emerald-800">اوکی / تکمیل‌شده</span>
+                <span class="text-xs font-bold text-emerald-800">تکمیل‌شده / ارسال‌شده</span>
                 <span v-if="fQuick === 'ok'" class="w-5 h-5 rounded-full bg-emerald-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
                 <span v-else class="w-2.5 h-2.5 rounded-full bg-emerald-500" />
               </div>
@@ -319,7 +319,7 @@ onMounted(load);
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
           <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>
           <span v-if="g.rows.some((r) => r.todo.some((t) => t !== 'make'))" class="rounded-full bg-amber-500 text-white px-2 py-0.5 text-[11px] font-bold">منتظر شما</span>
-          <span v-else-if="g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">اوکی ✓</span>
+          <span v-else-if="g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">تکمیل‌شده ✓</span>
           <span class="flex-1" />
           <span class="whitespace-nowrap">باز کردن برگه</span>
         </button>

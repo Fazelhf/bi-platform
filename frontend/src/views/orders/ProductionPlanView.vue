@@ -225,7 +225,7 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
               @click="f.status = f.status === 'done' ? '' : 'done'"
             >
               <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-emerald-800">تولید شد (اوکی ✓)</span>
+                <span class="text-xs font-bold text-emerald-800">تولید شد ✓</span>
                 <span v-if="f.status === 'done'" class="w-5 h-5 rounded-full bg-emerald-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
                 <span v-else class="w-2.5 h-2.5 rounded-full bg-emerald-500" />
               </div>

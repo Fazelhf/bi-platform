@@ -202,7 +202,7 @@ export function factoryTone(l: Line): FactoryTone {
       key: "ok",
       row: "bg-emerald-50/85 border-r-4 border-r-emerald-500 hover:bg-emerald-100/60",
       badge: "bg-emerald-600 text-white",
-      label: "تکمیل و اوکی شد ✓",
+      label: "تکمیل‌شده ✓",
     };
   }
   if (l.stage === "rejected" || l.stage === "cancelled") {
@@ -248,7 +248,7 @@ export function factoryTone(l: Line): FactoryTone {
         key: "ok",
         row: "bg-emerald-50/60 border-r-4 border-r-emerald-400 hover:bg-emerald-100/50",
         badge: "bg-emerald-100 text-emerald-800 border border-emerald-300",
-        label: "تولید اوکی · منتظر تأیید ارسال",
+        label: l.progress.to_produce > 0 ? "تولید تکمیل · منتظر تأیید ارسال" : "آماده از انبار · منتظر تأیید ارسال",
       };
     }
     if (late) {
@@ -283,7 +283,7 @@ export function roleTone(l: Line, me?: Me | null): FactoryTone {
       key: "ok",
       row: "bg-emerald-50/85 border-r-4 border-r-emerald-500 hover:bg-emerald-100/60",
       badge: "bg-emerald-600 text-white",
-      label: "تکمیل و اوکی شد ✓",
+      label: "تکمیل‌شده ✓",
     };
   }
   if (l.stage === "rejected" || l.stage === "cancelled") {
