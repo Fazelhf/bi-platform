@@ -145,12 +145,24 @@ const extra = (r: Row) => [
               @saved="saved" @close="adding = ''" />
           </td></tr>
           <template v-for="r in g.rows" :key="r.id">
-            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="[factory ? toneFactory[r.j.status] : tone[r.j.status], factory && r.shift === 'night' ? 'bg-slate-900/[0.05] dark:bg-black/30' : '']">
+            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="[factory ? toneFactory[r.j.status] : tone[r.j.status], factory && r.shift === 'night' ? 'bg-indigo-950/[0.06] dark:bg-indigo-950/50' : '']">
               <td class="px-2 py-2 whitespace-nowrap text-slate-500 text-xs"><template v-if="!grouped">{{ dayShort(r.date) }}</template></td>
               <td class="px-2 py-2 whitespace-nowrap">
                 <span>{{ r.machine_name }}</span>
-                <span v-if="factory && r.shift === 'night'" class="mt-0.5 w-fit flex items-center gap-0.5 rounded-full bg-slate-800 text-amber-300 px-1.5 py-0.5 text-[10px] font-bold">🌙 {{ r.shift_label }}</span>
-                <span v-else-if="factory && r.shift === 'day'" class="block text-amber-700 text-xs">☀️ {{ r.shift_label }}</span>
+                <span
+                  v-if="factory && r.shift === 'night'"
+                  class="mt-1 w-fit flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold bg-indigo-900 text-indigo-100 border border-indigo-700/60 dark:bg-indigo-500/25 dark:text-indigo-200 dark:border-indigo-400/50"
+                >
+                  <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.2 1.8a6.2 6.2 0 1 0 8 8 5.2 5.2 0 0 1-8-8Z" /></svg>
+                  {{ r.shift_label }}
+                </span>
+                <span
+                  v-else-if="factory && r.shift === 'day'"
+                  class="mt-1 w-fit flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300/70 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40"
+                >
+                  <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6" /></svg>
+                  {{ r.shift_label }}
+                </span>
                 <span v-else class="block text-slate-400 text-xs">{{ r.shift_label }}</span>
               </td>
               <td class="px-2 py-2 whitespace-nowrap">

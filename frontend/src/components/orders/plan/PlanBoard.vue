@@ -101,7 +101,10 @@ async function drop(day: string, shift: string, machine: number) {
       </thead>
       <tbody v-for="d in days" :key="d.day" class="border-t border-slate-200" :class="d.day === todayIso() ? 'bg-sky-50/50' : ''">
         <template v-for="(s, i) in d.shifts" :key="s">
-          <tr :class="[i ? 'border-t border-dashed border-slate-100' : '', factory && s === 'night' ? 'bg-slate-900/[0.06] dark:bg-black/35' : '']">
+          <tr :class="[
+            i ? (factory ? 'border-t border-indigo-200/70 dark:border-indigo-500/30' : 'border-t border-dashed border-slate-100') : '',
+            factory && !d.empty ? (s === 'night' ? 'bg-indigo-950/[0.07] dark:bg-indigo-950/60' : 'bg-amber-50/35 dark:bg-amber-500/[0.04]') : '',
+          ]">
             <th v-if="!i" :rowspan="d.shifts.length" scope="rowgroup" class="align-top text-center font-normal px-1" :class="d.empty ? 'py-1.5' : 'py-3'">
               <template v-if="d.empty"><span class="text-xs text-slate-400">{{ d.weekday }} {{ d.date }}</span></template>
               <template v-else>
@@ -110,10 +113,28 @@ async function drop(day: string, shift: string, machine: number) {
                 <span v-if="factory && d.day === todayIso()" class="inline-block mt-0.5 rounded-full bg-sky-600 text-white px-1.5 py-0.2 text-[10px] font-bold">امروز</span>
               </template>
             </th>
-            <td class="align-top text-center text-xs text-slate-400" :class="d.empty ? 'py-2' : 'pt-4'">
+            <td
+              class="align-top text-center text-xs text-slate-400"
+              :class="[
+                d.empty ? 'py-2' : 'pt-3.5',
+                factory && !d.empty ? (s === 'night' ? 'border-r-4 border-r-indigo-500 dark:border-r-indigo-400' : 'border-r-4 border-r-amber-400/80 dark:border-r-amber-400/70') : '',
+              ]"
+            >
               <template v-if="!d.empty">
-                <span v-if="factory && s === 'night'" class="inline-flex items-center gap-0.5 rounded-full bg-slate-800 text-amber-300 px-1.5 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap">🌙 {{ shiftLabel(s) }}</span>
-                <span v-else-if="factory && s === 'day'" class="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700 whitespace-nowrap">☀️ {{ shiftLabel(s) }}</span>
+                <span
+                  v-if="factory && s === 'night'"
+                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap bg-indigo-900 text-indigo-100 border border-indigo-700/60 dark:bg-indigo-500/25 dark:text-indigo-200 dark:border-indigo-400/50"
+                >
+                  <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.2 1.8a6.2 6.2 0 1 0 8 8 5.2 5.2 0 0 1-8-8Z" /></svg>
+                  {{ shiftLabel(s) }}
+                </span>
+                <span
+                  v-else-if="factory && s === 'day'"
+                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap bg-amber-100 text-amber-800 border border-amber-300/70 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40"
+                >
+                  <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" /></svg>
+                  {{ shiftLabel(s) }}
+                </span>
                 <span v-else>{{ shiftLabel(s) }}</span>
               </template>
             </td>
