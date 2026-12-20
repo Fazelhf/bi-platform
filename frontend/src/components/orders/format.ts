@@ -7,6 +7,7 @@
  * reading order, so it can sit in an RTL line as plain text.
  */
 import type { Line, LineBrief } from "@/api/orders";
+import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 import { faDigits, jalaliLabel, todayIso } from "@/utils/jalali";
 
 export const fa = (v: number | string | null | undefined): string =>
@@ -19,7 +20,8 @@ export const fa = (v: number | string | null | undefined): string =>
 export function sheetLabel(number: string, demo = false): string {
   if (!number) return demo ? "پیش‌نویس دمو" : "پیش‌نویس";
   const n = Number(number.split("-").pop());
-  return `برگه ${fa(n)}${demo ? " - دمو" : ""}`;
+  // «فروش نمابر مهر» counts on a series of its own too.
+  return `${number.includes("NM-") ? "نمابر مهر" : "برگه"} ${fa(n)}${demo ? " - دمو" : ""}`;
 }
 
 /** The product's whole name, exactly as it was entered, in Persian digits. */
@@ -77,7 +79,7 @@ export function steps(l: Line): Step[] {
   const after = (current: boolean, finished: boolean): StepState =>
     done ? "done" : !running ? "todo" : current ? "current" : finished ? "done" : "todo";
   const settled = running && !openJob && loads.length > 0;
-  const out: Step[] = [
+  const all: Step[] = [
     sig("sales", "مدیر فروش", 0),
     sig("support", "پشتیبانی", 1),
     sig("ceo", "مدیرعامل", 2),
@@ -86,6 +88,7 @@ export function steps(l: Line): Step[] {
     { key: "ship", label: "ارسال", state: after(cleared, settled && !asked) },
     { key: "deliver", label: "تحویل", state: after(onRoad, false) },
   ];
+  const out = l.channel === PRIVATE_CHANNEL ? all.filter((s) => s.key !== "sales" && s.key !== "release") : all;
   if (stopped || back) {
     const at = out.findIndex((s) => s.state === "current");
     const i = at >= 0 ? at : out.findIndex((s) => s.state === "todo");
@@ -119,6 +122,27 @@ export function supplyText(l: Line): string {
     a.produce ? `${fa(a.produce)} ${l.bought ? (open ? "تأمین با پشتیبانی" : "تأمین") : open ? "کارخانه" : "تولید"}` : "",
   ].filter(Boolean).join("، ");
 }
+
+/**
+ * The factory's answer, for everyone who sees the row and whatever else the
+ * row is waiting for: what it has in stock, and by when the rest is ready.
+ */
+export function factoryAnswer(l: Line): { who: string; text: string; tone: string } | null {
+  const job = (l.jobs ?? []).find((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status));
+  if (l.stage !== "execution" || !job) return null;
+  const who = l.bought ? "پشتیبانی" : "کارخانه";
+  if (!l.ready_by) return job.status === "queued" && !l.todo.includes("supply") ? { who, text: "هنوز جواب نداده", tone: "text-amber-700" } : null;
+  const late = l.ready_by < todayIso();
+  const left = fa(Math.max(job.qty - job.produced, 0));
+  const stock = l.allocation.factory ? `${fa(l.allocation.factory)} رول در انبار دارد، ` : "";
+  return {
+    who, text: `${stock}${left} رول تا ${jalaliLabel(l.ready_by)} آماده می‌شود${late ? " (موعدش گذشته)" : ""}`,
+    tone: late ? "text-red-600" : "text-sky-700",
+  };
+}
+/** The status phrase says no more than the answer beside it. */
+export const onlyAnswer = (l: Line): boolean =>
+  !l.todo.some((t) => t !== "make") && /^(تولید|تأمین) تا |^منتظر (پاسخ کارخانه|تأمین پشتیبانی)$/.test(l.track_label);
 
 /** The rest of the paper form's columns, for reading on the row itself. */
 export function facts(l: Line): { k: string; v: string; hot?: boolean }[] {

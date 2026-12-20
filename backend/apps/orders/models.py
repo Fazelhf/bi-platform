@@ -76,6 +76,15 @@ class Item(models.TextChoices):
     RIBBON = "ribbon", "ریبون"
 
 
+#: «فروش نمابر مهر»: not a sales unit's channel but a road of its own, kept
+#: to مدیر پشتیبانی and مدیرعامل (`roles.sees_private`). No مدیر فروش signs or
+#: releases it, the factory never hears of it — پشتیبانی finds and sends the
+#: goods — and it numbers on its own series, so others' numbers show no gap.
+PRIVATE_CHANNEL = "mehr"
+CHANNELS = [*SalesChannel.choices, (PRIVATE_CHANNEL, "فروش نمابر مهر")]
+SHEET_PREFIX, PRIVATE_PREFIX = "SO", "NM"
+
+
 class Counter(models.Model):
     """Last number issued per series and Jalali year — never reused."""
 
@@ -120,7 +129,7 @@ def tidy_counter(number: str) -> None:
         return
     demo, prefix, year = m.group(1), m.group(2), int(m.group(3))
     head = f"{DEMO}-{prefix}-{year}-" if demo else f"{prefix}-{year}-"
-    model = OrderSheet if prefix == "SO" else ProductionJob
+    model = OrderSheet if prefix in (SHEET_PREFIX, PRIVATE_PREFIX) else ProductionJob
     used = [int(n[len(head):]) for n in model.objects.filter(number__startswith=head).values_list("number", flat=True)
             if n[len(head):].isdigit()]
     Counter.objects.filter(prefix=f"{prefix}-{DEMO}" if demo else prefix, jalali_year=year) \
@@ -138,7 +147,8 @@ _BOUGHT_NAMES = ("لیبل", "ليبل", "ریبون", "ريبون")
 
 def bought_q(prefix: str = "") -> models.Q:
     """`OrderLine.bought` as a filter, e.g. `bought_q("line__")`."""
-    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]})
+    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]}) \
+        | models.Q(**{f"{prefix}sheet__channel": PRIVATE_CHANNEL})
     for name in _BOUGHT_NAMES:
         q |= models.Q(**{f"{prefix}product_label__contains": name})
     return q
@@ -153,7 +163,7 @@ class OrderSheet(TimeStampedModel):
 
     number = models.CharField(max_length=24, blank=True, db_index=True)
     form = models.CharField(max_length=8, choices=Form.choices, default=Form.ROLL)
-    channel = models.CharField(max_length=16, choices=SalesChannel.choices)
+    channel = models.CharField(max_length=16, choices=CHANNELS)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="order_sheets"
     )
@@ -175,6 +185,10 @@ class OrderSheet(TimeStampedModel):
 
     def __str__(self) -> str:
         return self.number or f"پیش‌نویس #{self.pk}"
+
+    @property
+    def private(self) -> bool:
+        return self.channel == PRIVATE_CHANNEL
 
 
 class OrderLine(TimeStampedModel):
@@ -243,8 +257,9 @@ class OrderLine(TimeStampedModel):
     @property
     def bought(self) -> bool:
         """A label or a ribbon: پشتیبانی supplies it, the factory has no part.
-        By name as well, for rows entered on the roll form before «فرم لیبل»."""
-        return self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
+        By name as well, for rows entered on the roll form before «فرم لیبل».
+        On «فروش نمابر مهر» that is every row, rolls too."""
+        return self.sheet.private or self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
 
     @property
     def size(self) -> str:
@@ -362,6 +377,12 @@ class LineEvent(models.Model):
         Action.JOB: "درخواست تأمین", Action.SUPPLIED: "پاسخ پشتیبانی", Action.SCHEDULED: "موعد تأمین",
         Action.STARTED: "شروع تأمین", Action.OUTPUT: "رسید", Action.PRODUCED: "پایان تأمین",
     }
+
+    @property
+    def signer(self):
+        """Who did it, for showing — but never مدیر سامانه: what the account does
+        for someone is on record here (`actor`) and not on anyone's screen."""
+        return None if self.actor and self.actor.is_superuser else self.actor
 
     def label(self, line) -> str:
         """`line` is passed in: the caller has it, already loaded."""
@@ -553,7 +574,8 @@ class JobOutput(models.Model):
     """
     What came off the line for a job — partial is normal.
 
-    Append-only: a wrong figure is voided with a reason and entered again.
+    A wrong figure is put right by the factory's manager or voided with a
+    reason; the audit log keeps what it was.
     `run` is empty for what was recorded on the order row itself, and for
     old entries that match no run; they count in the job like any other.
     """

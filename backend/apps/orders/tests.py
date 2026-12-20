@@ -536,3 +536,130 @@ class OrdersTestCase(APITestCase):
         # A کارشناس gets a report of their own orders only.
         self.as_(self.rep)
         self.assertEqual(self.client.get("/api/orders/report/").data["rows"], 1)
+
+    # -- فروش نمابر مهر --------------------------------------------------------
+    def private_sheet(self, by):
+        self.as_(by)
+        r = self.client.post("/api/orders/sheets/", {"channel": "mehr", "submit": True, "lines": [
+            {"product": self.product.id, "width_mm": 79, "length_m": 240, "per_carton": 60, "cartons": 50,
+             "customer": self.customer.id}]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        return r.data
+
+    def test_private_channel_is_open_to_two_people_only(self):
+        from apps.core.models import Notification
+
+        admin = User.objects.create_superuser(username="root", password="pw12345!")
+        reader = User.objects.create_user(username="viewer", password="pw12345!", role="viewer")
+        # The CEO's access level without being مدیرعامل.
+        deputy = User.objects.create_user(username="deputy", password="pw12345!", role="executive")
+        others = [self.mgr, self.rep, self.other_rep, self.factory, reader, deputy]
+        for u in others:
+            self.as_(u)
+            me = self.client.get("/api/orders/me/")
+            if me.status_code == 200:
+                self.assertNotIn("mehr", [c["value"] for c in me.data["channels"]])
+            self.assertIn(self.client.post("/api/orders/sheets/", {"channel": "mehr", "lines": []}, format="json")
+                          .status_code, (400, 403))
+
+        sheet = self.private_sheet(self.support)
+        sid, lid = sheet["id"], sheet["lines"][0]["id"]
+        self.assertTrue(sheet["number"].startswith("NM-"))
+        self.assertEqual((sheet["sales_manager"], sheet["lines"][0]["stage"]), (None, Stage.SUPPORT))
+        self.decide(self.support, lid, allocation={"tehran": 1000})
+        self.decide(self.ceo, lid)
+        job = ProductionJob.objects.get(line=lid)
+        load = Dispatch.objects.get(line=lid)
+
+        for u in others:
+            self.as_(u)
+            for url in ("sheets/", "lines/", "plan/jobs/", "dispatches/"):
+                r = self.client.get(f"/api/orders/{url}")
+                self.assertFalse(r.status_code == 200 and r.data, (str(u), url))
+            for url, key in (("inbox/", "total"), ("report/", "rows"), ("summary/", "ready_rolls")):
+                r = self.client.get(f"/api/orders/{url}")
+                self.assertFalse(r.status_code == 200 and r.data[key], (str(u), url))
+            self.assertIn(self.client.get(f"/api/orders/sheets/{sid}/").status_code, (403, 404))
+            for url, body in ((f"sheets/{sid}/submit/", {}), (f"lines/{lid}/cancel/", {"note": "x"}),
+                              (f"lines/{lid}/supply/", {"stock": 1}), (f"lines/{lid}/produced/", {"qty": 1}),
+                              (f"plan/jobs/{job.id}/start/", {}), ("plan/jobs/", {"process": "print", "line": lid, "qty": 1}), (f"lines/{lid}/shortage/", {"action": "waive", "qty": 1}), (f"dispatches/{load.id}/ship/", {}),
+                              ("decide/", {"items": [{"line": lid, "action": "approve"}]}),
+                              ("decide/", {"releases": [{"dispatch": load.id}]})):
+                r = self.client.post(f"/api/orders/{url}", body, format="json")
+                self.assertIn(r.status_code, (403, 404), (str(u), url))
+            self.assertFalse(Notification.objects.filter(recipient=u, target_label="orders.OrderSheet").exists())
+
+        # The two see it, everywhere; so does مدیر سامانه, who is never notified.
+        self.assertFalse(Notification.objects.filter(recipient=admin).exists())
+        for u in (self.support, self.ceo, admin):
+            self.as_(u)
+            self.assertEqual(self.client.get("/api/orders/report/?channel=mehr").data["rows"], 1)
+            self.assertEqual(self.client.get(f"/api/orders/sheets/{sid}/").status_code, 200)
+        # Nobody else's numbering moves.
+        self.assertTrue(self.new_sheet()["number"].endswith("-0001"))
+
+    def test_private_channel_needs_no_sales_manager(self):
+        from apps.core.models import Notification
+
+        User.objects.create_user(username="deputy", password="pw12345!", role="executive")
+        self.as_(self.ceo)
+        me = self.client.get("/api/orders/me/").data
+        self.assertEqual(([c["value"] for c in me["channels"]], me["channel"]), (["mehr"], "mehr"))
+        lid = self.private_sheet(self.ceo)["lines"][0]["id"]
+        # The CEO filed it, so پشتیبانی's answer is the last signature.
+        self.assertEqual(self.decide(self.support, lid, allocation={"tehran": 1000}).status_code, 200)
+        line = OrderLine.objects.get(pk=lid)
+        self.assertEqual(line.stage, Stage.EXECUTION)
+        self.assertEqual([e.as_role for e in line.events.filter(action="approved")], ["مدیر پشتیبانی", "مدیرعامل"])
+        # What Tehran lacks is hers to find; nobody is asked to release a load.
+        self.assertEqual(self.supply(self.support, lid, 0, "2026-12-25").status_code, 200)
+        self.assertEqual(self.client.post(f"/api/orders/lines/{lid}/produced/", {"qty": 2000}, format="json").status_code, 200)
+        loads = list(Dispatch.objects.filter(line=lid))
+        self.assertEqual({(d.source, d.release) for d in loads}, {("tehran", "ok")})
+        for d in loads:
+            for act in ("ship", "deliver"):
+                r = self.client.post(f"/api/orders/dispatches/{d.id}/{act}/", {}, format="json")
+                self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(OrderLine.objects.get(pk=lid).stage, Stage.DONE)
+        self.assertEqual(set(Notification.objects.filter(target_label="orders.OrderSheet")
+                             .values_list("recipient__username", flat=True)), {"ceo", "kouh"})
+
+    def test_system_admin_can_do_everything_but_is_never_named(self):
+        from apps.core.models import Notification
+
+        # The account also has the CEO access level, as the real one does.
+        admin = User.objects.create_superuser(username="root", password="pw12345!", role="executive",
+                                              display_name_fa="ادمین سیستم")
+        line_id = self.new_sheet()["lines"][0]["id"]
+        for who, extra in ((self.mgr, {}), (self.support, {"allocation": {"tehran": 3000}}), (self.ceo, {})):
+            self.as_(admin)
+            sheet = self.client.get(f"/api/orders/sheets/{OrderLine.objects.get(pk=line_id).sheet_id}/").data
+            self.assertEqual(sheet["lines"][0]["waiting_for"], [str(who)])
+            self.assertEqual(self.decide(admin, line_id, **extra).status_code, 200)
+        load = Dispatch.objects.get(line=line_id)
+        self.assertEqual(self.client.post(f"/api/orders/dispatches/{load.id}/release/", {"ok": True}, format="json").status_code, 200)
+        sheet = self.client.get(f"/api/orders/sheets/{OrderLine.objects.get(pk=line_id).sheet_id}/").data
+        signed = [e for e in sheet["lines"][0]["events"] if e["action"] in ("approved", "released")]
+        self.assertEqual([e["as_role"] for e in signed], ["مدیر فروش", "مدیر پشتیبانی", "مدیرعامل", "مدیر فروش"])
+        self.assertEqual({(e["actor"], e["actor_id"]) for e in signed}, {("", None)})
+        self.assertNotIn("ادمین", str(self.client.get("/api/orders/report/").data["events"]))
+        self.assertFalse(Notification.objects.filter(recipient=admin).exists())
+
+    def test_everyone_sees_by_when_the_factory_says_it_is_ready(self):
+        line_id = self.signed()
+        sid = OrderLine.objects.get(pk=line_id).sheet_id
+
+        def seen(who):
+            self.as_(who)
+            return self.client.get(f"/api/orders/sheets/{sid}/").data["lines"][0]["ready_by"]
+
+        everyone = (self.rep, self.mgr, self.support, self.ceo, self.factory)
+        self.assertEqual([seen(u) for u in everyone], [None] * 5)
+        self.assertEqual(self.supply(self.factory, line_id, 1000, "2026-12-25").status_code, 200)
+        self.assertEqual([seen(u) for u in everyone], ["2026-12-25"] * 5)
+        # It stays in sight while some is being made; nothing left, nothing to wait for.
+        self.as_(self.factory)
+        self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 500}, format="json")
+        self.assertEqual(seen(self.rep), "2026-12-25")
+        ProductionJob.objects.filter(line=line_id).update(status="done")
+        self.assertIsNone(seen(self.rep))

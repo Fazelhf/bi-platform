@@ -26,7 +26,7 @@ from apps.orders import plan_excel, planning, roles, workflow
 from apps.orders.models import (
     JobOutput, OrderLine, PlanOption, PlanSetting, ProductionJob, ProductionRun, Stage, bought_q,
 )
-from apps.orders.views import PlanAccess, _d, visible_sheets
+from apps.orders.views import PlanAccess, _d, _get_line, visible_sheets
 from apps.production.models import DimMachine, FactPrintColor, FactProduction, Shift
 
 S = ProductionJob.Status
@@ -176,16 +176,16 @@ def job_detail(pk, user) -> dict:
     return {
         **job_brief(j, led),
         "started_at": _d(j.started_at), "finished_at": _d(j.finished_at),
-        "finished_by": str(j.finished_by or ""), "finish_reason": j.finish_reason,
+        "finished_by": planning.name_of(j.finished_by), "finish_reason": j.finish_reason,
         "cancel_reason": j.cancel_reason, "outside_runs": led["outside_runs"],
         "runs": [run_dict(r) for r in led["runs"]],
         "outputs": [{
             "id": o.id, "run": o.run_id, "date": _d(o.date), "shift": planning.shift_label(o.shift), "qty": o.qty,
-            "note": o.note, "by": str(o.created_by or ""), "at": _d(o.created_at),
-            "voided": bool(o.voided_at), "voided_by": str(o.voided_by or ""), "void_reason": o.void_reason,
+            "note": o.note, "by": planning.name_of(o.created_by), "at": _d(o.created_at),
+            "voided": bool(o.voided_at), "voided_by": planning.name_of(o.voided_by), "void_reason": o.void_reason,
         } for o in j.outputs.all()],
         "history": [{
-            "id": h.id, "at": _d(h.created_at), "by": str(h.user or ""),
+            "id": h.id, "at": _d(h.created_at), "by": planning.name_of(h.user),
             "label": planning.event_label(h.changes.get("event"), h.action), "text": h.changes.get("text", ""),
         } for h in history],
         # The same number on another order is usual for the factory, but worth seeing.
@@ -388,6 +388,21 @@ class RunOutputView(Base):
         return Response(job_detail(run.job_id, request.user))
 
 
+class OutputView(Base):
+    def patch(self, request, pk):
+        out = get_object_or_404(JobOutput, pk=pk, job__in=jobs_for(request.user))
+        d, data = request.data, {}
+        if "qty" in d:
+            data["qty"] = _int(d["qty"])
+        if "run" in d:
+            data["run"] = _run(request, _int(d["run"])) if d["run"] else None
+        if d.get("date"):
+            data["date"] = _date(d["date"])
+        data.update({k: d[k] for k in ("shift", "note") if k in d})
+        planning.edit_output(out, request.user, confirm=d.get("confirm") is True, **data)
+        return Response(job_detail(out.job_id, request.user))
+
+
 class OutputVoidView(Base):
     def post(self, request, pk):
         out = get_object_or_404(JobOutput, pk=pk, job__in=jobs_for(request.user))
@@ -410,7 +425,7 @@ class JobListView(Base):
         if d.get("line"):
             if process != P.PRINT:
                 raise ValidationError("برنامه‌ی برش سفارش با امضای مدیرعامل ساخته می‌شود.")
-            job = planning.create_print(get_object_or_404(OrderLine, pk=_int(d["line"])), u, **f)
+            job = planning.create_print(_get_line(request, _int(d["line"])), u, **f)
         else:
             job = planning.create_without_order(
                 u, f.pop("title", ""), f.pop("qty", None), d.get("no_order_reason"), process=process, **f)

@@ -109,6 +109,7 @@ export const planApi = {
   editRun: (id: number, b: any) => body<JobDetail>(api.patch(`${U}/runs/${id}/`, b)),
   deleteRun: (id: number) => api.delete(`${U}/runs/${id}/`),
   output: (runId: number, b: any) => body<JobDetail>(api.post(`${U}/runs/${runId}/output/`, b)),
+  editOutput: (id: number, b: any) => body<JobDetail>(api.patch(`${U}/outputs/${id}/`, b)),
   voidOutput: (id: number, note: string) => body<JobDetail>(api.post(`${U}/outputs/${id}/void/`, { note })),
 };
 

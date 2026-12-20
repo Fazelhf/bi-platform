@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { errorText, ordersApi, type Dispatch, type Line } from "@/api/orders";
 import { attempt, newKey, planApi } from "@/api/plan";
+import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 import { isTehranAsk } from "@/composables/useSigning";
 import { prompt, toast } from "@/composables/useUi";
 import { jalaliLabel, todayIso } from "@/utils/jalali";
@@ -61,9 +62,13 @@ const works = computed(() => props.line.can_make && props.line.stage === "execut
 /** «تولید تا …» / «تأمین تا …». */
 const made = computed(() => (props.line.bought ? "تأمین" : "تولید"));
 const replan = ref(false);
-const f = reactive({ stock: 0, date: "", made: 0 });
-watch(() => props.line, () => {
-  Object.assign(f, { stock: 0, date: job.value?.planned_date ?? "", made: left.value });
+const f = reactive({ stock: 0, date: "", made: 0, madeOn: todayIso() });
+/** Only when the row itself moved on, so a refresh does not wipe what is typed. */
+watch(() => {
+  const j = job.value;
+  return [props.line.id, j?.id, j?.status, j?.qty, j?.produced, j?.planned_date].join();
+}, () => {
+  Object.assign(f, { stock: 0, date: job.value?.planned_date ?? "", made: left.value, madeOn: todayIso() });
   replan.value = false;
 }, { immediate: true });
 const asksSupply = computed(() => works.value && (job.value!.status === "queued" || replan.value));
@@ -73,9 +78,9 @@ const late = computed(() => !!job.value?.planned_date && job.value.planned_date 
 let madeKey = newKey();
 async function recordMade() {
   busy.value = true;
-  const body = { qty: Number(f.made), client_key: madeKey };
+  const body = { qty: Number(f.made), date: f.madeOn, client_key: madeKey };
   if (await attempt((x) => ordersApi.produced(props.line.id, { ...body, ...x }),
-    `${props.line.bought ? "رسید" : "تولید"} ثبت شد؛ از مدیر فروش برای ارسال پرسیده شد`)) {
+    `${props.line.bought ? "رسید" : "تولید"} ثبت شد${props.line.channel === PRIVATE_CHANNEL ? "" : "؛ از مدیر فروش برای ارسال پرسیده شد"}`)) {
     madeKey = newKey();
     emit("changed");
   }
@@ -110,8 +115,17 @@ async function decideShortage(action: "produce" | "stock" | "waive") {
 const loads = computed(() => (props.line.dispatches ?? [])
   .filter((d) => d.status !== "cancelled")
   .slice().reverse());
-const forms = reactive<Record<number, { date: string; qty: number; carrier: string }>>({});
-const form = (d: Dispatch) => (forms[d.id] ??= { date: d.planned_on ?? todayIso(), qty: d.qty, carrier: "" });
+const forms = reactive<Record<string, { date: string; delivered: string; qty: number; carrier: string }>>({});
+/** Per load and status, so a load that moved on starts from its own dates. */
+const form = (d: Dispatch) => (forms[d.id + d.status] ??= {
+  date: d.shipped_on ?? d.planned_on ?? todayIso(), delivered: d.delivered_on ?? todayIso(), qty: d.qty, carrier: d.carrier,
+});
+const fixing = ref<number | null>(null);
+async function saveSent(d: Dispatch) {
+  const { date, delivered, carrier } = form(d);
+  await act(d, "edit", { shipped_on: date, carrier, ...(d.status === "delivered" ? { delivered_on: delivered } : {}) }, "اصلاح شد");
+  fixing.value = null;
+}
 
 function loadText(d: Dispatch): string {
   if (d.status === "delivered") return `تحویل شد${d.delivered_on ? ` · ${jalaliLabel(d.delivered_on)}` : ""}`;
@@ -175,6 +189,7 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
         <div v-else-if="works" class="part-do">
           <template v-if="left">
           <label class="lbl w-28">{{ line.bought ? "رسید" : "تولید شد" }}<input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp" /></label>
+          <label class="lbl w-40">تاریخ<JalaliDateField v-model="f.madeOn" :clearable="false" /></label>
           <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
             @click="recordMade">{{ line.bought ? "ثبت رسید" : "ثبت تولید" }}</button>
           <button class="btn text-sky-700" @click="replan = true">تغییر موعد یا موجودی</button>
@@ -211,13 +226,26 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
         </div>
         <div v-if="d.can.includes('ship')" class="part-do">
           <label class="lbl w-24" title="کمتر از کل بزنید تا بقیه پارت جدا بماند">تعداد<input v-model.number="form(d).qty" type="number" inputmode="numeric" min="1" :max="d.qty" class="inp" /></label>
-          <label class="lbl w-40">زمان ارسال<JalaliDateField v-model="form(d).date" :clearable="false" /></label>
+          <label class="lbl w-40">تاریخ ارسال<JalaliDateField v-model="form(d).date" :clearable="false" /></label>
           <button class="btn bg-slate-100 text-ink" :disabled="busy" @click="act(d, 'plan', { date: form(d).date, qty: form(d).qty }, 'زمان ارسال اعلام شد')">اعلام زمان</button>
           <label class="lbl w-44">راننده / بارنامه<input v-model="form(d).carrier" class="inp" placeholder="اختیاری" /></label>
-          <button class="btn bg-sky-600 text-white" :disabled="busy" @click="act(d, 'ship', { date: todayIso(), qty: form(d).qty, carrier: form(d).carrier }, 'ارسال ثبت شد')">ارسال شد</button>
+          <button class="btn bg-sky-600 text-white" :disabled="busy" @click="act(d, 'ship', { date: form(d).date, qty: form(d).qty, carrier: form(d).carrier }, `ارسال در ${jalaliLabel(form(d).date)} ثبت شد`)">ارسال شد</button>
         </div>
-        <div v-if="d.can.includes('deliver')" class="part-do">
-          <button class="btn bg-emerald-50 text-emerald-700" :disabled="busy" @click="act(d, 'deliver', { date: todayIso() }, 'تحویل ثبت شد')">به مشتری تحویل شد</button>
+        <div v-if="d.can.includes('deliver') || d.can.includes('edit')" class="part-do">
+          <template v-if="fixing === d.id">
+            <label class="lbl w-40">تاریخ ارسال<JalaliDateField v-model="form(d).date" :clearable="false" /></label>
+            <label v-if="d.status === 'delivered'" class="lbl w-40">تاریخ تحویل<JalaliDateField v-model="form(d).delivered" :clearable="false" /></label>
+            <label class="lbl w-44">راننده / بارنامه<input v-model="form(d).carrier" class="inp" placeholder="اختیاری" /></label>
+            <button class="btn bg-panel text-white" :disabled="busy" @click="saveSent(d)">ذخیره</button>
+            <button class="btn text-slate-500" @click="fixing = null">انصراف</button>
+          </template>
+          <template v-else>
+            <template v-if="d.can.includes('deliver')">
+              <label class="lbl w-40">تاریخ تحویل<JalaliDateField v-model="form(d).delivered" :clearable="false" /></label>
+              <button class="btn bg-emerald-50 text-emerald-700" :disabled="busy" @click="act(d, 'deliver', { date: form(d).delivered }, 'تحویل ثبت شد')">به مشتری تحویل شد</button>
+            </template>
+            <button v-if="d.can.includes('edit')" class="btn text-sky-700" @click="fixing = d.id">ویرایش تاریخ و راننده</button>
+          </template>
         </div>
       </div>
     </template>

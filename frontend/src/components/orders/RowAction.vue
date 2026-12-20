@@ -51,19 +51,30 @@ const left = computed(() => (job.value ? Math.max(job.value.qty - job.value.prod
 const load = computed(() => (props.line.dispatches ?? []).find((d) => d.status === "ready"
   && (kind.value === "release" ? d.release === "waiting" : d.release === "ok") && d.can.includes(kind.value as any)) ?? null);
 
-const f = reactive({ stock: 0, date: "", made: 0 });
-watch(() => props.line, () => Object.assign(f, { stock: 0, date: "", made: left.value }), { immediate: true });
+const f = reactive({ stock: 0, date: "", made: 0, madeOn: todayIso() });
+/** Only when the row itself moved on: another row's save must not wipe what is typed here. */
+watch(() => {
+  const j = job.value;
+  return [props.line.id, j?.id, j?.status, j?.qty, j?.produced, j?.planned_date].join();
+}, () => Object.assign(f, { stock: 0, date: "", made: left.value, madeOn: todayIso() }), { immediate: true });
 const rest = computed(() => Math.max(left.value - (Number(f.stock) || 0), 0));
 
 let madeKey = newKey();
 async function recordMade() {
   busy.value = true;
-  const body = { qty: Number(f.made), client_key: madeKey };
+  const body = { qty: Number(f.made), date: f.madeOn, client_key: madeKey };
   if (await attempt((x) => ordersApi.produced(props.line.id, { ...body, ...x }), props.line.bought ? "رسید ثبت شد" : "تولید ثبت شد")) {
     madeKey = newKey();
     emit("changed");
   }
   busy.value = false;
+}
+
+/** Promised for another day: the panel asks which day it really left. */
+function ship() {
+  const d = load.value!;
+  if (d.planned_on && d.planned_on !== todayIso()) return emit("open");
+  return run(() => ordersApi.dispatchAction(d.id, "ship", { date: todayIso(), qty: d.qty }), "ارسال ثبت شد");
 }
 
 async function hold() {
@@ -105,6 +116,7 @@ async function hold() {
 
     <template v-else-if="kind === 'make'">
       <input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp w-20" :aria-label="line.bought ? 'تعداد رسیده' : 'تعداد تولیدشده'" />
+      <div class="w-36"><JalaliDateField v-model="f.madeOn" :clearable="false" /></div>
       <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
         @click="recordMade">{{ line.bought ? "رسید" : "تولید شد" }}</button>
     </template>
@@ -121,7 +133,7 @@ async function hold() {
     </template>
 
     <template v-else-if="load && kind === 'ship'">
-      <button class="btn bg-sky-600 text-white" :disabled="busy" @click="run(() => ordersApi.dispatchAction(load!.id, 'ship', { date: todayIso(), qty: load!.qty }), 'ارسال ثبت شد')">{{ fa(load.qty) }} رول ارسال شد</button>
+      <button class="btn bg-sky-600 text-white" :disabled="busy" @click="ship">{{ fa(load.qty) }} رول ارسال شد</button>
       <button class="lnk" @click="emit('open')">زمان و راننده</button>
     </template>
   </div>

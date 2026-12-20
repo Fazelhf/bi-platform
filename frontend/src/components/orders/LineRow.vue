@@ -5,7 +5,7 @@ import type { Signing } from "@/composables/useSigning";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import RowAction from "./RowAction.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, itemTitle, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
+import { fa, factoryAnswer, itemTitle, onlyAnswer, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
 
 /**
  * One line of the order table: everything the paper form says, two or three
@@ -18,6 +18,7 @@ defineEmits<{ (e: "open"): void; (e: "changed"): void }>();
 const pickable = computed(() => !!props.sign?.canPick(props.line));
 const picked = computed(() => !!props.sign?.isPicked(props.line));
 const mine = computed(() => props.line.todo.length > 0);
+const answer = computed(() => factoryAnswer(props.line));
 </script>
 
 <template>
@@ -50,9 +51,10 @@ const mine = computed(() => props.line.todo.length > 0);
       <div class="min-w-0 col-span-2 lg:col-span-1 space-y-1.5">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
           <StageSteps :line="line" class="shrink-0" />
-          <span v-if="!mine" :class="statusTone(line)">{{ statusText(line) }}</span>
-          <span v-else-if="line.stage === 'ceo'" class="text-slate-600">{{ supplyText(line) }}</span>
+          <span v-if="!mine && !(answer && onlyAnswer(line))" :class="statusTone(line)">{{ statusText(line) }}</span>
+          <span v-else-if="mine && line.stage === 'ceo'" class="text-slate-600">{{ supplyText(line) }}</span>
         </div>
+        <p v-if="answer" :class="answer.tone"><span class="text-slate-400">{{ answer.who }}:</span> {{ answer.text }}</p>
         <RowAction v-if="mine" :line="line" :sign="sign" @click.stop @open="$emit('open')" @changed="$emit('changed')" />
       </div>
       <p v-if="line.note" class="col-span-full text-xs text-slate-600"><span class="text-slate-400">توضیح:</span> {{ line.note }}</p>

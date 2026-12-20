@@ -72,7 +72,7 @@ const open = (day: string, shift: string, machine: number) => {
 // -- moving
 const held = ref<Row | null>(null);
 const over = ref("");
-const movable = (r: Row) => props.options.rights.edit && !r.recorded && !["done", "cancelled"].includes(r.j.status);
+const movable = (r: Row) => props.options.rights.edit && r.j.status !== "cancelled";
 async function drop(day: string, shift: string, machine: number) {
   const r = held.value;
   held.value = null;
@@ -115,9 +115,9 @@ async function drop(day: string, shift: string, machine: number) {
                 @dragstart="held = r" @dragend="held = null; over = ''"
               >
                 <span class="flex items-baseline gap-2">
-                  <b class="text-ink text-[15px] whitespace-nowrap">{{ specFa(r.j.title) }}</b>
+                  <b class="text-ink text-[15px] min-w-0">{{ specFa(r.j.title) }}</b>
                   <span class="flex-1" />
-                  <span class="text-xs text-slate-500 tabular-nums">{{ number(r.j) }}</span>
+                  <span class="text-xs text-slate-500 tabular-nums whitespace-nowrap">{{ number(r.j) }}</span>
                 </span>
                 <span v-if="r.j.qty" class="flex items-baseline gap-1 text-slate-600">
                   <span class="tabular-nums">{{ fa(r.j.qty) }}</span><span class="text-xs text-slate-400">{{ r.j.unit }}</span>

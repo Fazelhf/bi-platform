@@ -11,8 +11,8 @@ import { addDays, dayLong, dayShort, daysBetween } from "./dates";
 /**
  * The plan: one row per نوبت that exists, never a blank one. Under each day
  * a «+» opens the add line; a day with nothing is only that thin line.
- * «واقعی» is typed in place — Enter saves and moves down — and then locked:
- * it is voided, not overwritten.
+ * «واقعی» is typed in place — Enter saves and moves down; a click on a saved
+ * figure opens the job, where each entry can be put right.
  */
 const props = defineProps<{ runs: Row[]; capped: boolean; options: PlanOptions; process: Process; from: string; to: string; plain: boolean }>();
 const emit = defineEmits<{ (e: "open", id: number): void; (e: "changed"): void }>();
@@ -160,17 +160,16 @@ const extra = (r: Row) => [
                   class="w-20 bg-slate-100 rounded-lg px-2 py-1.5 text-left outline-none focus:ring-2 focus:ring-sky-300"
                   :aria-label="`تولید واقعی ${r.j.title}`" :disabled="saving === r.id" @keydown.enter.prevent="record(r, $event)" />
                 <button v-if="canType(r) && typed[r.id]" class="mr-1 text-emerald-700 text-xs px-1 py-1" @click="record(r)">ثبت</button>
-                <span v-if="!canType(r)" :class="r.actual ? 'font-bold text-ink' : 'text-slate-300'">{{ r.actual ? fa(r.actual) : "—" }}</span>
+                <button v-if="!canType(r) && r.actual" class="font-bold text-ink hover:underline" title="دیدن و ویرایش ثبت‌ها" @click="emit('open', r.job)">{{ fa(r.actual) }}</button>
+                <span v-else-if="!canType(r)" class="text-slate-300">—</span>
               </td>
               <td class="px-2 py-2 text-left whitespace-nowrap"><template v-if="r.j.qty && !r.j.unmeasured">{{ fa(r.remaining) }} <span class="text-xs text-slate-400">{{ r.j.unit }}</span></template><span v-else class="text-slate-300">—</span></td>
               <td class="px-2 py-2"><StatusChip v-if="r.j.qty" :status="r.j.status" :label="r.j.status_label" /></td>
               <td class="py-1 text-xs text-slate-500">
-                <template v-if="options.rights.edit && !['done', 'cancelled'].includes(r.j.status)">
-                  <button v-if="r.remaining" class="act whitespace-nowrap" title="ادامه در روز بعد" aria-label="ادامه در روز بعد" @click="next(r)">روز بعد</button>
-                  <template v-if="!r.recorded">
-                    <button class="act" @click="editing = editing === r.id ? null : r.id">ویرایش</button>
-                    <button class="act hover:text-red-600" @click="remove(r)">حذف</button>
-                  </template>
+                <template v-if="options.rights.edit && r.j.status !== 'cancelled'">
+                  <button v-if="r.remaining && r.j.status !== 'done'" class="act whitespace-nowrap" title="ادامه در روز بعد" aria-label="ادامه در روز بعد" @click="next(r)">روز بعد</button>
+                  <button class="act" @click="editing = editing === r.id ? null : r.id">ویرایش</button>
+                  <button v-if="!r.actual" class="act hover:text-red-600" @click="remove(r)">حذف</button>
                 </template>
               </td>
             </tr>

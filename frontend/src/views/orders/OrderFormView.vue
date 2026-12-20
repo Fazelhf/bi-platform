@@ -10,6 +10,7 @@ import SuggestField from "@/components/orders/SuggestField.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import { fa, itemTitle, ROWS, specRest } from "@/components/orders/format";
+import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 
 /**
  * فرم سفارش — the paper form, row for row.
@@ -170,6 +171,7 @@ const chain = computed(() => {
   // The channel's own مدیر فروش, not the person typing the sheet in.
   const mgr = me.value?.sales_managers?.[form.channel] ?? me.value?.sales_manager;
   const self = mgr && mgr.id === auth.me?.id;
+  if (form.channel === PRIVATE_CHANNEL) return ["مدیر پشتیبانی", "مدیرعامل"];
   return [
     self ? "شما (مدیر فروش)" : mgr ? mgr.name : "مدیر فروش",
     "مدیر پشتیبانی", "مدیرعامل",

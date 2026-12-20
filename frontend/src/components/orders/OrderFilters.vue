@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { CHANNELS, STATUS, type OrderFilter } from "@/composables/useOrderFilter";
+import { CHANNELS, PRIVATE_CHANNEL, STATUS, type OrderFilter } from "@/composables/useOrderFilter";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import { fa } from "./format";
 
 /** One line of small controls; on a phone folded behind its title. */
-defineProps<{ f: OrderFilter; reps: string[]; active: number; title?: string }>();
+defineProps<{ f: OrderFilter; reps: string[]; active: number; title?: string; priv?: boolean }>();
 defineEmits<{ (e: "clear"): void }>();
 const open = ref(false);
 </script>
@@ -27,6 +27,7 @@ const open = ref(false);
       <select v-model="f.channel" class="sel" aria-label="کانال">
         <option value="">همه‌ی کانال‌ها</option>
         <option v-for="c in CHANNELS" :key="c.value" :value="c.value">{{ c.label }}</option>
+        <option v-if="priv" :value="PRIVATE_CHANNEL">فروش نمابر مهر</option>
       </select>
       <slot />
       <div class="lg:w-36"><JalaliDateField v-model="f.from" placeholder="از تاریخ" /></div>

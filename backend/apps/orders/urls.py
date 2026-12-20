@@ -29,6 +29,7 @@ urlpatterns = [
     path("plan/runs/", plan.RunListView.as_view()),
     path("plan/runs/<int:pk>/", plan.RunView.as_view()),
     path("plan/runs/<int:pk>/output/", plan.RunOutputView.as_view()),
+    path("plan/outputs/<int:pk>/", plan.OutputView.as_view()),
     path("plan/outputs/<int:pk>/void/", plan.OutputVoidView.as_view()),
     path("plan/jobs/", plan.JobListView.as_view()),
     path("plan/jobs/<int:pk>/", plan.JobView.as_view()),

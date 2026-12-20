@@ -4,7 +4,7 @@ import { attempt, machinesOf, planApi, type JobDetail, type PlanJob, type PlanOp
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import PickerField from "@/components/PickerField.vue";
 import { fa, specFa } from "../format";
-import { faDigits } from "@/utils/jalali";
+import { faDigits, jalaliLabel } from "@/utils/jalali";
 
 /**
  * One نوبت: new (for a given job, or one picked here) or an existing one
@@ -55,7 +55,7 @@ async function save() {
   const out = await attempt(() => props.run
     ? planApi.editRun(props.run.id, { ...body, seen_at: props.run.updated_at })
     : f.job ? planApi.act(f.job, "runs", body) : Promise.reject({ response: { data: { detail: "برنامه را انتخاب کنید." } } }),
-  "ثبت شد");
+  `نوبت ${jalaliLabel(f.date)} ثبت شد`);
   busy.value = false;
   if (!out) return;
   emit("saved", out);
@@ -85,7 +85,7 @@ async function save() {
     </label>
     <label class="space-y-1"><span class="block">ترتیب</span><input v-model.number="f.sequence" type="number" min="0" class="fld w-16" /></label>
     <label class="space-y-1 flex-1 min-w-32"><span class="block">توضیح</span><input v-model="f.note" maxlength="300" class="fld w-full" /></label>
-    <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy">{{ run ? "ذخیره" : "افزودن" }}</button>
+    <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy || !f.date">{{ run ? "ذخیره" : "افزودن" }}</button>
     <button type="button" class="px-2 py-2 text-sm hover:text-ink" @click="emit('close')">بستن</button>
   </form>
 </template>

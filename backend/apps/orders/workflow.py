@@ -13,7 +13,7 @@ from apps.core import audit
 from apps.core.models import AuditLog, Notification
 from apps.orders import roles
 from apps.orders.models import (
-    EDITABLE_STAGES, REVIEW_STAGES, Dispatch, LineEvent, OrderLine,
+    EDITABLE_STAGES, PRIVATE_PREFIX, REVIEW_STAGES, SHEET_PREFIX, Dispatch, LineEvent, OrderLine,
     OrderSheet, ProductionJob, Source, Stage, next_number,
 )
 
@@ -59,7 +59,8 @@ def notify(users, actor, verb: str, message: str, sheet: OrderSheet) -> None:
             continue
         seen.add(u.pk)
         rows.append(Notification(
-            recipient=u, actor=actor, verb=verb, message=message[:300],
+            # The bell names who acted; مدیر سامانه is not named.
+            recipient=u, actor=None if getattr(actor, "is_superuser", False) else actor, verb=verb, message=message[:300],
             target_label="orders.OrderSheet", target_id=str(sheet.pk),
         ))
     Notification.objects.bulk_create(rows)
@@ -92,16 +93,20 @@ def stage_people(line: OrderLine) -> list:
     if line.stage == Stage.SUPPORT:
         return roles.support_users()
     if line.stage == Stage.CEO:
-        return roles.ceo_users()
+        return roles.the_ceo() if line.sheet.private else roles.ceo_users()
     if line.stage == Stage.REVISION:
         return [line.sheet.created_by]
     return []
 
 
 def acting_role(user, line: OrderLine) -> str | None:
-    """The hat `user` signs this row in, or None if it is not theirs to sign."""
+    """The hat `user` signs this row in, or None if it is not theirs to sign.
+    مدیر سامانه can stand in for any of them; the name stays off the
+    signature (`LineEvent.signer`)."""
+    if user.is_superuser:
+        return ROLE_LABEL.get(line.stage)
     if line.stage == Stage.SALES:
-        if line.sheet.sales_manager_id == user.pk or user.is_superuser:
+        if line.sheet.sales_manager_id == user.pk:
             return ROLE_LABEL[Stage.SALES]
         if not line.sheet.sales_manager_id and roles.is_ceo(user):
             return ROLE_LABEL[Stage.SALES]
@@ -205,15 +210,15 @@ def submit(sheet: OrderSheet, user) -> list[OrderLine]:
     for line in lines:
         validate_line(line)
     if not sheet.number:
-        sheet.number = next_number("SO", demo=sheet.is_demo)
-    manager = roles.sales_manager_for(sheet.created_by, sheet.channel)
+        sheet.number = next_number(PRIVATE_PREFIX if sheet.private else SHEET_PREFIX, demo=sheet.is_demo)
+    manager = None if sheet.private else roles.sales_manager_for(sheet.created_by, sheet.channel)
     sheet.sales_manager = manager
     sheet.submitted_at = sheet.submitted_at or timezone.now()
     sheet.save()
 
     for line in lines:
         log(line, A.SUBMITTED, user, "ثبت‌کننده", stage=line.stage)
-        _set_stage(line, Stage.SALES)
+        _set_stage(line, Stage.SUPPORT if sheet.private else Stage.SALES)
         if manager and manager.pk == sheet.created_by_id:
             # The head of the unit sent it: their signature as مدیر فروش is
             # the act of sending.
@@ -251,6 +256,11 @@ def decide(line: OrderLine, user, action: str, note: str = "",
             changes=_alloc_changes(line) if stage == Stage.SUPPORT else None)
         nxt = NEXT_STAGE[stage]
         _set_stage(line, nxt)
+        if nxt == Stage.CEO and line.sheet.private and roles.is_ceo(line.sheet.created_by):
+            # مدیرعامل filed it: sending it was the signature.
+            log(line, A.APPROVED, line.sheet.created_by, ROLE_LABEL[Stage.CEO], "ثبت‌کننده خود مدیرعامل است.")
+            nxt = Stage.EXECUTION
+            _set_stage(line, nxt)
         if nxt == Stage.EXECUTION:
             execute(line, user)
         else:
@@ -320,15 +330,22 @@ def open_job(line: OrderLine, qty: int, actor) -> ProductionJob:
 
 
 def releasers(sheet: OrderSheet) -> list:
+    if sheet.private:
+        return roles.the_ceo()
     return [sheet.sales_manager] if sheet.sales_manager else roles.ceo_users()
 
 
 def ready(line: OrderLine, source: str, qty: int, actor, from_production=False) -> Dispatch:
     """A load is ready: ask مدیر فروش whether it goes; the salesperson sees it too."""
-    d = Dispatch.objects.create(line=line, source=source, qty=qty, from_production=from_production)
+    private = line.sheet.private
+    d = Dispatch.objects.create(line=line, source=source, qty=qty, from_production=from_production,
+                                release=Dispatch.Release.OK if private else Dispatch.Release.WAITING)
     where = Source(source).label + ((" (تأمین‌شده)" if line.bought else " (تولیدشده)") if from_production else "")
     log(line, A.READY, actor, "", f"{qty} رول از {where}")
     text = f"برگه {line.sheet.number} ردیف {line.row}: {qty} رول آماده ارسال از {where} ({line.customer_name})."
+    if private:  # no مدیر فروش to ask: it is پشتیبانی's to send
+        notify([*roles.support_users(), line.sheet.created_by], actor, "submitted", text, line.sheet)
+        return d
     asked = releasers(line.sheet)
     notify(asked, actor, "submitted", f"{text} ارسال شود؟", line.sheet)
     if not roles.is_in(line.sheet.created_by, asked):
@@ -490,6 +507,32 @@ def ship(d: Dispatch, user, date, qty=None, carrier="", note="") -> Dispatch:
         f"{qty} رول از {d.get_source_display()}" + (f" · {carrier}" if carrier else ""))
     notify([d.line.sheet.created_by], user, "approved",
            f"برگه {d.line.sheet.number} ردیف {d.line.row}: {qty} رول ارسال شد.", d.line.sheet)
+    return d
+
+
+@transaction.atomic
+def edit_sent(d: Dispatch, user, shipped_on=None, delivered_on=None, carrier=None) -> Dispatch:
+    """The warehouse puts right the day or the driver of a load already gone."""
+    d = _locked(d)
+    if not _ships(user, d):
+        raise PermissionDenied("اصلاح ارسال با انبار فرستنده است.")
+    if d.status not in (Dispatch.Status.SHIPPED, Dispatch.Status.DELIVERED):
+        raise ValidationError("این محموله هنوز ارسال نشده است.")
+    said = []
+    if shipped_on and shipped_on != d.shipped_on:
+        d.shipped_on = shipped_on
+        said.append(f"تاریخ ارسال {jdate(shipped_on)}")
+    if delivered_on and d.status == Dispatch.Status.DELIVERED and delivered_on != d.delivered_on:
+        d.delivered_on = delivered_on
+        said.append(f"تاریخ تحویل {jdate(delivered_on)}")
+    if carrier is not None and carrier != d.carrier:
+        d.carrier = carrier[:Dispatch._meta.get_field("carrier").max_length]
+        said.append(f"راننده / بارنامه {d.carrier or '—'}")
+    if d.delivered_on and d.shipped_on and d.delivered_on < d.shipped_on:
+        raise ValidationError("تاریخ تحویل پیش از تاریخ ارسال است.")
+    if said:
+        d.save()
+        log(d.line, A.EDITED, user, _warehouse(d), f"{d.qty} رول: " + "، ".join(said))
     return d
 
 

@@ -21,6 +21,8 @@ chart has no answer, so an order never waits in a کارتابل nobody reads.
 """
 from __future__ import annotations
 
+import re
+
 from django.contrib.auth import get_user_model
 
 from apps.sales.models import SalesChannel
@@ -32,7 +34,10 @@ FACTORY_UNIT = "کارخانه"
 
 
 def _active(qs):
-    return [u for u in qs if u and u.is_active]
+    """Who an order waits for, by name. Never مدیر سامانه, whatever box or
+    access level the account also has: it may do everything (see the guards
+    below), but nobody is told «منتظر ادمین سیستم»."""
+    return [u for u in qs if u and u.is_active and not u.is_superuser]
 
 
 def _unit_heads(unit) -> list:
@@ -56,15 +61,17 @@ def _heads_of(name: str, kind: str | None = None) -> list:
 
 def ceo_users() -> list:
     """Every account with the CEO access level (role «executive») signs as مدیرعامل."""
-    return list(User.objects.filter(is_active=True, role="executive"))
+    people = list(User.objects.filter(is_active=True, role="executive"))
+    # Unless that is the only such account: an order must have someone to sign it.
+    return _active(people) or people
 
 
 def support_users() -> list:
     people = _heads_of(SUPPORT_UNIT)
-    people += [u for u in User.objects.filter(is_active=True, role="manager", department="support")
+    people += [u for u in _active(User.objects.filter(role="manager", department="support"))
                if not is_in(u, people)]
-    return people or list(
-        User.objects.filter(is_active=True, role="manager", job_title_fa__contains=SUPPORT_UNIT)
+    return people or _active(
+        User.objects.filter(role="manager", job_title_fa__contains=SUPPORT_UNIT)
     )
 
 
@@ -75,9 +82,8 @@ def suppliers(line) -> list:
 
 
 def factory_users() -> list:
-    return _heads_of(FACTORY_UNIT) or list(
-        User.objects.filter(is_active=True, role="manager", department="production",
-                            job_title_fa__contains=FACTORY_UNIT)
+    return _heads_of(FACTORY_UNIT) or _active(
+        User.objects.filter(role="manager", department="production", job_title_fa__contains=FACTORY_UNIT)
     )
 
 
@@ -105,7 +111,7 @@ def _channel_head(channel: str):
             unit = unit.parent
     dept = {c: d for d, c in _DEPT_CHANNEL.items()}.get(channel)
     if dept:
-        return User.objects.filter(is_active=True, role="manager", department=dept).first()
+        return next(iter(_active(User.objects.filter(role="manager", department=dept))), None)
     return None
 
 
@@ -130,10 +136,10 @@ def sales_manager_for(user, channel: str | None = None):
                 return user if user in heads else heads[0]
             unit = unit.parent
     # Off the chart: the manager of their department, or themselves if they are one.
-    if user.role == "manager" and user.department.startswith("sales"):
+    if user.role == "manager" and user.department.startswith("sales") and not user.is_superuser:
         return user
     return User.objects.filter(
-        is_active=True, role="manager", department=user.department
+        is_active=True, is_superuser=False, role="manager", department=user.department
     ).exclude(department="").first()
 
 
@@ -169,6 +175,19 @@ def is_ceo(user) -> bool:
 
 def is_support(user) -> bool:
     return user.is_superuser or is_in(user, support_users())
+
+
+def the_ceo() -> list:
+    """مدیرعامل in person: others may hold the CEO access level, but the job
+    title says whose seat it is. With no such title, whoever has the level."""
+    people = ceo_users()
+    return [u for u in people if "مدیرعامل" in re.sub(r"[\s\u200c]", "", u.job_title_fa or "")] or people
+
+
+def sees_private(user) -> bool:
+    """«فروش نمابر مهر» is for مدیر پشتیبانی and مدیرعامل, by name: not for a
+    company reader. مدیر سامانه reaches it as everything else, unnamed."""
+    return user.is_superuser or is_in(user, the_ceo()) or is_in(user, support_users())
 
 
 def is_factory(user) -> bool:

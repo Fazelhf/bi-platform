@@ -83,7 +83,7 @@ async function excel() {
       <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy || !data?.rows" @click="excel">{{ busy ? "در حال ساخت…" : "خروجی اکسل" }}</button>
     </div>
 
-    <OrderFilters :f="f" :reps="data?.rep_names ?? []" :active="active" @clear="clear" />
+    <OrderFilters :priv="data?.sees_private" :f="f" :reps="data?.rep_names ?? []" :active="active" @clear="clear" />
 
     <div class="flex gap-1 bg-surface rounded-xl shadow-soft p-1 w-full lg:w-fit overflow-x-auto no-scrollbar">
       <button v-for="t in TABS" :key="t.key" class="rounded-lg px-3 py-1.5 text-sm whitespace-nowrap" :class="tab === t.key ? 'bg-panel text-white' : 'text-slate-600 hover:bg-slate-100'" @click="tab = t.key">

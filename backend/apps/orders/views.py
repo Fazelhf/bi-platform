@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q, Sum
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -20,7 +21,7 @@ from rest_framework.views import APIView
 
 from apps.orders import planning, report, roles, workflow
 from apps.orders.models import (
-    CLOSED_STAGES, EDITABLE_STAGES, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
+    CHANNELS, CLOSED_STAGES, EDITABLE_STAGES, PRIVATE_CHANNEL, REVIEW_STAGES, Dispatch, Item, JobOutput, LineEvent,
     OrderLine, OrderSheet, Priority, ProductionJob, ProductionRun, Source, Stage, bought_q, tidy_counter,
 )
 from apps.sales.models import SalesChannel
@@ -39,7 +40,11 @@ def can_use(user) -> bool:
 
 def can_create(user) -> bool:
     """Sales file the orders; مدیر پشتیبانی may enter one too — it then goes to
-    the مدیر فروش of its channel like any other."""
+    the مدیر فروش of its channel like any other. مدیرعامل: «فروش نمابر مهر» only."""
+    return files_for_sales(user) or roles.sees_private(user)
+
+
+def files_for_sales(user) -> bool:
     return user.department in SALES_DEPTS or roles.is_support(user)
 
 
@@ -62,6 +67,8 @@ def visible_sheets(user, demo: bool | None = False):
     qs = OrderSheet.objects.all()
     if demo is not None:
         qs = qs.filter(is_demo=demo)
+    if not roles.sees_private(user):
+        qs = qs.exclude(channel=PRIVATE_CHANNEL)
     # A draft is its writer's alone until it is sent.
     qs = qs.filter(~Q(number="") | Q(created_by=user))
     if roles.sees_everything(user):
@@ -69,6 +76,24 @@ def visible_sheets(user, demo: bool | None = False):
     # A salesperson sees their own sheets; a sales manager also those of the
     # team they sign for. Nobody in sales sees another team's orders.
     return qs.filter(Q(created_by=user) | Q(sales_manager=user))
+
+
+def _reach(user, sheet: OrderSheet) -> None:
+    """A private sheet does not exist for anyone else, whatever id they send."""
+    if sheet.private and not roles.sees_private(user):
+        raise Http404
+
+
+def _get_line(request, pk) -> OrderLine:
+    line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)  # any sheet: `_reach` decides
+    _reach(request.user, line.sheet)
+    return line
+
+
+def _get_dispatch(request, pk) -> Dispatch:
+    d = get_object_or_404(Dispatch.objects.select_related("line", "line__sheet"), pk=pk)
+    _reach(request.user, d.line.sheet)
+    return d
 
 
 def _d(v):
@@ -101,7 +126,7 @@ def job_dict(j: ProductionJob, with_line=False) -> dict:
         "note": j.note, "produced": sum(o.qty for o in outputs),
         "outputs": [
             {"id": o.id, "date": _d(o.date), "qty": o.qty, "shift": planning.shift_label(o.shift), "note": o.note,
-             "by": str(o.created_by or "")}
+             "by": planning.name_of(o.created_by)}
             for o in outputs
         ],
     }
@@ -112,8 +137,11 @@ def job_dict(j: ProductionJob, with_line=False) -> dict:
 
 def _load_can(d: Dispatch, sheet: OrderSheet, hats: roles.Hats) -> list[str]:
     """The buttons this person gets on this load."""
+    edit = ["edit"] if hats.ships(d.source) else []
     if d.status == Dispatch.Status.SHIPPED:
-        return ["deliver"] if hats.ships(d.source) or sheet.created_by_id == hats.user.pk else []
+        return ["deliver", *edit] if edit or sheet.created_by_id == hats.user.pk else []
+    if d.status == Dispatch.Status.DELIVERED:
+        return edit
     if d.status != Dispatch.Status.READY:
         return []
     if d.release == Dispatch.Release.OK:
@@ -149,6 +177,16 @@ def line_brief(l: OrderLine) -> dict:
     }
 
 
+def ready_by(l: OrderLine) -> date | None:
+    """By when what is still to be made will be ready: the factory's answer on
+    the row, or its last نوبت on برنامه تولید if that is later or all it gave."""
+    if l.stage != Stage.EXECUTION:
+        return None
+    return max((x for j in l.jobs.all()
+                if j.process == ProductionJob.Process.SLITTING and j.status in ProductionJob.OPEN
+                for x in (j.planned_date, *(r.date for r in j.runs.all())) if x), default=None)
+
+
 def track_label(l: OrderLine, p: dict) -> str:
     """One phrase for where an approved row is: what anyone asks first."""
     if l.stage != Stage.EXECUTION:
@@ -167,8 +205,8 @@ def track_label(l: OrderLine, p: dict) -> str:
     if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
         return f"در حال تولید ({p['produced']} از {p['to_produce']})"
     if open_jobs:
-        days = [x for j in open_jobs for x in (j.planned_date, *(x.date for x in j.runs.all())) if x]
-        return f"تولید تا {workflow.jdate(max(days))}" if days else "در برنامه تولید"
+        by = ready_by(l)
+        return f"تولید تا {workflow.jdate(by)}" if by else "در برنامه تولید"
     short = workflow.shortage(l)
     if short:
         return f"کسری {'تأمین' if l.bought else 'تولید'} ({short} رول)"
@@ -178,7 +216,7 @@ def track_label(l: OrderLine, p: dict) -> str:
         return "آماده؛ مدیر فروش نگه داشته"
     if ready and all(d.planned_on for d in ready):
         return f"ارسال در {workflow.jdate(max(d.planned_on for d in ready))}"
-    return "ارسال تأیید شد"
+    return "آماده ارسال" if l.sheet.private else "ارسال تأیید شد"
 
 
 def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) -> dict:
@@ -194,7 +232,7 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
         "note": l.note, "stage_since": _d(l.stage_since),
         "allocation": {"factory": l.qty_factory, "tehran": l.qty_tehran, "produce": l.qty_produce},
         "progress": p, "track_label": track_label(l, p), "shortage": workflow.shortage(l),
-        "qty_waived": l.qty_waived,
+        "ready_by": _d(ready_by(l)), "qty_waived": l.qty_waived,
         "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
         "todo": workflow.todo(l, hats), "can_make": hats.supplies(l), "can_finish": hats.closes(l), "can_decide": hats.support,
@@ -211,8 +249,8 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
     if detail:
         out["events"] = [
             {"id": e.id, "action": e.action, "action_label": e.label(l),
-             "stage": e.stage, "actor": str(e.actor or ""), "as_role": e.as_role,
-             "actor_id": e.actor_id,
+             "stage": e.stage, "actor": str(e.signer or ""), "as_role": e.as_role,
+             "actor_id": e.signer.pk if e.signer else None,
              "note": e.note, "changes": e.changes, "at": _d(e.at)}
             for e in l.events.all()
         ]
@@ -350,18 +388,19 @@ class MeView(Base):
         u = request.user
         return Response({
             "can_create": can_create(u),
-            "channels": [{"value": c, "label": SalesChannel(c).label} for c in open_channels(u)]
+            "channels": [{"value": c, "label": dict(CHANNELS)[c]} for c in open_channels(u)]
             if can_create(u) else [],
             # Theirs if they sell in one; null = follow the rows' بازاریاب.
-            "channel": mine[0] if len(mine := roles.channels_for(u)) == 1 else None,
+            "channel": own_channel(u),
             "is_ceo": roles.is_ceo(u), "is_support": roles.is_support(u),
             "is_factory": roles.is_factory(u),
             "can_plan": can_plan(u), "rights": planning.rights(u),
             "sales_manager": _user(roles.sales_manager_for(u)) if can_create(u) else None,
             # Who signs first, per channel the sheet can be in.
-            "sales_managers": {c: _user(roles.sales_manager_for(u, c)) for c in open_channels(u)}
+            "sales_managers": {c: None if c == PRIVATE_CHANNEL else _user(roles.sales_manager_for(u, c))
+                               for c in open_channels(u)}
             if can_create(u) else {},
-            "sees_all": roles.sees_everything(u),
+            "sees_all": roles.sees_everything(u), "sees_private": roles.sees_private(u),
         })
 
 
@@ -377,12 +416,22 @@ LABEL_PRESETS = {"label": ["کاغذی", "حرارتی", "صدفی"], "ribbon": 
 
 def open_channels(user) -> list[str]:
     """A seller's own channel first, then the others they may enter a sheet
-    in: the sheet then goes to *that* channel's مدیر فروش."""
+    in: the sheet then goes to *that* channel's مدیر فروش. «فروش نمابر مهر»
+    comes last, for the two people it is open to."""
+    private = [PRIVATE_CHANNEL] if roles.sees_private(user) else []
+    if not files_for_sales(user):
+        return private
     base = [SalesChannel.TEAM.value, SalesChannel.B2B.value, SalesChannel.ORGANIZATIONAL.value]
     mine = roles.channels_for(user)
     if len(mine) > 1:
-        return base
-    return mine + [c for c in base if c not in mine]
+        return base + private
+    return mine + [c for c in base if c not in mine] + private
+
+
+def own_channel(user) -> str | None:
+    """The one they sell in, or the only one open to them."""
+    mine = roles.channels_for(user) if files_for_sales(user) else open_channels(user)
+    return mine[0] if len(mine) == 1 else None
 
 
 class OptionsView(Base):
@@ -392,8 +441,10 @@ class OptionsView(Base):
         from apps.production.models import DimMachine
 
         presets = {}
+        rows = OrderLine.objects.all() if roles.sees_private(request.user) \
+            else OrderLine.objects.exclude(sheet__channel=PRIVATE_CHANNEL)
         for f, base in PRESETS.items():
-            used = [v for v in OrderLine.objects.exclude(**{f: ""}).values_list(f, flat=True)
+            used = [v for v in rows.exclude(**{f: ""}).values_list(f, flat=True)
                     .order_by(f).distinct()[:30]]
             presets[f] = list(dict.fromkeys(base + used))
         marketers = User.objects.filter(is_active=True, department__in=SALES_DEPTS).order_by("display_name_fa")
@@ -503,7 +554,7 @@ class ProductsView(Base):
             # The very same product only: a وینکور must not take a بنکیت's paper
             # or carton. By name too, since آرپا holds some products twice.
             last = OrderLine.objects.filter(Q(product_id=h["id"]) | Q(product_label=h["label"]), sheet__is_demo=False) \
-                .exclude(stage=Stage.DRAFT).order_by("-id").first()
+                .exclude(stage=Stage.DRAFT).exclude(sheet__channel=PRIVATE_CHANNEL).order_by("-id").first()
             h["last"] = {
                 "grammage": last.grammage, "paper_type": last.paper_type,
                 "carton_type": last.carton_type, "per_carton": last.per_carton,
@@ -551,7 +602,7 @@ class SheetListView(Base):
         if not can_create(u):
             raise PermissionDenied("ثبت سفارش با کارشناسان و مدیران فروش و مدیر پشتیبانی است.")
         data = request.data
-        channel = data.get("channel") or roles.channels_for(u)[0]
+        channel = data.get("channel") or open_channels(u)[0]
         if channel not in open_channels(u):
             raise ValidationError({"channel": "کانال نامعتبر است."})
         sheet = OrderSheet.objects.create(channel=channel, created_by=u, note=data.get("note", "")[:300],
@@ -572,7 +623,7 @@ def _form(data) -> str:
 def settle_channel(sheet: OrderSheet, user) -> None:
     """No channel chosen: the seller's own, or — someone outside sales
     entering for a کارشناس — the channel of the rows' بازاریاب."""
-    if len(roles.channels_for(user)) == 1:
+    if sheet.private or len(roles.channels_for(user)) == 1:
         return
     marketer = next((l.marketer for l in sheet.lines.select_related("marketer").order_by("row")
                      if l.marketer_id), None)
@@ -589,7 +640,7 @@ def sheet_detail(pk, user) -> dict:
     signers = set(LineEvent.objects.filter(line__sheet=s, action="approved").values_list("actor_id", flat=True))
     return {**sheet_summary(s), "lines": [line_dict(l, user, detail=True, hats=hats) for l in lines],
             # Each signer's handwritten signature, once — for the printed form.
-            "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers, signature_active=True)
+            "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers, signature_active=True, is_superuser=False)
                            .exclude(signature_image="").values_list("pk", "signature_image")},
             "editable": any(l.stage in EDITABLE_STAGES for l in s.lines.all())
             and (s.created_by_id == user.pk or user.is_superuser)}
@@ -664,12 +715,12 @@ class DecideView(Base):
             raise ValidationError("ردیفی انتخاب نشده است.")
         sheets = set()
         for it in items:
-            line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=it.get("line"))
+            line = _get_line(request, it.get("line"))
             workflow.decide(line, request.user, it.get("action", ""), it.get("note", "") or "",
                             allocation=it.get("allocation"))
             sheets.add(line.sheet_id)
         for it in releases:
-            d = get_object_or_404(Dispatch.objects.select_related("line"), pk=it.get("dispatch"))
+            d = _get_dispatch(request, it.get("dispatch"))
             workflow.release(d, request.user, bool(it.get("ok", True)), it.get("note", "") or "")
             sheets.add(d.line.sheet_id)
         return Response({"ok": True, "sheets": sorted(sheets)})
@@ -680,7 +731,7 @@ class LineProducedView(Base):
     برنامه تولید; پشتیبانی: «رسید», for a label or a ribbon."""
 
     def post(self, request, pk):
-        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        line = _get_line(request, pk)
         try:
             qty = int(request.data.get("qty") or 0)
         except (TypeError, ValueError):
@@ -700,7 +751,7 @@ class LineShortageView(Base):
     """POST {action: produce | stock | waive, qty?, source?, note?} — پشتیبانی."""
 
     def post(self, request, pk):
-        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        line = _get_line(request, pk)
         d = request.data
         try:
             qty = int(d["qty"]) if d.get("qty") not in (None, "") else None
@@ -714,7 +765,7 @@ class LineSupplyView(Base):
     """POST {stock, date?} — کارخانه: how many are in its store, and by when the rest is made."""
 
     def post(self, request, pk):
-        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        line = _get_line(request, pk)
         raw = request.data.get("date")
         try:
             stock = int(request.data.get("stock") or 0)
@@ -727,7 +778,7 @@ class LineSupplyView(Base):
 
 class LineCancelView(Base):
     def post(self, request, pk):
-        line = get_object_or_404(OrderLine.objects.select_related("sheet"), pk=pk)
+        line = _get_line(request, pk)
         if not visible_sheets(request.user).filter(pk=line.sheet_id).exists():
             raise PermissionDenied()
         workflow.cancel(line, request.user, request.data.get("note", "") or "")
@@ -789,6 +840,7 @@ class ReportView(Base):
             "event_count": len(data["events"]),
             "back": [report.event_dict(e, l) for e, l in data["back"]],
             "rep_names": sorted({report.rep_of(l) for l in everything}),
+            "sees_private": roles.sees_private(request.user),
         })
 
     @staticmethod
@@ -814,6 +866,8 @@ class InboxView(Base):
         hats = roles.Hats(u)
         open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION, Stage.EXECUTION),
                                        sheet__is_demo=False)
+        if not roles.sees_private(u):
+            open_lines = open_lines.exclude(sheet__channel=PRIVATE_CHANNEL)
         mine = [l for l in open_lines if workflow.todo(l, hats)]
         by_sheet: dict[int, dict] = {}
         for l in mine:
@@ -847,6 +901,8 @@ class DispatchListView(Base):
     def get(self, request):
         qs = Dispatch.objects.select_related("line", "line__sheet") \
             .filter(line__sheet__is_demo=request.query_params.get("demo") == "1")
+        if not roles.sees_private(request.user):
+            qs = qs.exclude(line__sheet__channel=PRIVATE_CHANNEL)
         p = request.query_params
         if p.get("status"):
             qs = qs.filter(status__in=p["status"].split(","))
@@ -857,18 +913,24 @@ class DispatchListView(Base):
 
 class DispatchActionView(Base):
     def post(self, request, pk, action):
-        disp = get_object_or_404(Dispatch.objects.select_related("line", "line__sheet"), pk=pk)
+        disp = _get_dispatch(request, pk)
         d, u = request.data, request.user
-        when = date.fromisoformat(d["date"]) if d.get("date") else timezone.localdate()
+        try:
+            days = {k: date.fromisoformat(d[k]) if d.get(k) else None for k in ("date", "shipped_on", "delivered_on")}
+        except (TypeError, ValueError):
+            raise ValidationError("تاریخ نامعتبر است.")
+        when = days["date"] or timezone.localdate()
         if action == "release":
             workflow.release(disp, u, bool(d.get("ok", True)), d.get("note", "") or "")
         elif action == "plan":
-            workflow.plan_dispatch(disp, u, date.fromisoformat(d["date"]) if d.get("date") else None,
+            workflow.plan_dispatch(disp, u, days["date"],
                                    d.get("note", ""), d.get("qty"))
         elif action == "ship":
             workflow.ship(disp, u, when, d.get("qty"), d.get("carrier", ""), d.get("note", ""))
         elif action == "deliver":
             workflow.deliver(disp, u, when, d.get("note", ""))
+        elif action == "edit":
+            workflow.edit_sent(disp, u, days["shipped_on"], days["delivered_on"], d.get("carrier"))
         else:
             raise ValidationError("عمل نامعتبر است.")
         return Response(dispatch_dict(Dispatch.objects.select_related("line", "line__sheet").get(pk=pk),

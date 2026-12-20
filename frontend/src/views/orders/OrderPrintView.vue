@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { itemTitle, rowsText, supplyText } from "@/components/orders/format";
 import { ordersApi, type Sheet } from "@/api/orders";
+import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 
 /**
@@ -24,7 +25,7 @@ const printNow = () => window.print();
 const ROLES = ["مدیر فروش", "مدیر پشتیبانی", "مدیرعامل"];
 
 /** Who signed as each role, and when — per role, across the sheet's rows. */
-const signatures = computed(() => ROLES.map((role) => {
+const signatures = computed(() => ROLES.filter((r) => sheet.value?.channel !== PRIVATE_CHANNEL || r !== "مدیر فروش").map((role) => {
   const lines = (sheet.value?.lines ?? []).filter((l) => !["cancelled", "rejected"].includes(l.stage));
   const perLine = lines.map((l) => (l.events ?? []).filter((e) => e.action === "approved" && e.as_role === role));
   const signed = perLine.flat().sort((a, b) => a.at.localeCompare(b.at));

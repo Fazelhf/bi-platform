@@ -46,7 +46,7 @@ export interface Dispatch {
   /** مدیر فروش's word on a ready load: waiting, ok («ارسال شود») or held. */
   release: "waiting" | "ok" | "held"; release_label: string; hold_note: string;
   /** What this user may do with it now. */
-  can: ("release" | "ship" | "deliver")[];
+  can: ("release" | "ship" | "deliver" | "edit")[];
   planned_on: string | null; shipped_on: string | null; delivered_on: string | null;
   carrier: string; note: string; created_at: string; line?: LineBrief;
 }
@@ -62,6 +62,8 @@ export interface Line extends LineBrief {
   progress: { to_produce: number; produced: number; shipped: number; delivered: number };
   /** Rolls closed short that پشتیبانی has not decided on; those customers went without. */
   shortage: number; qty_waived: number;
+  /** By when the factory says the rest is ready; null = not said, or nothing left to make. */
+  ready_by: string | null;
   track_label: string; waiting_for: string[]; my_role: string | null;
   /** What the row needs from this user now; empty = not their turn. */
   todo: ("sign" | "revise" | "supply" | "make" | "release" | "ship" | "shortage")[];
@@ -97,6 +99,8 @@ export interface Me {
   channel: string | null;
   is_ceo: boolean; is_support: boolean; is_factory: boolean; can_plan: boolean;
   rights: { edit: boolean; record: boolean; manage: boolean; shortage: boolean };
+  /** «فروش نمابر مهر» is open to them. */
+  sees_private: boolean;
   sales_manager: { id: number; name: string } | null; sees_all: boolean;
   /** First signer for each channel the sheet can be in. */
   sales_managers?: Record<string, { id: number; name: string } | null>;
@@ -149,6 +153,7 @@ export interface Report {
   }[];
   stages: { stage: Stage; label: string; rows: number; rolls: number }[];
   channels: { channel: string; label: string; rows: number; rolls: number }[];
+  sees_private: boolean;
   events: ReportEvent[]; event_count: number; back: ReportEvent[]; rep_names: string[];
 }
 

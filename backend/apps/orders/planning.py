@@ -63,6 +63,11 @@ class NeedsConfirm(APIException):
 DUTIES = {"edit": "برنامه‌ریزی تولید", "record": "ثبت تولید", "manage": "مدیریت برنامه تولید"}
 
 
+def name_of(user) -> str:
+    """Who did it, for showing; مدیر سامانه is in the audit log, not on screen."""
+    return "" if user is None or user.is_superuser else str(user)
+
+
 def can(user, duty: str) -> bool:
     """`edit`, `record` or `manage` — switches of their own in دسترسی‌ها."""
     return modules.has(user, f"plan_{duty}")
@@ -124,6 +129,12 @@ def _lock(job_id) -> ProductionJob:
 def _open(job: ProductionJob) -> None:
     if job.status not in ProductionJob.OPEN:
         raise ValidationError("این برنامه تولید بسته شده است.")
+
+
+def _not_cancelled(job: ProductionJob) -> None:
+    """What was typed wrong can be put right after «پایان» too."""
+    if job.status == S.CANCELLED:
+        raise ValidationError("این برنامه تولید لغو شده است.")
 
 
 def _record(job, user, action, text, changes=None) -> None:
@@ -279,13 +290,13 @@ def add_run(job, user, date, machine, shift=Shift.DAY, sequence=0, target_qty=No
 @transaction.atomic
 def update_run(run, user, seen_at=None, **data) -> ProductionRun:
     """
-    Change a run. Once anything was recorded on it — voided or not — its day,
-    line and shift are history and stay. `seen_at` is the `updated_at` the
-    form was opened with; a run changed since then is refused.
+    Change a run, its day, line and shift too: what was recorded on it moves
+    along, and the audit log keeps where it was. `seen_at` is the `updated_at`
+    the form was opened with; a run changed since then is refused.
     """
     guard(user, "edit")
     job = _lock(run.job_id)
-    _open(job)
+    _not_cancelled(job)
     run = ProductionRun.objects.select_for_update().get(pk=run.pk)
     if seen_at is not None and run.updated_at != seen_at:
         raise NeedsConfirm("این نوبت را کس دیگری تغییر داده است؛ صفحه را تازه کنید.", code="stale")
@@ -294,13 +305,12 @@ def update_run(run, user, seen_at=None, **data) -> ProductionRun:
         if f in data:
             setattr(run, f, data[f])
     after = audit.snapshot(run)
-    if run.outputs.exists() and any(before[f] != after[f] for f in ("date", "machine", "shift")):
-        raise ValidationError("برای این نوبت تولید ثبت شده؛ روز، خط و شیفت آن عوض نمی‌شود.")
     if before["machine"] != after["machine"]:
         _check_machine(job, run.machine if run.machine_id else None)
     _check_free(job, run.date, run.machine, run.shift, but=run.pk)
     _check_target(run.target_qty)
     run.save()
+    run.outputs.update(date=run.date, shift=run.shift)
     _record(job, user, A.SCHEDULED, _where(run), audit.diff(before, after))
     return run
 
@@ -309,9 +319,10 @@ def update_run(run, user, seen_at=None, **data) -> ProductionRun:
 def delete_run(run, user) -> None:
     guard(user, "edit")
     job = _lock(run.job_id)
-    _open(job)
-    if run.outputs.exists():
-        raise ValidationError("نوبتی که سابقه‌ی تولید دارد حذف نمی‌شود.")
+    _not_cancelled(job)
+    if run.outputs.filter(voided_at__isnull=True).exists():
+        raise ValidationError("برای این نوبت تولید ثبت شده است؛ اول آن ثبت را باطل کنید یا به نوبت دیگری ببرید.")
+    run.outputs.update(run=None)
     where, gone = _where(run), audit.snapshot(run)
     run.delete()
     if job.status == S.SCHEDULED and not job.planned_date and not job.runs.exists():
@@ -359,7 +370,9 @@ def update_job(job, user, **data) -> ProductionJob:
     job is پشتیبانی's decision on the order and does not change here."""
     guard(user, "edit")
     job = _lock(job.pk)
-    _open(job)
+    _not_cancelled(job)
+    if job.status == S.DONE and data.get("qty", job.qty) != job.qty:
+        raise ValidationError("برنامه پایان یافته است؛ برای تغییر مقدار اول بازگشایی‌اش کنید.")
     before = audit.snapshot(job)
     if job.line_id:
         data.pop("title", None), data.pop("customer_name", None)
@@ -598,6 +611,54 @@ def void_output(out, user, reason) -> JobOutput:
     out.save(update_fields=["voided_at", "voided_by", "void_reason"])
     _take_back(job, user, out.qty)
     _record(job, user, A.VOIDED, f"{out.qty} {job.unit} — {reason}", {"output": out.pk, "qty": out.qty})
+    return out
+
+
+@transaction.atomic
+def edit_output(out, user, confirm=False, **data) -> JobOutput:
+    """
+    Put a wrong entry right: how many, on which run or day, the note. More
+    rolls go up as a load of their own; fewer leave the loads not yet shipped.
+    """
+    _guard_job(user, out.job, "manage")
+    job = _lock(out.job_id)
+    _not_cancelled(job)
+    out = JobOutput.objects.select_for_update().get(pk=out.pk)
+    if out.voided_at:
+        raise ValidationError("این ثبت باطل شده است.")
+    before, had = audit.snapshot(out), out.qty
+    if "run" in data:
+        out.run = data["run"]
+        if out.run and out.run.job_id != job.pk:
+            raise ValidationError("این نوبت مال این برنامه نیست.")
+    if out.run:
+        out.date, out.shift = out.run.date, out.run.shift
+    else:
+        out.date = data.get("date") or out.date
+        out.shift = shift_code(data.get("shift")) or out.shift
+    if "note" in data:
+        out.note = (data["note"] or "")[:200]
+    qty = data.get("qty", had)
+    if qty != had:
+        _open(job)
+        if not qty or qty <= 0:
+            raise ValidationError("مقدار تولید را وارد کنید؛ برای پاک کردن، ابطال را بزنید.")
+        if job.line_id and job.line.stage != Stage.EXECUTION:
+            raise ValidationError("سفارش این برنامه بسته شده است.")
+        if qty > had:
+            _check_over(job, qty - had, confirm)
+        out.qty = qty
+    out.save()
+    changes = audit.diff(before, audit.snapshot(out))
+    if not changes:
+        return out
+    if qty > had:
+        _hand_over(job, user)
+    elif qty < had:
+        _take_back(job, user, had - qty)
+    day = jalali.format_day(*jalali.from_gregorian(out.date))
+    text = f"اصلاح ثبت: {had} به {qty} {job.unit}" if qty != had else f"اصلاح ثبت {qty} {job.unit}"
+    _record(job, user, A.OUTPUT, f"{text} · {day}", {"output": out.pk, **changes})
     return out
 
 

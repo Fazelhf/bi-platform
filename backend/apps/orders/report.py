@@ -109,7 +109,7 @@ def event_dict(e, l) -> dict:
     return {
         "id": e.id, "line": l.id, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "row": l.row,
         "at": timezone.localtime(e.at).isoformat(), "action": e.action, "action_label": e.label(l),
-        "actor": str(e.actor or ""), "as_role": e.as_role, "note": e.note,
+        "actor": str(e.signer or ""), "as_role": e.as_role, "note": e.note,
         "customer_name": l.customer_name, "rep": rep_of(l),
         "stage": l.stage, "stage_label": l.get_stage_display(),
     }
@@ -132,7 +132,7 @@ def _text(v):
 
 def _event_row(e, l) -> list:
     return [jtime(e.at), l.sheet.number, l.row, rep_of(l), l.customer_name, l.spec, e.label(l),
-            str(e.actor or ""), e.as_role, e.note, l.get_stage_display()]
+            str(e.signer or ""), e.as_role, e.note, l.get_stage_display()]
 
 
 def _line_row(l) -> list:

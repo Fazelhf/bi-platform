@@ -4,7 +4,7 @@ import { useRouter } from "vue-router";
 import Drawer from "@/components/admin/Drawer.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
-import { attempt, newKey, planApi, type JobDetail, type PlanOptions } from "@/api/plan";
+import { attempt, newKey, planApi, type JobDetail, type PlanOptions, type Run } from "@/api/plan";
 import { errorText } from "@/api/orders";
 import { confirm, prompt, toast } from "@/composables/useUi";
 import { faDigits, jalaliLabel, todayIso } from "@/utils/jalali";
@@ -21,6 +21,7 @@ const router = useRouter();
 const job = ref<JobDetail | null>(null);
 const adding = ref(!!props.planning);
 const editing = ref(false);
+const editRun = ref<number | null>(null);
 const busy = ref(false);
 
 watch(() => props.id, async (id) => {
@@ -30,6 +31,11 @@ watch(() => props.id, async (id) => {
 
 const rights = computed(() => props.options.rights);
 const open = computed(() => ["queued", "scheduled", "running"].includes(job.value?.status ?? ""));
+/** Closed is not locked: what was typed wrong can still be put right. */
+const canEdit = computed(() => rights.value.edit && job.value?.status !== "cancelled");
+/** The day the factory already promised on the order row. Never «امروز» by
+ *  itself: it was saved unnoticed over a promise of another day. */
+const firstDay = computed(() => (!job.value?.runs.length && job.value?.promised) || "");
 const lastRun = computed(() => job.value?.runs[job.value.runs.length - 1]);
 const runText = (id: number | null) => {
   const r = job.value?.runs.find((x) => x.id === id);
@@ -46,8 +52,12 @@ async function act(send: (x: { confirm?: boolean }) => Promise<JobDetail>, done 
   return true;
 }
 function replaced(j: JobDetail) {
+  // What is recorded next belongs to the نوبت just added.
+  const added = j.runs.find((r) => !job.value?.runs.some((x) => x.id === r.id));
+  if (added) made.run = added.id;
   job.value = j;
   adding.value = editing.value = false;
+  editRun.value = null;
   emit("changed");
 }
 
@@ -55,7 +65,8 @@ function replaced(j: JobDetail) {
 const made = reactive({ run: null as number | null, qty: null as number | null | "", date: todayIso(), shift: "day", note: "" });
 let key = newKey();
 watch(job, (j) => {
-  if (j && !j.runs.some((r) => r.id === made.run)) made.run = j.runs.find((r) => r.id === props.run)?.id ?? [...j.runs].reverse().find((r) => r.date <= todayIso())?.id ?? null;
+  if (j && !j.runs.some((r) => r.id === made.run)) made.run = (j.runs.find((r) => r.id === props.run)
+    ?? j.runs.find((r) => !r.recorded) ?? j.runs[j.runs.length - 1])?.id ?? null;
 });
 async function record() {
   const { run, qty, note } = made;
@@ -63,6 +74,24 @@ async function record() {
   const ok = await act((x) => run ? planApi.output(run, { ...body, ...x })
     : planApi.act(props.id, "output", { ...body, date: made.date, shift: made.shift, ...x }), "تولید ثبت شد");
   if (ok) { Object.assign(made, { qty: null, note: "" }); key = newKey(); }
+}
+/** An entry being put right. */
+const fix = reactive({ id: null as number | null, run: null as number | null, qty: 0, date: "", shift: "day", note: "" });
+function openFix(o: JobDetail["outputs"][number]) {
+  Object.assign(fix, {
+    id: fix.id === o.id ? null : o.id, run: o.run, qty: o.qty, date: o.date, note: o.note,
+    shift: props.options.shifts.find((s) => s.label === o.shift)?.value ?? "day",
+  });
+}
+async function saveFix() {
+  const { id, run, qty, date, shift, note } = fix;
+  if (await act((x) => planApi.editOutput(id!, { run, qty, note, ...(run ? {} : { date, shift }), ...x }), "اصلاح شد")) fix.id = null;
+}
+async function removeRun(r: Run) {
+  if (!(await confirm({ message: `نوبت ${r.machine_name}، ${dayShort(r.date)} حذف شود؟`, danger: true }))) return;
+  if (!(await attempt(() => planApi.deleteRun(r.id).then(() => true), "نوبت حذف شد"))) return;
+  emit("changed");
+  try { job.value = await planApi.job(props.id); } catch (e) { toast.error(errorText(e)); }
 }
 async function voidOut(id: number, qty: number) {
   const note = await prompt({ title: `ابطال ثبت ${fa(qty)} ${job.value!.unit}`, message: "دلیل ابطال:" });
@@ -132,12 +161,13 @@ async function remove() {
             <dt>طرح</dt><dd>{{ job.print_design || "—" }}</dd>
             <dt>تعداد رنگ</dt><dd>{{ fa(job.color_count) || "—" }}</dd>
           </template>
+          <template v-if="job.promised"><dt>قول کارخانه تا</dt><dd>{{ jalaliLabel(job.promised) }}</dd></template>
           <template v-if="job.due_date"><dt>تحویل تا</dt><dd>{{ jalaliLabel(job.due_date) }}</dd></template>
           <template v-if="job.note"><dt>توضیح</dt><dd>{{ job.note }}</dd></template>
           <template v-if="job.finish_reason"><dt>دلیل پایان با کسری</dt><dd>{{ job.finish_reason }}</dd></template>
           <template v-if="job.cancel_reason"><dt>دلیل لغو</dt><dd>{{ job.cancel_reason }}</dd></template>
         </dl>
-        <button v-if="open && rights.edit" class="text-sky-700 text-xs py-2" @click="editing = true">ویرایش مشخصات</button>
+        <button v-if="canEdit" class="text-sky-700 text-xs py-2" @click="editing = true">ویرایش مشخصات</button>
       </section>
 
       <section class="space-y-2">
@@ -147,15 +177,26 @@ async function remove() {
             <thead>
               <tr class="text-slate-400 text-right">
                 <th>روز</th><th>دستگاه</th><th>شیفت</th><th class="text-left">شروع</th><th class="text-left">هدف</th>
-                <th class="text-left">واقعی</th><th class="text-left">مانده</th>
+                <th class="text-left">واقعی</th><th class="text-left">مانده</th><th />
               </tr>
             </thead>
             <tbody>
-              <tr v-for="r in job.runs" :key="r.id" class="border-t border-slate-100">
+              <template v-for="r in job.runs" :key="r.id">
+              <tr class="border-t border-slate-100">
                 <td>{{ dayShort(r.date) }}</td><td>{{ r.machine_name }}</td><td>{{ r.shift_label }}</td>
                 <td class="text-left">{{ fa(r.start) }}</td><td class="text-left">{{ fa(r.target_qty) || "—" }}</td>
                 <td class="text-left font-bold">{{ r.actual ? fa(r.actual) : "—" }}</td><td class="text-left">{{ job.unmeasured ? "—" : fa(r.remaining) }}</td>
+                <td class="text-left">
+                  <template v-if="canEdit">
+                    <button class="text-sky-700 px-1.5 py-1" @click="editRun = editRun === r.id ? null : r.id">ویرایش</button>
+                    <button v-if="!r.actual" class="text-slate-500 hover:text-red-600 px-1.5 py-1" @click="removeRun(r)">حذف</button>
+                  </template>
+                </td>
               </tr>
+              <tr v-if="editRun === r.id"><td colspan="8" class="bg-slate-50 !whitespace-normal">
+                <RunForm :options="options" :process="job.process" :job="job" :run="r" @saved="replaced" @close="editRun = null" />
+              </td></tr>
+              </template>
             </tbody>
           </table>
         </div>
@@ -163,7 +204,7 @@ async function remove() {
         <p v-if="job.outside_runs" class="text-xs text-slate-500">{{ fa(job.outside_runs) }} {{ job.unit }} بدون نوبت ثبت شده و در جمع تولید هست.</p>
         <template v-if="open && rights.edit">
           <RunForm
-            v-if="adding" :options="options" :process="job.process" :job="job" :date="todayIso()"
+            v-if="adding" :options="options" :process="job.process" :job="job" :date="firstDay"
             :machine="lastRun?.machine" :shift="lastRun?.shift" @saved="replaced" @close="adding = false"
           />
           <button v-else class="text-sky-700 text-xs py-1" @click="adding = true">+ نوبت تازه</button>
@@ -172,7 +213,8 @@ async function remove() {
 
       <section class="space-y-2">
         <h3>تولید واقعی</h3>
-        <form v-if="open && rights.record" class="flex flex-wrap items-end gap-2 text-xs text-slate-500" @submit.prevent="record">
+        <!-- Not beside the «+ نوبت» form: two «روز» boxes on one screen were taken for each other. -->
+        <form v-if="open && rights.record && !adding && editRun === null" class="flex flex-wrap items-end gap-2 text-xs text-slate-500" @submit.prevent="record">
           <label class="space-y-1"><span class="block">نوبت</span>
             <select v-model="made.run" class="fld w-52">
               <option v-for="r in job.runs" :key="r.id" :value="r.id">{{ dayShort(r.date) }} · {{ r.machine_name }} · {{ r.shift_label }}</option>
@@ -195,7 +237,27 @@ async function remove() {
             <span>{{ dayShort(o.date) }} · {{ runText(o.run) }}</span><span>{{ o.by }}</span><span v-if="o.note">{{ o.note }}</span>
             <span v-if="o.voided">باطل: {{ o.void_reason }} ({{ o.voided_by }})</span>
             <span class="flex-1" />
-            <button v-if="!o.voided && rights.manage" class="text-red-600 px-2 py-1" @click="voidOut(o.id, o.qty)">ابطال</button>
+            <template v-if="!o.voided && rights.manage && job.status !== 'cancelled'">
+              <button class="text-sky-700 px-2 py-1" @click="openFix(o)">ویرایش</button>
+              <button class="text-red-600 px-2 py-1" @click="voidOut(o.id, o.qty)">ابطال</button>
+            </template>
+            <form v-if="fix.id === o.id" class="w-full flex flex-wrap items-end gap-2 bg-slate-50 rounded-xl p-2 mt-1 text-slate-500" @submit.prevent="saveFix">
+              <label v-if="open" class="space-y-1"><span class="block">تعداد ({{ job.unit }})</span><input v-model.number="fix.qty" type="number" min="1" required class="fld w-28" /></label>
+              <label class="space-y-1"><span class="block">نوبت</span>
+                <select v-model="fix.run" class="fld w-52">
+                  <option v-for="r in job.runs" :key="r.id" :value="r.id">{{ dayShort(r.date) }} · {{ r.machine_name }} · {{ r.shift_label }}</option>
+                  <option :value="null">بدون نوبت</option>
+                </select>
+              </label>
+              <template v-if="!fix.run">
+                <label class="space-y-1 w-36"><span class="block">روز</span><JalaliDateField v-model="fix.date" :clearable="false" /></label>
+                <label class="space-y-1"><span class="block">شیفت</span>
+                  <select v-model="fix.shift" class="fld w-20"><option v-for="s in options.shifts" :key="s.value" :value="s.value">{{ s.label }}</option></select>
+                </label>
+              </template>
+              <label class="space-y-1 flex-1 min-w-32"><span class="block">توضیح</span><input v-model="fix.note" maxlength="200" class="fld w-full" /></label>
+              <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy">ذخیره</button>
+            </form>
           </li>
         </ul>
         <p v-if="!job.outputs.length" class="text-xs text-slate-400">هنوز تولیدی ثبت نشده است.</p>

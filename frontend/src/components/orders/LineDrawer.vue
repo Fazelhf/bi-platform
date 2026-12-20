@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { errorText, ordersApi, type Line } from "@/api/orders";
 import { prompt, toast } from "@/composables/useUi";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import LineWork from "./LineWork.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, facts, sheetLabel, itemTitle, specRest, statusText, statusTone } from "./format";
+import { fa, factoryAnswer, facts, sheetLabel, itemTitle, specRest, statusText, statusTone } from "./format";
 
 /**
  * One row beside the list: to read, not to edit — the form's fields, where
@@ -32,6 +32,7 @@ async function cancelLine() {
 }
 
 const ROLE_WORD: Record<string, string> = { factory: "انبار کارخانه", tehran: "انبار تهران" };
+const answer = computed(() => factoryAnswer(props.line));
 const roleWord = (k: string) => ROLE_WORD[k] ?? (props.line.bought ? "تأمین با پشتیبانی" : "کارخانه");
 
 const FIELD: Record<string, string> = {
@@ -74,6 +75,7 @@ const DOT: Record<string, string> = {
           <p class="text-sm font-medium" :class="statusTone(line)">
             {{ statusText(line) }}
           </p>
+          <p v-if="answer" class="text-sm" :class="answer.tone"><span class="text-slate-400">جواب {{ answer.who }}:</span> {{ answer.text }}</p>
         </header>
 
         <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-sm">
@@ -95,7 +97,7 @@ const DOT: Record<string, string> = {
                 <p class="text-ink">
                   {{ e.action_label }}<span v-if="e.as_role" class="text-slate-500"> · {{ e.as_role }}</span>
                 </p>
-                <p class="text-xs text-slate-400">{{ e.actor }} · {{ jalaliLabel(e.at, true) }}</p>
+                <p class="text-xs text-slate-400">{{ e.actor ? `${e.actor} · ` : "" }}{{ jalaliLabel(e.at, true) }}</p>
                 <p v-if="Object.keys(e.changes || {}).length" class="text-xs text-sky-700">{{ changeText(e.changes) }}</p>
                 <p v-if="e.note" class="text-xs text-slate-600">{{ faDigits(e.note) }}</p>
               </li>

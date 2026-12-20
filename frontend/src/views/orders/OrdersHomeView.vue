@@ -127,7 +127,7 @@ onMounted(load);
       </button>
     </div>
 
-    <OrderFilters :f="by" :reps="reps" :active="active" title="فیلتر و مرتب‌سازی" @clear="clear">
+    <OrderFilters :priv="me?.sees_private" :f="by" :reps="reps" :active="active" title="فیلتر و مرتب‌سازی" @clear="clear">
       <select v-model="sort" class="sel" aria-label="مرتب‌سازی">
         <option v-for="s in SORTS" :key="s.key" :value="s.key">مرتب: {{ s.label }}</option>
       </select>

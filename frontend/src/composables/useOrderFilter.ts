@@ -21,6 +21,8 @@ export const STATUS = [
   // Not where the row is now but what it has been through.
   { value: "back", label: "سابقه‌ی برگشت یا رد" },
 ];
+/** «فروش نمابر مهر»: only مدیر پشتیبانی and مدیرعامل have it; no مدیر فروش on its road. */
+export const PRIVATE_CHANNEL = "mehr";
 export const CHANNELS = [
   { value: "team", label: "فروش همکار" }, { value: "b2b", label: "فروش B2B" },
   { value: "organizational", label: "فروش بانکی" }, { value: "psp", label: "فروش PSP" },

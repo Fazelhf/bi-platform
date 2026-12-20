@@ -229,16 +229,61 @@ class StateTests(PlanTestCase):
         with self.assertRaises(ValidationError):
             planning.reopen(job, self.factory, "y")
 
-    def test_run_with_history_is_fixed(self):
+    def test_run_moves_with_what_was_made_on_it(self):
         job = self.job()
         run = self.run_(job, SAT)
         out = self.make(run, 100)
-        planning.void_output(out, self.factory, "اشتباه")
+        run = planning.update_run(run, self.factory, date=SUN, shift="night")
+        out.refresh_from_db()
+        self.assertEqual((run.date, out.date, out.shift), (SUN, SUN, "night"))
         with self.assertRaises(ValidationError):
             planning.delete_run(run, self.factory)
+        planning.void_output(out, self.factory, "اشتباه")
+        planning.delete_run(run, self.factory)
+        out.refresh_from_db()
+        self.assertIsNone(out.run)
+        # A finished job can still be dated right, a cancelled one not.
+        run = self.run_(job, SAT)
+        self.make(run, 5000)
+        planning.finish(job, self.factory)
+        self.assertEqual(planning.update_run(run, self.factory, date=MON).date, MON)
+        with self.assertRaises(PermissionDenied):
+            planning.update_run(run, self.rep, date=SAT)
+
+    def test_an_entry_is_put_right_in_place(self):
+        job = self.job()
+        first, second = self.run_(job, SAT), self.run_(job, SUN)
+        out = self.make(first, 1000)
+        edit = lambda **kw: planning.edit_output(out, self.factory, **kw)
+        self.assertEqual(edit(run=second).date, SUN)
+        self.assertEqual(self.rows(job), [(5000, 0, 5000), (5000, 1000, 4000)])
+        edit(qty=1500)
+        self.assertEqual((job.produced, self.ready()), (1500, 1500))
+        edit(qty=400)
+        self.assertEqual((job.produced, self.ready()), (400, 400))
+        self.assertEqual(edit(run=None, date=MON).date, MON)
+        with self.assertRaises(NeedsConfirm):
+            edit(qty=5100)
         with self.assertRaises(ValidationError):
-            planning.update_run(run, self.factory, date=SUN)
-        self.assertEqual(planning.update_run(run, self.factory, target_qty=900).target_qty, 900)
+            edit(qty=0)
+        with self.assertRaises(PermissionDenied):
+            planning.edit_output(out, self.support, qty=1)
+        self.send(self.line.dispatches.get(status="ready"), MON)
+        with self.assertRaises(ValidationError):
+            edit(qty=100)
+        self.assertEqual((job.produced, self.ready()), (400, 0))
+
+    def test_a_sent_loads_day_is_put_right_by_its_warehouse(self):
+        self.make(self.run_(self.job(), SAT), 300)
+        d = self.send(self.line.dispatches.get(), SAT)
+        self.as_(self.factory)
+        url = f"/api/orders/dispatches/{d.pk}/edit/"
+        r = self.client.post(url, {"shipped_on": str(SUN), "carrier": "رضایی"}, format="json")
+        self.assertEqual((r.status_code, r.data["shipped_on"], r.data["carrier"]), (200, str(SUN), "رضایی"))
+        workflow.deliver(d, self.factory, MON)
+        self.assertEqual(self.client.post(url, {"delivered_on": str(SAT)}, format="json").status_code, 400)
+        self.as_(self.rep)
+        self.assertEqual(self.client.post(url, {"shipped_on": str(SAT)}, format="json").status_code, 403)
 
     def test_output_outlives_its_run_but_not_its_order(self):
         run = self.run_(self.job(), SAT)
