@@ -135,6 +135,11 @@ const asTable = computed(() => flat.value || order.value.flat);
 const open = computed(() => lines.value.find((l) => l.id === openId.value) ?? null);
 const sign = useSigning(shown, () => load());
 
+const forFactory = (l: Line) =>
+  ["execution", "done"].includes(l.stage) &&
+  !l.bought &&
+  (l.allocation.factory + l.allocation.produce > 0 || (l.jobs ?? []).some((j) => j.process === "slitting"));
+
 async function load() {
   try {
     const [m, ls, demo, ds, dds] = await Promise.all([
@@ -142,7 +147,8 @@ async function load() {
       ordersApi.sheets({ mine: "1" }), ordersApi.sheets({ mine: "1", demo: "1" }),
     ]);
     me.value = m;
-    lines.value = [...ls, ...demo];
+    const all = [...ls, ...demo];
+    lines.value = m.is_factory ? all.filter(forFactory) : all;
     drafts.value = [...ds, ...dds].filter((s) => !s.number);
     if (!FILTERS.some((f) => f.key === filter.value) || (filter.value === "demo" && !counts.value.demo)) filter.value = counts.value.mine ? "mine" : "open";
   } finally {
