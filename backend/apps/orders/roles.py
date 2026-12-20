@@ -190,6 +190,20 @@ def sees_private(user) -> bool:
     return user.is_superuser or is_in(user, the_ceo()) or is_in(user, support_users())
 
 
+def hidden_private(user):
+    """The «نمابر مهر» sheets kept from `user`: all of them, except that the
+    factory sees the ones it has rolls to make or send for."""
+    from apps.orders.models import PRIVATE_CHANNEL, OrderLine, OrderSheet, bought_q
+
+    sheets = OrderSheet.objects.filter(channel=PRIVATE_CHANNEL)
+    if sees_private(user):
+        return sheets.none()
+    if is_factory(user):
+        work = OrderLine.objects.filter(sheet__channel=PRIVATE_CHANNEL, jobs__isnull=False).exclude(bought_q())
+        return sheets.exclude(pk__in=work.values("sheet"))
+    return sheets
+
+
 def is_factory(user) -> bool:
     """Plans and records production: the factory head and production staff."""
     return user.is_superuser or is_in(user, factory_users()) or (

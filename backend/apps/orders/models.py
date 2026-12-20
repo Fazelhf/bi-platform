@@ -78,8 +78,8 @@ class Item(models.TextChoices):
 
 #: «فروش نمابر مهر»: not a sales unit's channel but a road of its own, kept
 #: to مدیر پشتیبانی and مدیرعامل (`roles.sees_private`). No مدیر فروش signs or
-#: releases it, the factory never hears of it — پشتیبانی finds and sends the
-#: goods — and it numbers on its own series, so others' numbers show no gap.
+#: releases it. Its rolls are the factory's to make like any other, so the
+#: factory sees a sheet once it has work on it. It numbers on its own series, so others' numbers show no gap.
 PRIVATE_CHANNEL = "mehr"
 CHANNELS = [*SalesChannel.choices, (PRIVATE_CHANNEL, "فروش نمابر مهر")]
 SHEET_PREFIX, PRIVATE_PREFIX = "SO", "NM"
@@ -147,8 +147,7 @@ _BOUGHT_NAMES = ("لیبل", "ليبل", "ریبون", "ريبون")
 
 def bought_q(prefix: str = "") -> models.Q:
     """`OrderLine.bought` as a filter, e.g. `bought_q("line__")`."""
-    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]}) \
-        | models.Q(**{f"{prefix}sheet__channel": PRIVATE_CHANNEL})
+    q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]})
     for name in _BOUGHT_NAMES:
         q |= models.Q(**{f"{prefix}product_label__contains": name})
     return q
@@ -257,9 +256,8 @@ class OrderLine(TimeStampedModel):
     @property
     def bought(self) -> bool:
         """A label or a ribbon: پشتیبانی supplies it, the factory has no part.
-        By name as well, for rows entered on the roll form before «فرم لیبل».
-        On «فروش نمابر مهر» that is every row, rolls too."""
-        return self.sheet.private or self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
+        By name as well, for rows entered on the roll form before «فرم لیبل»."""
+        return self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
 
     @property
     def size(self) -> str:

@@ -31,6 +31,23 @@ async function cancelLine() {
   }
 }
 
+/** مدیر سامانه: back to an earlier signature. */
+async function sendBack(e: Event) {
+  const el = e.target as HTMLSelectElement;
+  const to = props.line.back_to.find((s) => s.value === el.value);
+  el.value = "";
+  if (!to) return;
+  const note = await prompt({ title: `برگشت ردیف ${fa(props.line.row)} به ${to.label}`, message: "تأییدهای بعد از این مرحله دوباره گرفته می‌شود. توضیح (اختیاری):" });
+  if (note === null) return;
+  try {
+    await ordersApi.sendBack(props.line.id, to.value, note);
+    toast.success(`به ${to.label} برگشت`);
+    emit("changed");
+  } catch (err) {
+    toast.error(errorText(err));
+  }
+}
+
 const ROLE_WORD: Record<string, string> = { factory: "انبار کارخانه", tehran: "انبار تهران" };
 const answer = computed(() => factoryAnswer(props.line));
 const roleWord = (k: string) => ROLE_WORD[k] ?? (props.line.bought ? "تأمین با پشتیبانی" : "کارخانه");
@@ -107,7 +124,11 @@ const DOT: Record<string, string> = {
 
         <footer class="px-5 py-3 border-t border-slate-100 flex gap-3 text-sm">
           <button class="text-sky-700" @click="router.push({ name: 'orders-sheet', params: { id: line.sheet } }); emit('close')">برگه‌ی کامل</button>
-          <button v-if="line.editable" class="text-sky-700" @click="router.push({ name: 'orders-edit', params: { id: line.sheet } }); emit('close')">اصلاح و ارسال دوباره</button>
+          <button v-if="line.editable" class="text-sky-700" @click="router.push({ name: 'orders-edit', params: { id: line.sheet } }); emit('close')">{{ ["draft", "revision"].includes(line.stage) ? "اصلاح و ارسال دوباره" : "ویرایش" }}</button>
+          <select v-if="line.back_to.length" class="bg-slate-100 rounded-lg px-2 py-1 text-slate-600 outline-none" aria-label="برگرداندن به مرحله قبل" @change="sendBack">
+            <option value="">برگرداندن به…</option>
+            <option v-for="s in line.back_to" :key="s.value" :value="s.value">{{ s.label }}</option>
+          </select>
           <span class="flex-1" />
           <button v-if="line.can_cancel" class="text-red-500" @click="cancelLine">لغو این ردیف</button>
         </footer>

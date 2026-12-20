@@ -116,9 +116,14 @@ def _run_fields(data) -> dict:
 
 # -- reading -----------------------------------------------------------------
 
+def plan_of(user):
+    """برنامه تولید without the «نمابر مهر» jobs this person may not see."""
+    return planning.on_plan().exclude(line__sheet__in=roles.hidden_private(user))
+
+
 def jobs_for(user):
     """Jobs this person may see: everyone's, or only their own orders'."""
-    qs = planning.on_plan().select_related("line", "line__sheet", "paper", "carton").prefetch_related(
+    qs = plan_of(user).select_related("line", "line__sheet", "paper", "carton").prefetch_related(
         Prefetch("runs", queryset=ProductionRun.objects.select_related("machine")),
         Prefetch("outputs", queryset=JobOutput.objects.select_related("created_by", "voided_by", "run")),
     )
@@ -171,7 +176,7 @@ def job_detail(pk, user) -> dict:
     led = planning.ledger(j)
     history = AuditLog.objects.filter(
         model_label="orders.ProductionJob", object_id=str(j.pk)).select_related("user").order_by("-id")[:200]
-    twins = planning.on_plan().filter(plan_no=j.plan_no).exclude(pk=j.pk).exclude(
+    twins = plan_of(user).filter(plan_no=j.plan_no).exclude(pk=j.pk).exclude(
         line__sheet_id=j.line.sheet_id if j.line_id else None) if j.plan_no else []
     return {
         **job_brief(j, led),
@@ -302,7 +307,8 @@ class QueueView(Base):
         new.sort(key=lambda j: (rank.get(j["priority"], 2), j["due_date"] or "9999", j["id"]))
         out = {"new": new, "rest": rest, "short": [], "orders": []}
 
-        lines = OrderLine.objects.filter(stage=Stage.EXECUTION, sheet__is_demo=False).exclude(bought_q()).select_related("sheet")
+        lines = OrderLine.objects.filter(stage=Stage.EXECUTION, sheet__is_demo=False).exclude(bought_q()) \
+            .exclude(sheet__in=roles.hidden_private(user)).select_related("sheet")
         if not roles.sees_everything(user):
             lines = lines.filter(sheet__in=visible_sheets(user))
         if process == P.SLITTING:
@@ -331,7 +337,7 @@ class RunListView(Base):
 
     def get(self, request):
         p, user = request.query_params, request.user
-        runs = ProductionRun.objects.filter(job__in=planning.on_plan().filter(process=_process(request)))
+        runs = ProductionRun.objects.filter(job__in=plan_of(user).filter(process=_process(request)))
         if p.get("q"):
             for word in p["q"].split():
                 runs = runs.filter(

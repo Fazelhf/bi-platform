@@ -144,6 +144,9 @@ function onRolls(r: Row, v: string) {
   r.rolls_manual = true;
 }
 
+/** Rows still to be sent; with none (مدیر سامانه correcting a sent sheet) there is only «ذخیره». */
+const unsent = computed(() => form.rows.filter((r) => isUnsent(r)).length);
+const isUnsent = (r: Row) => !r.stage || r.stage === "draft" || r.stage === "revision";
 const totalRolls = computed(() => form.rows.reduce((s, r) => s + (Number(r.rolls) || 0), 0));
 
 /**
@@ -251,7 +254,7 @@ async function save(submit: boolean) {
   }
   if (submit && !(await confirm({
     title: "ارسال برای تأیید",
-    message: `${fa(form.rows.filter((r) => !r.locked).length)} ردیف، ${fa(totalRolls.value)} رول برای امضای ${chain.value[0]} فرستاده می‌شود.${form.is_demo ? " این برگه دمو است: شماره‌ی جدا می‌گیرد و اعلانی نمی‌رود." : ""}`,
+    message: `${fa(unsent.value)} ردیف، ${fa(form.rows.reduce((n, r) => n + (isUnsent(r) ? Number(r.rolls) || 0 : 0), 0))} رول برای امضای ${chain.value[0]} فرستاده می‌شود.${form.is_demo ? " این برگه دمو است: شماره‌ی جدا می‌گیرد و اعلانی نمی‌رود." : ""}`,
     okText: "ارسال",
   }))) return;
   saving.value = true;
@@ -259,7 +262,7 @@ async function save(submit: boolean) {
     const s = editId.value
       ? await ordersApi.updateSheet(editId.value, payload(submit))
       : await ordersApi.createSheet(payload(submit));
-    toast.success(submit ? `برگه ${s.number} برای تأیید رفت` : "پیش‌نویس ذخیره شد");
+    toast.success(submit ? `برگه ${s.number} برای تأیید رفت` : sheetNumber.value ? "تغییرات ذخیره شد" : "پیش‌نویس ذخیره شد");
     router.replace({ name: "orders-sheet", params: { id: s.id } });
   } catch (e) {
     error.value = errorText(e);
@@ -282,7 +285,7 @@ onMounted(load);
       </h2>
       <label v-if="me && kind" class="flex items-center gap-2 text-sm text-slate-500">
         کانال
-        <select v-model="form.channel" class="bg-slate-100 rounded-lg px-2.5 py-1.5 text-base lg:text-sm text-ink outline-none" :disabled="!!sheetNumber" @change="channelPicked = true">
+        <select v-model="form.channel" class="bg-slate-100 rounded-lg px-2.5 py-1.5 text-base lg:text-sm text-ink outline-none" :disabled="!!sheetNumber && !auth.me?.is_superuser" @change="channelPicked = true">
           <option v-for="c in channels" :key="c.value" :value="c.value">{{ c.label }}</option>
         </select>
       </label>
@@ -332,7 +335,7 @@ onMounted(load);
             <span class="font-bold text-ink">ردیف {{ fa(i + 1) }}</span>
             <span class="flex-1" />
             <button type="button" class="text-slate-500 py-1" @click="copyRow(i)">کپی</button>
-            <button type="button" class="text-red-500 py-1" @click="removeRow(i)">حذف</button>
+            <button v-if="isUnsent(r)" type="button" class="text-red-500 py-1" @click="removeRow(i)">حذف</button>
           </div>
           <div class="grid cols gap-x-2 gap-y-2.5 px-3 py-2 items-start">
             <span class="hidden lg:block text-sm text-slate-400 pt-2">{{ fa(i + 1) }}</span>
@@ -396,7 +399,7 @@ onMounted(load);
 
             <div class="hidden lg:flex flex-col items-center gap-1 pt-1.5 text-slate-400">
               <button type="button" class="hover:text-ink text-xs" title="کپی ردیف" @click="copyRow(i)">کپی</button>
-              <button type="button" class="hover:text-red-600 text-xs" title="حذف ردیف" @click="removeRow(i)">حذف</button>
+              <button v-if="isUnsent(r)" type="button" class="hover:text-red-600 text-xs" title="حذف ردیف" @click="removeRow(i)">حذف</button>
             </div>
           </div>
 
@@ -452,8 +455,8 @@ onMounted(load);
       <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-x-3 gap-y-2 sticky bottom-4">
         <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="hidden sm:block fld sm:flex-1 sm:min-w-[200px]" />
         <span class="w-full sm:w-auto text-sm text-slate-500">{{ fa(form.rows.length) }} ردیف · <b class="text-ink">{{ fa(totalRolls) }}</b> رول</span>
-        <button class="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 text-sm text-slate-600 bg-slate-100 sm:bg-transparent hover:bg-slate-100 rounded-xl" :disabled="saving" @click="save(false)">ذخیره پیش‌نویس</button>
-        <button class="flex-1 sm:flex-none bg-panel text-white rounded-xl px-5 py-2.5 sm:py-2 text-sm disabled:opacity-50" :disabled="saving" @click="save(true)">
+        <button class="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 text-sm text-slate-600 bg-slate-100 sm:bg-transparent hover:bg-slate-100 rounded-xl" :disabled="saving" @click="save(false)">{{ sheetNumber ? "ذخیره تغییرات" : "ذخیره پیش‌نویس" }}</button>
+        <button v-if="unsent" class="flex-1 sm:flex-none bg-panel text-white rounded-xl px-5 py-2.5 sm:py-2 text-sm disabled:opacity-50" :disabled="saving" @click="save(true)">
           {{ saving ? "در حال ارسال…" : "ارسال برای امضا" }}
         </button>
       </div>

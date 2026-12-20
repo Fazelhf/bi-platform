@@ -231,6 +231,7 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
           <label class="lbl w-44">راننده / بارنامه<input v-model="form(d).carrier" class="inp" placeholder="اختیاری" /></label>
           <button class="btn bg-sky-600 text-white" :disabled="busy" @click="act(d, 'ship', { date: form(d).date, qty: form(d).qty, carrier: form(d).carrier }, `ارسال در ${jalaliLabel(form(d).date)} ثبت شد`)">ارسال شد</button>
         </div>
+        <button v-if="d.can.includes('undo')" class="btn text-slate-500" :disabled="busy" @click="act(d, 'undo', {}, 'یک مرحله برگشت')">برگشت به مرحله قبل</button>
         <div v-if="d.can.includes('deliver') || d.can.includes('edit')" class="part-do">
           <template v-if="fixing === d.id">
             <label class="lbl w-40">تاریخ ارسال<JalaliDateField v-model="form(d).date" :clearable="false" /></label>

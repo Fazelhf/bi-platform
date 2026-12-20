@@ -6,6 +6,7 @@ exactly what the screens do.
 from __future__ import annotations
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -13,7 +14,8 @@ from apps.core import audit
 from apps.core.models import AuditLog, Notification
 from apps.orders import roles
 from apps.orders.models import (
-    EDITABLE_STAGES, PRIVATE_PREFIX, REVIEW_STAGES, SHEET_PREFIX, Dispatch, LineEvent, OrderLine,
+    CHANNELS, EDITABLE_STAGES, PRIVATE_CHANNEL, PRIVATE_PREFIX, REVIEW_STAGES, SHEET_PREFIX, Dispatch, JobOutput,
+    LineEvent, OrderLine,
     OrderSheet, ProductionJob, Source, Stage, next_number,
 )
 
@@ -309,8 +311,16 @@ def execute(line: OrderLine, actor) -> None:
     for source, qty in ((Source.FACTORY, line.qty_factory), (Source.TEHRAN, line.qty_tehran)):
         if qty:
             ready(line, source, qty, actor)
-    if line.qty_produce:
-        open_job(line, line.qty_produce, actor)
+    # Rolls already made for this row before مدیر سامانه sent it back: they
+    # are there, so they go up as a load and only the rest is asked for.
+    made = JobOutput.objects.filter(
+        job__line=line, job__process=ProductionJob.Process.SLITTING, voided_at__isnull=True,
+    ).aggregate(s=Sum("qty"))["s"] or 0
+    have = min(made, line.qty_produce)
+    if have:
+        ready(line, Source.TEHRAN if line.bought else Source.FACTORY, have, actor, from_production=True)
+    if line.qty_produce - have:
+        open_job(line, line.qty_produce - have, actor)
     notify([line.sheet.created_by], actor, "approved",
            f"برگه سفارش {line.sheet.number} ردیف {line.row} را مدیرعامل تأیید کرد.", line.sheet)
 
@@ -343,8 +353,9 @@ def ready(line: OrderLine, source: str, qty: int, actor, from_production=False) 
     where = Source(source).label + ((" (تأمین‌شده)" if line.bought else " (تولیدشده)") if from_production else "")
     log(line, A.READY, actor, "", f"{qty} رول از {where}")
     text = f"برگه {line.sheet.number} ردیف {line.row}: {qty} رول آماده ارسال از {where} ({line.customer_name})."
-    if private:  # no مدیر فروش to ask: it is پشتیبانی's to send
-        notify([*roles.support_users(), line.sheet.created_by], actor, "submitted", text, line.sheet)
+    if private:  # no مدیر فروش to ask: straight to the warehouse that has it
+        shippers = roles.support_users() if source == Source.TEHRAN else roles.factory_users()
+        notify([*shippers, line.sheet.created_by], actor, "submitted", text, line.sheet)
         return d
     asked = releasers(line.sheet)
     notify(asked, actor, "submitted", f"{text} ارسال شود؟", line.sheet)
@@ -363,6 +374,14 @@ def cancel(line: OrderLine, user, note: str) -> OrderLine:
         raise PermissionDenied("اجازه‌ی لغو این ردیف را ندارید.")
     if line.stage != Stage.DRAFT and not note.strip():
         raise ValidationError("دلیل لغو را بنویسید.")
+    _withdraw(line, user, note)
+    log(line, A.CANCELLED, user, "", note)
+    _set_stage(line, Stage.CANCELLED)
+    return line
+
+
+def _withdraw(line: OrderLine, user, note: str) -> None:
+    """Call off the open jobs and the loads that have not left."""
     for job in line.jobs.filter(status__in=ProductionJob.OPEN):
         before = job.status
         job.status = ProductionJob.Status.CANCELLED
@@ -371,9 +390,146 @@ def cancel(line: OrderLine, user, note: str) -> OrderLine:
         audit.log(user, job, AuditLog.Action.UPDATE,
                   {"status": {"before": before, "after": job.status}, "reason": note})
     line.dispatches.filter(status=Dispatch.Status.READY).update(status=Dispatch.Status.CANCELLED)
-    log(line, A.CANCELLED, user, "", note)
-    _set_stage(line, Stage.CANCELLED)
+
+
+# -- مدیر سامانه: back a step, or a change at any stage ----------------------
+
+#: Where a row can be sent back to, in order.
+BACK_LABEL = {
+    Stage.REVISION: "ثبت‌کننده (اصلاح)", Stage.SALES: "مدیر فروش",
+    Stage.SUPPORT: "مدیر پشتیبانی", Stage.CEO: "مدیرعامل",
+}
+
+
+def back_stages(line: OrderLine) -> list[str]:
+    order = list(BACK_LABEL)
+    if line.stage == Stage.DRAFT:
+        return []
+    upto = order.index(line.stage) if line.stage in order else len(order)
+    return [s for s in order[:upto] if not (s == Stage.SALES and line.sheet.private)
+            # Nothing for مدیرعامل to sign before پشتیبانی has answered.
+            and not (s == Stage.CEO and line.qty_factory + line.qty_tehran + line.qty_produce != line.rolls)]
+
+
+def _admin(user) -> None:
+    if not user.is_superuser:
+        raise PermissionDenied("این کار فقط با مدیر سامانه است.")
+
+
+@transaction.atomic
+def send_back(line: OrderLine, user, stage: str, note: str = "") -> OrderLine:
+    """The row waits again for an earlier signature. What was open for it is
+    called off; rolls already made are kept and count when it is signed again."""
+    _admin(user)
+    line = lock_line(line.pk)
+    if stage not in back_stages(line):
+        raise ValidationError(f"ردیف {line.row} به این مرحله برنمی‌گردد.")
+    if line.dispatches.filter(status__in=(Dispatch.Status.SHIPPED, Dispatch.Status.DELIVERED)).exists():
+        raise ValidationError(f"بخشی از ردیف {line.row} ارسال شده است؛ اول ارسال آن را برگردانید.")
+    text = f"برگشت به {BACK_LABEL[stage]}" + (f" — {note.strip()}" if note.strip() else "")
+    _withdraw(line, user, text)
+    line.qty_waived = 0
+    if stage != Stage.CEO:
+        line.qty_factory = line.qty_tehran = line.qty_produce = 0
+    line.save(update_fields=["qty_waived", "qty_factory", "qty_tehran", "qty_produce", "updated_at"])
+    log(line, A.REVISION if stage == Stage.REVISION else A.EDITED, user, "", text, changes={"back_to": stage})
+    _set_stage(line, stage)
+    notify(stage_people(line), user, "revision" if stage == Stage.REVISION else "submitted",
+           f"برگه سفارش {line.sheet.number} ردیف {line.row}: {text}", line.sheet)
     return line
+
+
+def load_before(d: Dispatch, sheet: OrderSheet) -> str:
+    """The step a load can go back to, or ''."""
+    if d.status == Dispatch.Status.DELIVERED:
+        return "ارسال‌شده"
+    if d.status == Dispatch.Status.SHIPPED:
+        return "آماده ارسال"
+    if d.status == Dispatch.Status.READY and d.release != Dispatch.Release.WAITING and not sheet.private:
+        return "منتظر تأیید مدیر فروش"
+    return ""
+
+
+@transaction.atomic
+def undo_load(d: Dispatch, user) -> Dispatch:
+    """One step back for a load: تحویل → ارسال → آماده → منتظر مدیر فروش."""
+    _admin(user)
+    d = _locked(d)
+    line = d.line
+    to = load_before(d, line.sheet)
+    if not to:
+        raise ValidationError("این محموله مرحله‌ی قبلی ندارد.")
+    if d.status == Dispatch.Status.DELIVERED:
+        d.status, d.delivered_on = Dispatch.Status.SHIPPED, None
+    elif d.status == Dispatch.Status.SHIPPED:
+        # On a cancelled row it does not wait to be sent again.
+        live = line.stage in (Stage.EXECUTION, Stage.DONE)
+        d.status, d.shipped_on = Dispatch.Status.READY if live else Dispatch.Status.CANCELLED, None
+    else:
+        d.release, d.released_by, d.released_at, d.hold_note = Dispatch.Release.WAITING, None, None, ""
+    d.save()
+    log(line, A.EDITED, user, "", f"{d.qty} رول از {d.get_source_display()}: برگشت به «{to}»")
+    if line.stage == Stage.DONE:
+        _set_stage(line, Stage.EXECUTION)
+    return d
+
+
+@transaction.atomic
+def admin_edit(line: OrderLine, user, data: dict) -> None:
+    """Change a row that is already on its way, whatever its stage."""
+    _admin(user)
+    line = lock_line(line.pk)
+    changes = apply_edits(line, data)
+    if not changes:
+        return
+    validate_line(line)
+    line.save()
+    if "rolls" in changes:
+        _resize(line, user)
+    log(line, A.EDITED, user, "", changes=changes)
+    refresh_done(line, user)
+
+
+def _resize(line: OrderLine, user) -> None:
+    """The quantity of a signed row changed: its split, its open job and
+    what is still owed follow."""
+    if line.stage not in (Stage.CEO, Stage.EXECUTION, Stage.DONE):
+        return
+    line.qty_tehran = min(line.qty_tehran, line.rolls)
+    line.qty_factory = min(line.qty_factory, line.rolls - line.qty_tehran)
+    line.qty_produce = line.rolls - line.qty_tehran - line.qty_factory
+    line.save(update_fields=["qty_factory", "qty_tehran", "qty_produce", "updated_at"])
+    if line.stage == Stage.CEO:
+        return
+    owed = line.rolls - line.qty_waived - sent_up(line)
+    if owed < 0:
+        raise ValidationError(
+            f"ردیف {line.row}: {sent_up(line) + line.qty_waived} رول آن آماده یا ارسال شده است؛ "
+            "برای تعداد کمتر اول ردیف را به مرحله‌ی قبل برگردانید.")
+    job = line.jobs.filter(process=ProductionJob.Process.SLITTING, status__in=ProductionJob.OPEN).first()
+    if job:
+        before = audit.snapshot(job)
+        if owed:
+            job.qty = job.produced + owed
+        elif job.produced:
+            job.qty, job.status = job.produced, ProductionJob.Status.DONE
+            job.finished_at, job.finished_by = timezone.now(), user
+        else:
+            job.status, job.cancel_reason = ProductionJob.Status.CANCELLED, "تعداد سفارش کم شد"
+        job.save()
+        audit.log(user, job, AuditLog.Action.UPDATE, audit.diff(before, audit.snapshot(job)))
+    if line.stage == Stage.DONE and owed:
+        _set_stage(line, Stage.EXECUTION)  # more was asked: پشتیبانی decides about the rest
+
+
+def move_channel(sheet: OrderSheet, channel: str) -> None:
+    """A sent sheet put in its right channel: that channel's مدیر فروش has it."""
+    if channel not in dict(CHANNELS):
+        raise ValidationError("کانال نامعتبر است.")
+    if PRIVATE_CHANNEL in (channel, sheet.channel):
+        raise ValidationError("کانال نمابر مهر شماره‌ی جدا دارد و بعد از ارسال عوض نمی‌شود.")
+    sheet.channel = channel
+    sheet.sales_manager = roles.sales_manager_for(sheet.created_by, channel)
 
 
 # -- dispatch ---------------------------------------------------------------

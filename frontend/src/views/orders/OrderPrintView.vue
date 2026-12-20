@@ -23,11 +23,14 @@ const label = computed(() => sheet.value?.form === "label");
 const printNow = () => window.print();
 
 const ROLES = ["مدیر فروش", "مدیر پشتیبانی", "مدیرعامل"];
+const BACK_AT = ["revision", "sales", "support", "ceo"];
 
 /** Who signed as each role, and when — per role, across the sheet's rows. */
 const signatures = computed(() => ROLES.filter((r) => sheet.value?.channel !== PRIVATE_CHANNEL || r !== "مدیر فروش").map((role) => {
   const lines = (sheet.value?.lines ?? []).filter((l) => !["cancelled", "rejected"].includes(l.stage));
-  const perLine = lines.map((l) => (l.events ?? []).filter((e) => e.action === "approved" && e.as_role === role));
+  const perLine = lines.map((l) => (l.events ?? []).filter((e, i, all) => e.action === "approved" && e.as_role === role
+    // Not one مدیر سامانه has since taken the row back from.
+    && !all.slice(i + 1).some((b) => b.changes?.back_to && BACK_AT.indexOf(b.changes.back_to) <= ROLES.indexOf(role) + 1)));
   const signed = perLine.flat().sort((a, b) => a.at.localeCompare(b.at));
   const last = signed[signed.length - 1];
   const rowsSigned = perLine.filter((x) => x.length).length;

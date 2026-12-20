@@ -67,8 +67,7 @@ def visible_sheets(user, demo: bool | None = False):
     qs = OrderSheet.objects.all()
     if demo is not None:
         qs = qs.filter(is_demo=demo)
-    if not roles.sees_private(user):
-        qs = qs.exclude(channel=PRIVATE_CHANNEL)
+    qs = qs.exclude(pk__in=roles.hidden_private(user))
     # A draft is its writer's alone until it is sent.
     qs = qs.filter(~Q(number="") | Q(created_by=user))
     if roles.sees_everything(user):
@@ -80,7 +79,7 @@ def visible_sheets(user, demo: bool | None = False):
 
 def _reach(user, sheet: OrderSheet) -> None:
     """A private sheet does not exist for anyone else, whatever id they send."""
-    if sheet.private and not roles.sees_private(user):
+    if sheet.private and roles.hidden_private(user).filter(pk=sheet.pk).exists():
         raise Http404
 
 
@@ -137,6 +136,11 @@ def job_dict(j: ProductionJob, with_line=False) -> dict:
 
 def _load_can(d: Dispatch, sheet: OrderSheet, hats: roles.Hats) -> list[str]:
     """The buttons this person gets on this load."""
+    undo = ["undo"] if hats.user.is_superuser and workflow.load_before(d, sheet) else []
+    return _load_steps(d, sheet, hats) + undo
+
+
+def _load_steps(d: Dispatch, sheet: OrderSheet, hats: roles.Hats) -> list[str]:
     edit = ["edit"] if hats.ships(d.source) else []
     if d.status == Dispatch.Status.SHIPPED:
         return ["deliver", *edit] if edit or sheet.created_by_id == hats.user.pk else []
@@ -240,7 +244,10 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
         "returns": sum(e.action == LineEvent.Action.REVISION for e in l.events.all()),
         "was_back": any(e.action in report.BACK for e in l.events.all()),
         "created_by_name": str(l.sheet.created_by), "channel_label": l.sheet.get_channel_display(),
-        "editable": l.stage in EDITABLE_STAGES and (l.sheet.created_by_id == user.pk or user.is_superuser),
+        # مدیر سامانه may change a row wherever it is, and send it back.
+        "editable": user.is_superuser or (l.stage in EDITABLE_STAGES and l.sheet.created_by_id == user.pk),
+        "back_to": [{"value": s, "label": workflow.BACK_LABEL[s]} for s in workflow.back_stages(l)]
+        if user.is_superuser else [],
         "can_cancel": l.stage not in CLOSED_STAGES and (
             (l.sheet.created_by_id == user.pk and l.stage != Stage.EXECUTION)
             or hats.ceo or hats.support or user.is_superuser
@@ -353,6 +360,8 @@ def _write_lines(sheet: OrderSheet, rows: list, user) -> None:
                 raise ValidationError("ردیف پیدا نشد.")
             keep.add(line.pk)
             if line.stage not in EDITABLE_STAGES:
+                if user.is_superuser and len(data) > 1:
+                    workflow.admin_edit(line, user, clean(data))
                 continue  # signed rows are changed by their signers, not here
             changes = workflow.apply_edits(line, clean(data))
             if changes:
@@ -441,8 +450,7 @@ class OptionsView(Base):
         from apps.production.models import DimMachine
 
         presets = {}
-        rows = OrderLine.objects.all() if roles.sees_private(request.user) \
-            else OrderLine.objects.exclude(sheet__channel=PRIVATE_CHANNEL)
+        rows = OrderLine.objects.exclude(sheet__in=roles.hidden_private(request.user))
         for f, base in PRESETS.items():
             used = [v for v in rows.exclude(**{f: ""}).values_list(f, flat=True)
                     .order_by(f).distinct()[:30]]
@@ -642,8 +650,8 @@ def sheet_detail(pk, user) -> dict:
             # Each signer's handwritten signature, once — for the printed form.
             "signatures": {str(pk): img for pk, img in User.objects.filter(pk__in=signers, signature_active=True, is_superuser=False)
                            .exclude(signature_image="").values_list("pk", "signature_image")},
-            "editable": any(l.stage in EDITABLE_STAGES for l in s.lines.all())
-            and (s.created_by_id == user.pk or user.is_superuser)}
+            "editable": user.is_superuser
+            or (s.created_by_id == user.pk and any(l.stage in EDITABLE_STAGES for l in s.lines.all()))}
 
 
 class SheetDetailView(Base):
@@ -664,6 +672,8 @@ class SheetDetailView(Base):
             s.note = (data["note"] or "")[:300]
         if data.get("channel") in open_channels(request.user) and not s.number:
             s.channel = data["channel"]
+        elif request.user.is_superuser and s.number and data.get("channel") not in (None, "", s.channel):
+            workflow.move_channel(s, data["channel"])
         if "is_demo" in data and not s.number:
             s.is_demo = bool(data["is_demo"])
         s.save()
@@ -785,6 +795,15 @@ class LineCancelView(Base):
         return Response(sheet_detail(line.sheet_id, request.user))
 
 
+class LineBackView(Base):
+    """POST {stage, note} — مدیر سامانه sends a row back to an earlier stage."""
+
+    def post(self, request, pk):
+        line = _get_line(request, pk)
+        workflow.send_back(line, request.user, request.data.get("stage"), request.data.get("note", "") or "")
+        return Response(sheet_detail(line.sheet_id, request.user))
+
+
 class LineListView(Base):
     """Every row, across sheets — the tracking list."""
 
@@ -861,7 +880,7 @@ def _waiting(user):
     """Every row that could be waiting on `user`; `workflow.todo` says if it is."""
     rows = OrderLine.objects.filter(stage__in=REVIEW_STAGES + (Stage.REVISION, Stage.EXECUTION),
                                     sheet__is_demo=False)
-    return rows if roles.sees_private(user) else rows.exclude(sheet__channel=PRIVATE_CHANNEL)
+    return rows.exclude(sheet__in=roles.hidden_private(user))
 
 
 def review_count(user) -> int:
@@ -915,8 +934,7 @@ class DispatchListView(Base):
     def get(self, request):
         qs = Dispatch.objects.select_related("line", "line__sheet") \
             .filter(line__sheet__is_demo=request.query_params.get("demo") == "1")
-        if not roles.sees_private(request.user):
-            qs = qs.exclude(line__sheet__channel=PRIVATE_CHANNEL)
+        qs = qs.exclude(line__sheet__in=roles.hidden_private(request.user))
         p = request.query_params
         if p.get("status"):
             qs = qs.filter(status__in=p["status"].split(","))
@@ -943,6 +961,8 @@ class DispatchActionView(Base):
             workflow.ship(disp, u, when, d.get("qty"), d.get("carrier", ""), d.get("note", ""))
         elif action == "deliver":
             workflow.deliver(disp, u, when, d.get("note", ""))
+        elif action == "undo":
+            workflow.undo_load(disp, u)
         elif action == "edit":
             workflow.edit_sent(disp, u, days["shipped_on"], days["delivered_on"], d.get("carrier"))
         else:

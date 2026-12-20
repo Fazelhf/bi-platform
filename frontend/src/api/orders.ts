@@ -46,7 +46,7 @@ export interface Dispatch {
   /** مدیر فروش's word on a ready load: waiting, ok («ارسال شود») or held. */
   release: "waiting" | "ok" | "held"; release_label: string; hold_note: string;
   /** What this user may do with it now. */
-  can: ("release" | "ship" | "deliver" | "edit")[];
+  can: ("release" | "ship" | "deliver" | "edit" | "undo")[];
   planned_on: string | null; shipped_on: string | null; delivered_on: string | null;
   carrier: string; note: string; created_at: string; line?: LineBrief;
 }
@@ -74,6 +74,8 @@ export interface Line extends LineBrief {
   /** Times sent back; and whether it was ever sent back or rejected. */
   returns: number; was_back: boolean;
   editable: boolean; can_cancel: boolean;
+  /** مدیر سامانه only: the earlier stages this row can be sent back to. */
+  back_to: { value: string; label: string }[];
   events?: LineEvent[]; jobs?: Job[]; dispatches?: Dispatch[];
 }
 
@@ -214,6 +216,9 @@ export const ordersApi = {
   },
   async cancelLine(id: number, note: string): Promise<Sheet> {
     return (await api.post(`/orders/lines/${id}/cancel/`, { note })).data;
+  },
+  async sendBack(id: number, stage: string, note: string): Promise<Sheet> {
+    return (await api.post(`/orders/lines/${id}/back/`, { stage, note })).data;
   },
   async lines(params: Record<string, string> = {}): Promise<Line[]> {
     return (await api.get("/orders/lines/", { params })).data;
