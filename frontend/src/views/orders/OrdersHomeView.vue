@@ -129,6 +129,11 @@ const FLAT = "orders.flat";
 const flat = ref(localStorage.getItem(FLAT) === "1");
 watch(flat, (v) => localStorage.setItem(FLAT, v ? "1" : "0"));
 
+/** Colour-coded row highlights; off by default. */
+const COLORED = "orders.colored";
+const colored = ref(localStorage.getItem(COLORED) === "1");
+watch(colored, (v) => localStorage.setItem(COLORED, v ? "1" : "0"));
+
 /** Ordered by the row itself, sheets no longer hold together. */
 const asTable = computed(() => flat.value || order.value.flat);
 
@@ -186,7 +191,7 @@ onMounted(load);
       </button>
     </div>
 
-    <OrderFilters :priv="me?.sees_private" :f="by" :reps="reps" :active="active" :quick-active="!!fQuick" title="فیلتر و مرتب‌سازی" @clear="clear(); fQuick = ''">
+    <OrderFilters v-model:colored="colored" :priv="me?.sees_private" :f="by" :reps="reps" :active="active" :quick-active="!!fQuick" title="فیلتر و مرتب‌سازی" @clear="clear(); fQuick = ''">
       <select v-model="sort" class="sel" aria-label="مرتب‌سازی">
         <option v-for="s in SORTS" :key="s.key" :value="s.key">مرتب: {{ s.label }}</option>
       </select>
@@ -314,23 +319,23 @@ onMounted(load);
 
       <section v-if="asTable && shown.length" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="shown.some(sign.canPick)" />
-        <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" :me="me" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" :me="me" :colored="colored" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
       <section v-for="(g, i) in asTable ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <button
           class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 hover:text-ink"
-          :class="g.rows.some((r) => r.todo.some((t) => t !== 'make')) ? 'bg-amber-50/90 border-b border-amber-200/70' : g.rows.every((r) => roleTone(r, me).key === 'ok') ? 'bg-emerald-50/80 border-b border-emerald-200/70' : 'bg-slate-50'"
+          :class="colored ? (g.rows.some((r) => r.todo.some((t) => t !== 'make')) ? 'bg-amber-50/90 border-b border-amber-200/70' : g.rows.every((r) => roleTone(r, me).key === 'ok') ? 'bg-emerald-50/80 border-b border-emerald-200/70' : 'bg-slate-50') : 'bg-slate-50'"
           @click="router.push({ name: 'orders-sheet', params: { id: g.id } })"
         >
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
           <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>
-          <span v-if="g.rows.some((r) => r.todo.some((t) => t !== 'make'))" class="rounded-full bg-amber-500 text-white px-2 py-0.5 text-[11px] font-bold">منتظر شما</span>
-          <span v-else-if="g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">تکمیل‌شده ✓</span>
+          <span v-if="colored && g.rows.some((r) => r.todo.some((t) => t !== 'make'))" class="rounded-full bg-amber-500 text-white px-2 py-0.5 text-[11px] font-bold">منتظر شما</span>
+          <span v-else-if="colored && g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">تکمیل‌شده ✓</span>
           <span class="flex-1" />
           <span class="whitespace-nowrap">باز کردن برگه</span>
         </button>
         <OrderHead v-if="!i" :ticks="g.rows.some(sign.canPick)" />
-        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :sign="sign" :me="me" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :sign="sign" :me="me" :colored="colored" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
       <SigningBar :sign="sign" />
     </template>

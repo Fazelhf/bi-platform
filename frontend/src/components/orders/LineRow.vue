@@ -5,21 +5,21 @@ import type { Signing } from "@/composables/useSigning";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import RowAction from "./RowAction.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, factoryAnswer, itemTitle, roleTone, sheetLabel, specRest, supplyText } from "./format";
+import { fa, factoryAnswer, itemTitle, onlyAnswer, roleTone, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
 
 /**
  * One line of the order table: everything the paper form says, two or three
  * short lines to a column, then the road it is on and — when it is your turn —
  * the one thing to do. History and rarer actions are in the panel.
  */
-const props = defineProps<{ line: Line; selected?: boolean; sign?: Signing; /** Sheets not shown as groups: say which one it is on. */ withSheet?: boolean; me?: Me | null }>();
+const props = defineProps<{ line: Line; selected?: boolean; sign?: Signing; /** Sheets not shown as groups: say which one it is on. */ withSheet?: boolean; me?: Me | null; colored?: boolean }>();
 defineEmits<{ (e: "open"): void; (e: "changed"): void }>();
 
 const pickable = computed(() => !!props.sign?.canPick(props.line));
 const picked = computed(() => !!props.sign?.isPicked(props.line));
 const mine = computed(() => props.line.todo.length > 0);
 const answer = computed(() => factoryAnswer(props.line));
-const ft = computed(() => roleTone(props.line, props.me));
+const ft = computed(() => (props.colored ? roleTone(props.line, props.me) : null));
 const prodPct = computed(() => {
   const { to_produce, produced } = props.line.progress;
   return to_produce > 0 ? Math.min(100, Math.round((produced / to_produce) * 100)) : 0;
@@ -59,10 +59,11 @@ const prodPct = computed(() => {
       <div class="min-w-0 col-span-2 lg:col-span-1 space-y-1.5">
         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <StageSteps :line="line" class="shrink-0" />
-          <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold whitespace-nowrap" :class="ft.badge">{{ ft.label }}</span>
-          <span v-if="mine && line.stage === 'ceo'" class="text-slate-600 text-xs">{{ supplyText(line) }}</span>
+          <span v-if="ft" class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold whitespace-nowrap" :class="ft.badge">{{ ft.label }}</span>
+          <span v-else-if="!mine && !(answer && onlyAnswer(line))" :class="statusTone(line)">{{ statusText(line) }}</span>
+          <span v-else-if="mine && line.stage === 'ceo'" class="text-slate-600 text-xs">{{ supplyText(line) }}</span>
         </div>
-        <div v-if="line.stage === 'execution' && line.progress.to_produce > 0" class="flex items-center gap-2 text-xs text-slate-600">
+        <div v-if="ft && line.stage === 'execution' && line.progress.to_produce > 0" class="flex items-center gap-2 text-xs text-slate-600">
           <div class="flex-1 h-1.5 rounded-full bg-slate-200/80 overflow-hidden max-w-[140px]">
             <div class="h-full rounded-full transition-all" :class="prodPct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'" :style="{ width: `${prodPct}%` }" />
           </div>

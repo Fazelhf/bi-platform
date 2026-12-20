@@ -24,6 +24,7 @@ const loading = ref(true);
 const error = ref("");
 const busy = ref(false);
 const openId = ref<number | null>(null);
+const colored = ref(localStorage.getItem("orders.colored") === "1");
 
 async function load() {
   error.value = "";
@@ -115,7 +116,7 @@ onMounted(load);
       <SelectAll :sign="sign" />
       <div class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="sheet.lines.some(sign.canPick)" />
-        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :me="me" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :me="me" :colored="colored" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </div>
       <p class="text-xs text-slate-400 px-1">برای تاریخچه روی ردیف بزنید.</p>
       <SigningBar :sign="sign" />
