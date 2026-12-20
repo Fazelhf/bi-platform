@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
+import { usePolling } from "@/composables/usePolling";
 import { useRouter } from "vue-router";
 import { notificationsApi } from "@/api/platform";
 import { confirm, toast } from "@/composables/useUi";
@@ -13,7 +14,6 @@ const open = ref(false);
 useClickOutside(root, () => (open.value = false));
 const unread = ref(0);
 const items = ref<AppNotification[]>([]);
-let timer: number | undefined;
 
 const VERB_ICON: Record<string, string> = {
   submitted: "📥",
@@ -136,11 +136,7 @@ function since(iso: string): string {
   return `${Math.round(hours / 24)} روز پیش`;
 }
 
-onMounted(() => {
-  refreshCount();
-  timer = window.setInterval(refreshCount, 30_000);
-});
-onBeforeUnmount(() => window.clearInterval(timer));
+usePolling(refreshCount, 30_000);
 </script>
 
 <template>

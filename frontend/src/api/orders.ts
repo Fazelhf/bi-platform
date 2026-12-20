@@ -191,6 +191,10 @@ export const ordersApi = {
   async inbox(): Promise<Inbox> {
     return (await api.get("/orders/inbox/")).data;
   },
+  /** The menu badge: the inbox's count without its rows. */
+  async inboxCount(): Promise<number> {
+    return (await api.get("/orders/inbox/", { params: { count: 1 } })).data.review_count;
+  },
   async sheets(params: Record<string, string> = {}): Promise<SheetSummary[]> {
     return (await api.get("/orders/sheets/", { params })).data;
   },

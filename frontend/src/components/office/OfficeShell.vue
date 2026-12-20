@@ -18,7 +18,8 @@
  * numbers people come here for; putting them beside the section names means
  * the workspace answers «چیزی هست؟» without a click.
  */
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, ref } from "vue";
+import { usePolling } from "@/composables/usePolling";
 import { useWide } from "@/composables/useWide";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { workApi } from "@/api/officeWork";
@@ -54,7 +55,6 @@ const section = computed(() => sectionFor(route.name as string));
 
 /** Live counts for the rail. Refreshed on a slow timer — these are hints. */
 const badges = ref<Record<string, number>>({});
-let timer: number | undefined;
 
 async function loadBadges() {
   try {
@@ -90,12 +90,7 @@ async function loadTeam() {
 }
 const onlineCount = computed(() => team.value.filter((m) => m.is_online).length);
 
-onMounted(() => {
-  loadBadges();
-  loadTeam();
-  timer = window.setInterval(() => { loadBadges(); loadTeam(); }, 60_000);
-});
-onUnmounted(() => window.clearInterval(timer));
+usePolling(() => { loadBadges(); loadTeam(); }, 60_000);
 
 const userMenu = ref(false);
 const userMenuRoot = ref<HTMLElement | null>(null);

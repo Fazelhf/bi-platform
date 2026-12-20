@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
+import { usePolling } from "@/composables/usePolling";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { canWorkLedger } from "@/router";
 import { useAuthStore } from "@/stores/auth";
@@ -587,7 +588,7 @@ let inboxBase = 0;
   try {
     if (auth.hasModule("orders")) {
       ordersMe.value ??= await ordersApi.me();
-      ordersCount.value = (await ordersApi.inbox()).review_count;
+      ordersCount.value = await ordersApi.inboxCount();
     }
       // کارتابل lists the orders waiting on my signature too.
       if (auth.me?.can_approve || auth.me?.is_superuser) inboxCount.value = inboxBase + ordersCount.value;
@@ -622,12 +623,8 @@ function logout() { auth.logout(); router.push({ name: "login" }); }
 // between them. The timer was never cleared, so each trip left another one
 // running — after a morning of switching, the badge poll was firing a dozen
 // times per tick and the browser was spending its network on nothing.
-let badgeTimer = 0;
-onMounted(() => {
-  refreshBadges();
-  badgeTimer = window.setInterval(refreshBadges, 30_000);
-});
-onBeforeUnmount(() => window.clearInterval(badgeTimer));
+// `usePolling` clears it, and stays quiet while the tab is in the background.
+usePolling(refreshBadges, 60_000);
 </script>
 
 <template>

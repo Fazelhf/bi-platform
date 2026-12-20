@@ -104,6 +104,11 @@ ASGI_APPLICATION = "config.asgi.application"
 # --- Database: Postgres if DATABASE_URL set, else SQLite ---
 if env("DATABASE_URL", default=None):
     DATABASES = {"default": env.db("DATABASE_URL")}
+    # Keep the connection between requests instead of logging in to PostgreSQL
+    # again on each one. Checked before reuse, so a database restart is not an
+    # error page; a minute idle closes it. DB_CONN_MAX_AGE=0 turns it off.
+    DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+    DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 else:
     DATABASES = {
         "default": {

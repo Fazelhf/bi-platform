@@ -6,10 +6,10 @@ hand: a page that is quick on a laptop can be slow there for reasons only its
 data has. So every /api/ request that takes longer than SLOW_REQUEST_MS is
 logged (and Passenger puts the log in backend/stderr.log) as
 
-    SLOW 2412ms 318q GET /api/executive/overview/?period=12
+    SLOW 2412ms 318q db=1900ms GET /api/executive/overview/?period=12
 
-which is enough to tell a missing index (few queries, long time) from a
-query-per-row loop (hundreds of queries).
+which is enough to tell a missing index (few queries, long db time) from a
+query-per-row loop (hundreds of queries) from slow Python (little db time).
 """
 from __future__ import annotations
 
@@ -31,12 +31,16 @@ class SlowRequestMiddleware:
         if not request.path.startswith("/api/"):
             return self.get_response(request)
 
-        queries = 0
+        queries, db = 0, 0.0
 
         def count(execute, sql, params, many, context):
-            nonlocal queries
+            nonlocal queries, db
             queries += 1
-            return execute(sql, params, many, context)
+            began = time.monotonic()
+            try:
+                return execute(sql, params, many, context)
+            finally:
+                db += time.monotonic() - began
 
         start = time.monotonic()
         with connection.execute_wrapper(count):
@@ -44,7 +48,7 @@ class SlowRequestMiddleware:
         ms = (time.monotonic() - start) * 1000
         if ms >= self.threshold:
             log.warning(
-                "SLOW %dms %dq %s %s %s",
-                ms, queries, request.method, request.get_full_path(), response.status_code,
+                "SLOW %dms %dq db=%dms %s %s %s",
+                ms, queries, db * 1000, request.method, request.get_full_path(), response.status_code,
             )
         return response

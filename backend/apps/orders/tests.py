@@ -193,6 +193,8 @@ class OrdersTestCase(APITestCase):
         self.as_(self.rep)
         inbox = self.client.get("/api/orders/inbox/").data
         self.assertEqual(inbox["review_count"], 1)
+        # The badge asks for the number alone; it is the same number.
+        self.assertEqual(self.client.get("/api/orders/inbox/?count=1").data, {"review_count": 1})
         r = self.client.patch(f"/api/orders/sheets/{sheet['id']}/",
                               {"lines": [{"id": line_id, "cartons": 40}], "submit": True}, format="json")
         self.assertEqual(r.status_code, 200, r.data)

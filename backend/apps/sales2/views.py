@@ -675,9 +675,8 @@ class SummaryView(APIView):
             "open_proformas": docs.filter(kind=Kind.PROFORMA, valid_until__gte=today).count(),
             "drafts": SalesDocument.objects.filter(status=Status.DRAFT).count(),
             "loss_overrides": month.exclude(override_reason="").count(),
-            "undelivered_invoices": sum(
-                1 for inv in all_inv.filter(doc_date__gte=today - timedelta(days=90))
-                if services.delivery_state(inv) != "full"
+            "undelivered_invoices": services.undelivered_count(
+                all_inv.filter(doc_date__gte=today - timedelta(days=90))
             ),
             "top_customers": [
                 {"customer": t["customer_id"], "name": t["customer_name"], "net_rial": str(t["total"])}

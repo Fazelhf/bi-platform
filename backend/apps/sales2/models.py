@@ -246,7 +246,7 @@ class SalesDocumentQuerySet(models.QuerySet):
         ruling of «واقعی» later needs nothing copied. Read at query time, so a
         ruling takes effect at once, either way.
         """
-        from django.db.models import Exists, OuterRef, Q, Value
+        from django.db.models import Q, Value
         from django.db.models.functions import Concat
 
         from apps.crm.models import NOT_COUNTED, SalesInvoice
@@ -254,9 +254,12 @@ class SalesDocumentQuerySet(models.QuerySet):
         not_counted = (
             SalesInvoice.objects.filter(Q(review__in=NOT_COUNTED) | Q(is_intercompany=True))
             .annotate(ref=Concat(Value("arpa:"), "code", output_field=models.CharField()))
-            .filter(ref=OuterRef("external_ref"))
+            .values("ref")
         )
-        return self.exclude(Exists(not_counted)).exclude(customer__is_intercompany=True)
+        # A list read once, not a lookup per document: the ref is computed, so
+        # no index serves it, and a correlated EXISTS scanned every CRM
+        # invoice again for each document (2s a query).
+        return self.exclude(external_ref__in=not_counted).exclude(customer__is_intercompany=True)
 
 
 class SalesDocument(TimeStampedModel):

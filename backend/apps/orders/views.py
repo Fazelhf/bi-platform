@@ -233,7 +233,7 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
         "allocation": {"factory": l.qty_factory, "tehran": l.qty_tehran, "produce": l.qty_produce},
         "progress": p, "track_label": track_label(l, p), "shortage": workflow.shortage(l),
         "ready_by": _d(ready_by(l)), "qty_waived": l.qty_waived,
-        "waiting_for": [str(u) for u in workflow.stage_people(l)] if l.stage in REVIEW_STAGES else [],
+        "waiting_for": hats.signers(l) if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
         "todo": workflow.todo(l, hats), "can_make": hats.supplies(l), "can_finish": hats.closes(l), "can_decide": hats.support,
         "submitted_at": _d(l.sheet.submitted_at), "rep": report.rep_of(l), "channel": l.sheet.channel,
@@ -868,6 +868,11 @@ class InboxView(Base):
                                        sheet__is_demo=False)
         if not roles.sees_private(u):
             open_lines = open_lines.exclude(sheet__channel=PRIVATE_CHANNEL)
+        if request.query_params.get("count") == "1":
+            # The menu badge, asked by every open tab: the number alone.
+            rows = open_lines.select_related(None).select_related("sheet") \
+                .prefetch_related(None).prefetch_related("jobs__outputs", "dispatches")
+            return Response({"review_count": sum(1 for l in rows if workflow.todo(l, hats))})
         mine = [l for l in open_lines if workflow.todo(l, hats)]
         by_sheet: dict[int, dict] = {}
         for l in mine:

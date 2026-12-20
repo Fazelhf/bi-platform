@@ -78,6 +78,15 @@ class Sales2Base(APITestCase):
             doc = r.data
         return doc
 
+    def assertUndelivered(self, expected):
+        """`undelivered_count` answers for the set what `delivery_state` says one by one."""
+        from apps.sales2 import services
+        from apps.sales2.models import SalesDocument
+
+        inv = SalesDocument.objects.filter(kind="invoice", status="issued")
+        self.assertEqual(sum(services.delivery_state(d) != "full" for d in inv), expected)
+        self.assertEqual(services.undelivered_count(inv), expected)
+
 
 class AccessTests(Sales2Base):
     def test_sales_manager_is_refused(self):
@@ -170,6 +179,7 @@ class ChainTests(Sales2Base):
         self.assertEqual(self.client.post(f"{URL}/deliveries/{d2['id']}/issue/").status_code, 400)
         detail = self.client.get(f"{URL}/documents/{inv['id']}/").data
         self.assertEqual(detail["delivery_state"], "partial")
+        self.assertUndelivered(1)
         # An invoice with goods out cannot simply be cancelled.
         r = self.client.post(f"{URL}/documents/{inv['id']}/cancel/", {"reason": "x"}, format="json")
         self.assertEqual(r.status_code, 400)
@@ -546,6 +556,7 @@ class CycleTests(Sales2Base):
         self.assertEqual(self.issue(self.set_qty(draft, 201)["id"]).status_code, 400)
         self.assertEqual(self.issue(self.set_qty(draft, 200)["id"]).status_code, 200)
         self.assertEqual(self.client.get(f"{URL}/documents/{inv['id']}/").data["delivery_state"], "full")
+        self.assertUndelivered(0)
         _, r = self.deliver(inv, 1)
         self.assertEqual(r.status_code, 400)
 

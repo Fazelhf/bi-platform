@@ -2486,9 +2486,10 @@ class PipelineBoardView(GatedAPIView):
         # When each deal was last worked. A card's age says how long it has
         # existed; this says whether anyone is still on it, which is the
         # question a manager scanning the board is actually asking.
-        qs = qs.select_related("customer", "owner", "stage").annotate(
-            last_touch=Max("activities__at"),
-        )
+        qs = with_next_action(qs.select_related(
+            "customer", "customer__province", "customer__group", "owner",
+            "stage", "lead_source", "lost_reason",
+        ).annotate(last_touch=Max("activities__at")))
         now = timezone.now()
 
         by_stage: dict[int, list] = {}

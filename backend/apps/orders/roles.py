@@ -209,6 +209,17 @@ class Hats:
         self.support = is_support(user)
         self.factory = is_factory(user)
         self.makes, self.manages = has(user, "plan_record"), has(user, "plan_manage")
+        self._signers: dict = {}
+
+    def signers(self, line) -> list[str]:
+        """Names of `workflow.stage_people`, the chart asked once per kind of row."""
+        from apps.orders import workflow
+
+        s = line.sheet
+        key = (line.stage, s.private, s.sales_manager_id, s.created_by_id)
+        if key not in self._signers:
+            self._signers[key] = [str(u) for u in workflow.stage_people(line)]
+        return self._signers[key]
 
     def releases(self, sheet) -> bool:
         """Says «ارسال شود»: the sheet's مدیر فروش (the CEO if it has none)."""

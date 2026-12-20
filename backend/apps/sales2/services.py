@@ -364,6 +364,25 @@ def delivery_state(invoice: SalesDocument) -> str:
     return "partial" if any_out else "none"
 
 
+def undelivered_count(invoices) -> int:
+    """How many of `invoices` are not «full» by `delivery_state` — the whole
+    set in four queries, where asking each invoice took thousands."""
+    lines = list(SalesDocumentLine.objects.filter(document__in=invoices)
+                 .values_list("id", "document_id", "quantity"))
+    out = dict(DeliveryLine.objects.filter(
+        invoice_line__document__in=invoices, delivery__status=Delivery.Status.ISSUED,
+    ).order_by().values("invoice_line").annotate(s=Sum("quantity")).values_list("invoice_line", "s"))
+    written_off = dict(SalesDocumentLine.objects.filter(
+        source_line__document__in=invoices, document__kind=Kind.RETURN,
+        document__return_type=SalesDocument.ReturnType.UNDELIVERED, document__status=Status.ISSUED,
+    ).order_by().values("source_line").annotate(s=Sum("quantity")).values_list("source_line", "s"))
+    has_lines = {doc for _, doc, _ in lines}
+    short = {doc for pk, doc, qty in lines
+             if qty - (out.get(pk) or ZERO) - (written_off.get(pk) or ZERO) > 0}
+    # An invoice with no lines is not «full» either.
+    return sum(1 for pk in invoices.values_list("id", flat=True) if pk in short or pk not in has_lines)
+
+
 # -------------------------------------------------------- proforma remainder
 def invoiced_qty(pf_line: SalesDocumentLine, exclude_doc=None, include_drafts=False) -> Decimal:
     statuses = (Status.ISSUED, Status.DRAFT) if include_drafts else (Status.ISSUED,)

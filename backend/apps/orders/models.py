@@ -306,14 +306,16 @@ class OrderLine(TimeStampedModel):
         still owes its whole quantity; a closed one only what it made.
         """
         to_produce = produced = 0
-        for job in self.jobs.filter(process=ProductionJob.Process.SLITTING):
-            made = job.produced
+        # Whole relations, so a list can prefetch them.
+        for job in self.jobs.all():
+            if job.process != ProductionJob.Process.SLITTING:
+                continue
+            made = sum(o.qty for o in job.outputs.all() if not o.voided_at)
             produced += made
             to_produce += job.qty if job.status in ProductionJob.OPEN else min(job.qty, made)
-        live = self.dispatches.exclude(status=Dispatch.Status.CANCELLED)
-        shipped = live.filter(status__in=[Dispatch.Status.SHIPPED, Dispatch.Status.DELIVERED]) \
-            .aggregate(s=Sum("qty"))["s"] or 0
-        delivered = live.filter(status=Dispatch.Status.DELIVERED).aggregate(s=Sum("qty"))["s"] or 0
+        loads = self.dispatches.all()
+        delivered = sum(d.qty for d in loads if d.status == Dispatch.Status.DELIVERED)
+        shipped = delivered + sum(d.qty for d in loads if d.status == Dispatch.Status.SHIPPED)
         return {
             "to_produce": to_produce,
             "produced": produced,
