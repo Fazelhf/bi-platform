@@ -151,7 +151,7 @@ const extra = (r: Row) => [
                 <span>{{ r.machine_name }}</span>
                 <span
                   v-if="factory && r.shift === 'night'"
-                  class="mt-1 w-fit flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold bg-slate-800 text-slate-100 dark:bg-slate-700 dark:text-amber-200"
+                  class="mt-1 w-fit flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold bg-indigo-600 text-white"
                 >
                   <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.2 1.8a6.2 6.2 0 1 0 8 8 5.2 5.2 0 0 1-8-8Z" /></svg>
                   {{ r.shift_label }}

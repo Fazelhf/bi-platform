@@ -114,7 +114,7 @@ async function drop(day: string, shift: string, machine: number) {
               <template v-if="!d.empty">
                 <span
                   v-if="factory && s === 'night'"
-                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap bg-slate-800 text-slate-100 dark:bg-slate-700 dark:text-amber-200"
+                  class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap bg-indigo-600 text-white"
                 >
                   <svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.2 1.8a6.2 6.2 0 1 0 8 8 5.2 5.2 0 0 1-8-8Z" /></svg>
                   {{ shiftLabel(s) }}
