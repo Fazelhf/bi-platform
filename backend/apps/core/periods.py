@@ -176,13 +176,16 @@ def month_of(period: DimPeriod) -> DimPeriod:
 
 def leaves_of(period: DimPeriod) -> list[DimPeriod]:
     """Every leaf under a period — or the period itself when it has no children."""
-    children = list(period.children.all())
-    if not children:
-        return [period]
-    out: list[DimPeriod] = []
-    for child in children:
-        out.extend(leaves_of(child))
-    return out
+    def leaves(node: DimPeriod, children) -> list[DimPeriod]:
+        return [x for c in children for x in leaves(c, c.children.all())] or [node]
+
+    return leaves(period, _children(period))
+
+
+def _children(period: DimPeriod):
+    """Its children with theirs loaded, so a walk down month → week → day is
+    two queries and not one per week and day."""
+    return period.children.prefetch_related("children__children")
 
 
 def leaf_ids_for(period: DimPeriod) -> list[int]:
@@ -301,15 +304,15 @@ def units_of(period: DimPeriod, department: str) -> list[DimPeriod]:
         return leaves_of(period)
     level = LEVEL[grain_of(period, department)]
 
-    def collect(node: DimPeriod) -> list[DimPeriod]:
+    def collect(node: DimPeriod, children) -> list[DimPeriod]:
         here = KIND_LEVEL.get(node.kind, 0)
         if here == level:
             return [node]
         if here > level:
             return []
-        return [x for c in node.children.order_by("seq") for x in collect(c)]
+        return [x for c in sorted(children, key=lambda c: c.seq) for x in collect(c, c.children.all())]
 
-    return collect(period)
+    return collect(period, _children(period))
 
 
 def unit_ids(period: DimPeriod, department: str) -> list[int]:

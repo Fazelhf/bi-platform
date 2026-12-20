@@ -306,7 +306,7 @@ class AccountingCostView(APIView):
         jy, jm = _month(request)
         key = catalog.key_of(jy, jm, _day(request))
         q = request.query_params.get("q", "").strip()
-        products = Product.objects.filter(is_active=True).order_by("name_fa")
+        products = Product.objects.filter(is_active=True).select_related("sales2_profile").order_by("name_fa")
         if q:
             products = products.filter(name_fa__icontains=q)
         in_force: dict = {}

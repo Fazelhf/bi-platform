@@ -56,18 +56,20 @@ def tier_rate(margin_pct: Decimal | None, tiers: list[CommissionTier]) -> Decima
     return rate
 
 
-def _paid_share(invoice: SalesDocument, cache: dict) -> Decimal:
-    """How much of an invoice is paid, 0..1 — what پورسانت is earned on."""
-    if invoice.id not in cache:
-        paid = ReceiptAllocation.objects.filter(
-            invoice=invoice, receipt__in=services.paid_receipts()
-        ).aggregate(s=Sum("amount_rial"))["s"] or ZERO
-        returned = SalesDocument.objects.filter(
-            source=invoice, kind=Kind.RETURN, status=SalesDocument.Status.ISSUED
-        ).aggregate(s=Sum("total_rial"))["s"] or ZERO
-        payable = invoice.total_rial - returned
-        cache[invoice.id] = min(Decimal(1), paid / payable) if payable > 0 else Decimal(1)
-    return cache[invoice.id]
+def _paid_shares(invoices) -> dict[int, Decimal]:
+    """How much of each invoice is paid, 0..1 — what پورسانت is earned on."""
+    totals = dict(invoices.values_list("id", "total_rial"))
+    paid = dict(ReceiptAllocation.objects.filter(
+        invoice__in=invoices, receipt__in=services.paid_receipts(),
+    ).order_by().values("invoice").annotate(s=Sum("amount_rial")).values_list("invoice", "s"))
+    returned = dict(SalesDocument.objects.filter(
+        source__in=invoices, kind=Kind.RETURN, status=SalesDocument.Status.ISSUED,
+    ).order_by().values("source").annotate(s=Sum("total_rial")).values_list("source", "s"))
+    out = {}
+    for pk, total in totals.items():
+        payable = total - (returned.get(pk) or ZERO)
+        out[pk] = min(Decimal(1), (paid.get(pk) or ZERO) / payable) if payable > 0 else Decimal(1)
+    return out
 
 
 def compute(jy: int, jm: int) -> dict:
@@ -83,7 +85,8 @@ def compute(jy: int, jm: int) -> dict:
         "source_line", "commission_override",
     ).order_by("document__salesperson__full_name_fa", "document__doc_date", "document__number", "sort_order")
 
-    share_cache: dict = {}
+    shares = _paid_shares(SalesDocument.objects.filter(
+        status=SalesDocument.Status.ISSUED, kind=Kind.INVOICE, doc_date__gte=start, doc_date__lte=end))
     rows = []
     for ln in lines:
         doc = ln.document
@@ -97,7 +100,7 @@ def compute(jy: int, jm: int) -> dict:
         rate = override.rate_pct if override else tier_rate(margin, tiers)
 
         sign = Decimal(-1) if is_return else Decimal(1)
-        share = Decimal(1) if is_return else _paid_share(doc, share_cache)
+        share = Decimal(1) if is_return else shares[doc.id]
         on_net = (sign * ln.net_rial * rate / HUNDRED).quantize(Decimal(1))
         on_paid = (sign * ln.total_rial * share * rate / HUNDRED).quantize(Decimal(1))
         pending = ZERO if is_return else (ln.total_rial * (1 - share) * rate / HUNDRED).quantize(Decimal(1))

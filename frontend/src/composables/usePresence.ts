@@ -1,19 +1,6 @@
-import { onBeforeUnmount, onMounted } from "vue";
-import { socialApi } from "@/api/social";
+import { usePulse } from "./usePulse";
 
-/** Ping the server every 30s so this user shows as online to others. */
+/** Keeps this user shown as online to others; the beat also carries the badges. */
 export function usePresence() {
-  let timer: number | undefined;
-  onMounted(() => {
-    socialApi.heartbeat();
-    timer = window.setInterval(() => socialApi.heartbeat(), 30_000);
-    document.addEventListener("visibilitychange", onVisible);
-  });
-  onBeforeUnmount(() => {
-    window.clearInterval(timer);
-    document.removeEventListener("visibilitychange", onVisible);
-  });
-  function onVisible() {
-    if (document.visibilityState === "visible") socialApi.heartbeat();
-  }
+  usePulse();
 }

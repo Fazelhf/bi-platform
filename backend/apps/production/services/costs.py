@@ -11,11 +11,10 @@ from apps.production.models import FactProductionCost, Shift
 
 
 def cost_period_ids(period: DimPeriod) -> list[int]:
-    ids, todo = [], [period]
-    while todo:
-        node = todo.pop()
-        ids.append(node.id)
-        todo.extend(node.children.all())
+    ids, level = [], [period.id]
+    while level:  # a level at a time: month, its weeks, their days
+        ids += level
+        level = list(DimPeriod.objects.filter(parent_id__in=level).values_list("id", flat=True))
     return ids
 
 

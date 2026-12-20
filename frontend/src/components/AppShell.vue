@@ -1,15 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { usePolling } from "@/composables/usePolling";
+import { computed, ref, watch } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 import { canWorkLedger } from "@/router";
 import { useAuthStore } from "@/stores/auth";
 import { useUiStore } from "@/stores/ui";
-import { usePresence } from "@/composables/usePresence";
+import { pulse, usePulse } from "@/composables/usePulse";
 import { useClickOutside } from "@/composables/useClickOutside";
 import { usePwa } from "@/composables/usePwa";
-import { socialApi } from "@/api/social";
-import { inboxApi } from "@/api/platform";
 import { ordersApi, type Me } from "@/api/orders";
 import NavIcon from "@/components/NavIcon.vue";
 import UserAvatar from "@/components/UserAvatar.vue";
@@ -27,16 +24,18 @@ const ui = useUiStore(); // the live version, shown in the footer
 const route = useRoute();
 const router = useRouter();
 
-usePresence(); // keep me online
+usePulse({ badges: true }); // keeps me online, and the menu's counts fresh
 // «نصب برنامه» in the sidebar footer, shown only when the browser offers it.
 const { canInstall, install } = usePwa();
 
 const collapsed = ref(false);
 const mobileOpen = ref(false); // drawer state on phones
-const inboxCount = ref(0);
-const ordersCount = ref(0);
+const ordersCount = pulse.orders;
+// کارتابل lists the sheets to approve and the orders waiting on my signature.
+const inboxCount = computed(() =>
+  auth.me?.can_approve || auth.me?.is_superuser ? pulse.approvals.value + pulse.orders.value : 0);
 const ordersMe = ref<Me | null>(null);
-const chatCount = ref(0);
+const chatCount = pulse.messages;
 // The avatar menu closes on any click elsewhere or Escape — mouseleave used
 // to close it, which snapped it shut whenever the pointer merely drifted off.
 const userMenu = ref(false);
@@ -564,36 +563,11 @@ const today = new Intl.DateTimeFormat("fa-IR-u-ca-persian", {
   day: "numeric", month: "long", year: "numeric",
 }).format(new Date());
 
-async function refreshBadges() {
-let inboxBase = 0;
-  try {
-    if (auth.me?.can_approve || auth.me?.is_superuser) {
-      // The badge counts exactly what this person's کارتابل lists: sales as
-      // sheets (scoped by the server), production only for whoever decides
-      // on it, cash only for مالی. It used to add production's queue for
-      // every manager, so one submission lit up everyone's کارتابل.
-      const dept = auth.department;
-      const [s, p, c] = await Promise.all([
-        inboxApi.salesSheets(),
-        auth.isExecutive || dept === "production" ? inboxApi.pendingProduction() : [],
-        auth.isExecutive || dept === "finance" ? inboxApi.cashSheets() : [],
-      ]);
-      // Production: one item per day and person, as کارتابل lists it.
-      const days = new Set((p as any[]).map((r) => `${r.period}-${r.submitted_by ?? ""}`)).size;
-      inboxBase = s.length + days + c.length;
-      inboxCount.value = inboxBase + ordersCount.value;
-    }
-    chatCount.value = (await socialApi.unreadMessages()).total;
-  } catch { /* ignore */ }
-  try {
-    if (auth.hasModule("orders")) {
-      ordersMe.value ??= await ordersApi.me();
-      ordersCount.value = await ordersApi.inboxCount();
-    }
-      // کارتابل lists the orders waiting on my signature too.
-      if (auth.me?.can_approve || auth.me?.is_superuser) inboxCount.value = inboxBase + ordersCount.value;
-  } catch { /* ignore */ }
-}
+/** The order form's own rights (who may file, who plans), once per shell. */
+watch(() => auth.hasModule("orders"), async (open) => {
+  if (!open || ordersMe.value) return;
+  try { ordersMe.value = await ordersApi.me(); } catch { /* the menu shows without it */ }
+}, { immediate: true });
 
 function go(name: string) { router.push({ name }); mobileOpen.value = false; }
 
@@ -618,13 +592,8 @@ const tabItems = computed(() => {
 
 function logout() { auth.logout(); router.push({ name: "login" }); }
 
-// The shell is not the whole app: CRM and the admin panel are their own
-// layouts, so this component unmounts and remounts every time someone moves
-// between them. The timer was never cleared, so each trip left another one
-// running — after a morning of switching, the badge poll was firing a dozen
-// times per tick and the browser was spending its network on nothing.
-// `usePolling` clears it, and stays quiet while the tab is in the background.
-usePolling(refreshBadges, 60_000);
+// CRM, فروش ۲ and the admin panel are their own layouts: whichever is on
+// screen keeps the one pulse going (see usePulse).
 </script>
 
 <template>

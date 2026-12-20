@@ -323,6 +323,11 @@ def build(budget: Budget, period: DimPeriod) -> dict:
 
     # ---- roll the category tree up ----------------------------------------
     rows: list[dict] = []
+    # The whole tree at once; asking each category for its children was most
+    # of the CEO overview's queries.
+    children: dict[int | None, list[CashCategory]] = {}
+    for c in CashCategory.objects.order_by("sort_order", "id"):
+        children.setdefault(c.parent_id, []).append(c)
 
     def walk(category: CashCategory, depth: int, only: str | None = None,
              suffix: str = "") -> dict[str, Decimal]:
@@ -330,7 +335,7 @@ def build(budget: Budget, period: DimPeriod) -> dict:
         header_index = len(rows)
         rows.append(None)  # placeholder; filled once the children are summed
 
-        for child in category.children.filter(is_active=True).order_by("sort_order"):
+        for child in (c for c in children.get(category.id, []) if c.is_active):
             got = walk(child, depth + 1, only)
             own["budget"] += got["budget"]
             own["actual"] += got["actual"]
@@ -362,7 +367,7 @@ def build(budget: Budget, period: DimPeriod) -> dict:
         # one line beneath (پارسیان and کارآفرین under بازپرداخت اصل) because
         # then it really is a subtotal.
         beneath = len(rows) - header_index - 1
-        if beneath == 1 and not category.children.exists():
+        if beneath == 1 and not children.get(category.id):
             rows.pop(header_index)
             rows[header_index]["depth"] = depth
 
@@ -388,7 +393,7 @@ def build(budget: Budget, period: DimPeriod) -> dict:
             got |= sides(k)
         return got
 
-    for root in CashCategory.objects.filter(parent=None, is_active=True).order_by("sort_order"):
+    for root in (c for c in children.get(None, []) if c.is_active):
         both = sides(root.id)
         if root.direction == "both" and len(both) == 2:
             walk(root, 0, Direction.IN, " · ورودی")

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { usePolling } from "@/composables/usePolling";
+import { pulse, usePulse } from "@/composables/usePulse";
 import { useRouter } from "vue-router";
 import { notificationsApi } from "@/api/platform";
 import { confirm, toast } from "@/composables/useUi";
@@ -12,7 +12,7 @@ const router = useRouter();
 const root = ref<HTMLElement | null>(null);
 const open = ref(false);
 useClickOutside(root, () => (open.value = false));
-const unread = ref(0);
+const unread = pulse.notifications;
 const items = ref<AppNotification[]>([]);
 
 const VERB_ICON: Record<string, string> = {
@@ -136,7 +136,7 @@ function since(iso: string): string {
   return `${Math.round(hours / 24)} روز پیش`;
 }
 
-usePolling(refreshCount, 30_000);
+usePulse();
 </script>
 
 <template>

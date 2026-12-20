@@ -857,6 +857,20 @@ class ReportView(Base):
         return r
 
 
+def _waiting(user):
+    """Every row that could be waiting on `user`; `workflow.todo` says if it is."""
+    rows = OrderLine.objects.filter(stage__in=REVIEW_STAGES + (Stage.REVISION, Stage.EXECUTION),
+                                    sheet__is_demo=False)
+    return rows if roles.sees_private(user) else rows.exclude(sheet__channel=PRIVATE_CHANNEL)
+
+
+def review_count(user) -> int:
+    """The menu badge: `InboxView`'s count without building its rows."""
+    hats = roles.Hats(user)
+    rows = _waiting(user).select_related("sheet").prefetch_related("jobs__outputs", "dispatches")
+    return sum(1 for l in rows if workflow.todo(l, hats))
+
+
 class InboxView(Base):
     """What is waiting on me: to sign, correct, release, make or ship. One
     count — the badge, the کارتابل and «منتظر من» all say the same number."""
@@ -864,15 +878,10 @@ class InboxView(Base):
     def get(self, request):
         u = request.user
         hats = roles.Hats(u)
-        open_lines = _line_qs().filter(stage__in=REVIEW_STAGES + (Stage.REVISION, Stage.EXECUTION),
-                                       sheet__is_demo=False)
-        if not roles.sees_private(u):
-            open_lines = open_lines.exclude(sheet__channel=PRIVATE_CHANNEL)
         if request.query_params.get("count") == "1":
-            # The menu badge, asked by every open tab: the number alone.
-            rows = open_lines.select_related(None).select_related("sheet") \
-                .prefetch_related(None).prefetch_related("jobs__outputs", "dispatches")
-            return Response({"review_count": sum(1 for l in rows if workflow.todo(l, hats))})
+            return Response({"review_count": review_count(u)})
+        # `sheet_summary` reads each sheet's rows.
+        open_lines = _line_qs().filter(pk__in=_waiting(u).values("pk")).prefetch_related("sheet__lines")
         mine = [l for l in open_lines if workflow.todo(l, hats)]
         by_sheet: dict[int, dict] = {}
         for l in mine:
