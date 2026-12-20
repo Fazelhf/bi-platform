@@ -147,7 +147,7 @@ const extra = (r: Row) => [
           <template v-for="r in g.rows" :key="r.id">
             <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="factory ? toneFactory[r.j.status] : tone[r.j.status]">
               <td class="px-2 py-2 whitespace-nowrap text-slate-500 text-xs"><template v-if="!grouped">{{ dayShort(r.date) }}</template></td>
-              <td class="px-2 py-2 whitespace-nowrap">
+              <td class="px-2 py-2 whitespace-nowrap" :class="factory && r.shift === 'night' ? 'bg-slate-100/80 dark:bg-indigo-950/55' : ''">
                 <span>{{ r.machine_name }}</span>
                 <span
                   v-if="factory && r.shift === 'night'"
@@ -158,7 +158,7 @@ const extra = (r: Row) => [
                 </span>
                 <span v-else class="block text-slate-400 text-xs">{{ r.shift_label }}</span>
               </td>
-              <td class="px-2 py-2 whitespace-nowrap">
+              <td class="px-2 py-2 whitespace-nowrap" :class="factory && r.shift === 'night' ? 'bg-slate-100/80 dark:bg-indigo-950/55' : ''">
                 <button class="text-sky-700 font-bold hover:underline" @click="emit('open', r.job)">{{ faDigits(r.j.plan_no || r.j.number) || "بدون شماره" }}</button>
                 <span v-if="r.j.order_number" class="block text-xs text-slate-500">{{ faDigits(r.j.order_number) }}</span>
               </td>

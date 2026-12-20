@@ -101,7 +101,7 @@ async function drop(day: string, shift: string, machine: number) {
       </thead>
       <tbody v-for="d in days" :key="d.day" class="border-t border-slate-200" :class="d.day === todayIso() ? 'bg-sky-50/50' : ''">
         <template v-for="(s, i) in d.shifts" :key="s">
-          <tr :class="i ? 'border-t border-dashed border-slate-100' : ''">
+          <tr :class="[i ? 'border-t border-dashed border-slate-100' : '', factory && !d.empty && s === 'night' ? 'bg-slate-100/75 dark:bg-indigo-950/55' : '']">
             <th v-if="!i" :rowspan="d.shifts.length" scope="rowgroup" class="align-top text-center font-normal px-1" :class="d.empty ? 'py-1.5' : 'py-3'">
               <template v-if="d.empty"><span class="text-xs text-slate-400">{{ d.weekday }} {{ d.date }}</span></template>
               <template v-else>
