@@ -145,9 +145,14 @@ const extra = (r: Row) => [
               @saved="saved" @close="adding = ''" />
           </td></tr>
           <template v-for="r in g.rows" :key="r.id">
-            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="factory ? toneFactory[r.j.status] : tone[r.j.status]">
+            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="[factory ? toneFactory[r.j.status] : tone[r.j.status], factory && r.shift === 'night' ? 'bg-slate-900/[0.05] dark:bg-black/30' : '']">
               <td class="px-2 py-2 whitespace-nowrap text-slate-500 text-xs"><template v-if="!grouped">{{ dayShort(r.date) }}</template></td>
-              <td class="px-2 py-2 whitespace-nowrap">{{ r.machine_name }}<span class="block text-slate-400 text-xs">{{ r.shift_label }}</span></td>
+              <td class="px-2 py-2 whitespace-nowrap">
+                <span>{{ r.machine_name }}</span>
+                <span v-if="factory && r.shift === 'night'" class="mt-0.5 w-fit flex items-center gap-0.5 rounded-full bg-slate-800 text-amber-300 px-1.5 py-0.5 text-[10px] font-bold">🌙 {{ r.shift_label }}</span>
+                <span v-else-if="factory && r.shift === 'day'" class="block text-amber-700 text-xs">☀️ {{ r.shift_label }}</span>
+                <span v-else class="block text-slate-400 text-xs">{{ r.shift_label }}</span>
+              </td>
               <td class="px-2 py-2 whitespace-nowrap">
                 <button class="text-sky-700 font-bold hover:underline" @click="emit('open', r.job)">{{ faDigits(r.j.plan_no || r.j.number) || "بدون شماره" }}</button>
                 <span v-if="r.j.order_number" class="block text-xs text-slate-500">{{ faDigits(r.j.order_number) }}</span>

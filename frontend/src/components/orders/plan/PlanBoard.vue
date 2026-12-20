@@ -101,7 +101,7 @@ async function drop(day: string, shift: string, machine: number) {
       </thead>
       <tbody v-for="d in days" :key="d.day" class="border-t border-slate-200" :class="d.day === todayIso() ? 'bg-sky-50/50' : ''">
         <template v-for="(s, i) in d.shifts" :key="s">
-          <tr :class="i ? 'border-t border-dashed border-slate-100' : ''">
+          <tr :class="[i ? 'border-t border-dashed border-slate-100' : '', factory && s === 'night' ? 'bg-slate-900/[0.06] dark:bg-black/35' : '']">
             <th v-if="!i" :rowspan="d.shifts.length" scope="rowgroup" class="align-top text-center font-normal px-1" :class="d.empty ? 'py-1.5' : 'py-3'">
               <template v-if="d.empty"><span class="text-xs text-slate-400">{{ d.weekday }} {{ d.date }}</span></template>
               <template v-else>
@@ -110,7 +110,13 @@ async function drop(day: string, shift: string, machine: number) {
                 <span v-if="factory && d.day === todayIso()" class="inline-block mt-0.5 rounded-full bg-sky-600 text-white px-1.5 py-0.2 text-[10px] font-bold">امروز</span>
               </template>
             </th>
-            <td class="align-top text-center text-xs text-slate-400" :class="d.empty ? 'py-2' : 'pt-4'"><span v-if="!d.empty">{{ shiftLabel(s) }}</span></td>
+            <td class="align-top text-center text-xs text-slate-400" :class="d.empty ? 'py-2' : 'pt-4'">
+              <template v-if="!d.empty">
+                <span v-if="factory && s === 'night'" class="inline-flex items-center gap-0.5 rounded-full bg-slate-800 text-amber-300 px-1.5 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap">🌙 {{ shiftLabel(s) }}</span>
+                <span v-else-if="factory && s === 'day'" class="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700 whitespace-nowrap">☀️ {{ shiftLabel(s) }}</span>
+                <span v-else>{{ shiftLabel(s) }}</span>
+              </template>
+            </td>
             <td
               v-for="m in lines" :key="m.id" class="cell group align-top border-r border-slate-100 px-1.5"
               :class="[d.empty ? 'py-0.5' : 'py-1.5', over === `${d.day}${s}${m.id}` ? 'bg-sky-100' : '']"
