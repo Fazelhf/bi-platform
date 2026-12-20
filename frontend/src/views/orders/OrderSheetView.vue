@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { errorText, ordersApi, type Sheet } from "@/api/orders";
+import { errorText, ordersApi, type Me, type Sheet } from "@/api/orders";
 import { confirm, toast } from "@/composables/useUi";
 import { jalaliLabel } from "@/utils/jalali";
 import { useSigning } from "@/composables/useSigning";
@@ -19,6 +19,7 @@ const route = useRoute();
 const auth = useAuthStore();
 const router = useRouter();
 const sheet = ref<Sheet | null>(null);
+const me = ref<Me | null>(null);
 const loading = ref(true);
 const error = ref("");
 const busy = ref(false);
@@ -27,7 +28,9 @@ const openId = ref<number | null>(null);
 async function load() {
   error.value = "";
   try {
-    sheet.value = await ordersApi.sheet(String(route.params.id));
+    const [s, m] = await Promise.all([ordersApi.sheet(String(route.params.id)), me.value ? Promise.resolve(me.value) : ordersApi.me()]);
+    sheet.value = s;
+    me.value = m;
   } catch (e) {
     error.value = errorText(e);
   } finally {
@@ -112,7 +115,7 @@ onMounted(load);
       <SelectAll :sign="sign" />
       <div class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="sheet.lines.some(sign.canPick)" />
-        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :me="me" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </div>
       <p class="text-xs text-slate-400 px-1">برای تاریخچه روی ردیف بزنید.</p>
       <SigningBar :sign="sign" />

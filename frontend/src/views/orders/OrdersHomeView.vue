@@ -12,7 +12,7 @@ import SigningBar from "@/components/orders/SigningBar.vue";
 import LineDrawer from "@/components/orders/LineDrawer.vue";
 import Skeleton from "@/components/Skeleton.vue";
 import EmptyState from "@/components/EmptyState.vue";
-import { fa, sheetLabel } from "@/components/orders/format";
+import { fa, isFactoryUrgent, roleTone, sheetLabel } from "@/components/orders/format";
 
 /**
  * سفارش‌ها — one page for everyone on the chain.
@@ -52,13 +52,66 @@ const order = computed(() => SORTS.find((s) => s.key === sort.value)!);
 // A status picked by hand is looked for among all rows, not inside one tab.
 watch(() => by.stage, (s) => { if (s && filter.value !== "demo") filter.value = "all"; });
 
+type QuickKey = "" | "wait" | "active" | "ok" | "urgent" | "sales" | "support" | "ceo" | "produce" | "ship";
+const fQuick = ref<QuickKey>("");
+const realLines = computed(() => lines.value.filter((l) => !l.is_demo));
+const isShipping = (l: Line) =>
+  l.stage === "execution" && (l.dispatches ?? []).some((d) => d.status === "ready" || d.status === "shipped");
+const isProducing = (l: Line) => l.stage === "execution" && !isShipping(l);
+const isFactoryActive = (l: Line) =>
+  l.stage === "execution" && !l.todo.some((t) => t !== "make") && roleTone(l, me.value).key !== "ok";
+
+const factoryStats = computed(() => {
+  if (!me.value?.is_factory) return null;
+  const all = realLines.value;
+  return {
+    wait: all.filter((l) => l.todo.some((t) => t !== "make")).length,
+    active: all.filter(isFactoryActive).length,
+    ok: all.filter((l) => roleTone(l, me.value).key === "ok").length,
+    urgent: all.filter((l) => isFactoryUrgent(l)).length,
+  };
+});
+
+const stageCards = computed(() => {
+  if (!me.value || me.value.is_factory) return null;
+  const all = realLines.value;
+  return [
+    { key: "sales" as const, label: "منتظر تأیید مدیر فروش", count: all.filter((l) => l.stage === "sales").length, cls: "bg-violet-50 border-violet-300 hover:border-violet-500 text-violet-900", dot: "bg-violet-500", ring: "ring-violet-500" },
+    { key: "support" as const, label: "منتظر تأیید پشتیبانی", count: all.filter((l) => l.stage === "support").length, cls: "bg-indigo-50 border-indigo-300 hover:border-indigo-500 text-indigo-900", dot: "bg-indigo-500", ring: "ring-indigo-500" },
+    { key: "ceo" as const, label: "منتظر تأیید مدیرعامل", count: all.filter((l) => l.stage === "ceo").length, cls: "bg-fuchsia-50 border-fuchsia-300 hover:border-fuchsia-500 text-fuchsia-900", dot: "bg-fuchsia-500", ring: "ring-fuchsia-500" },
+    { key: "produce" as const, label: "منتظر تولید / تأمین", count: all.filter(isProducing).length, cls: "bg-sky-50 border-sky-300 hover:border-sky-500 text-sky-900", dot: "bg-sky-500", ring: "ring-sky-500" },
+    { key: "ship" as const, label: "منتظر ارسال / تحویل", count: all.filter(isShipping).length, cls: "bg-amber-50 border-amber-300 hover:border-amber-500 text-amber-900", dot: "bg-amber-500", ring: "ring-amber-500" },
+  ];
+});
+
+function toggleQuick(k: Exclude<QuickKey, "">) {
+  fQuick.value = fQuick.value === k ? "" : k;
+  if (fQuick.value) filter.value = "all";
+}
+watch(filter, (v) => { if (v !== "all") fQuick.value = ""; });
+
 const shown = computed(() => {
   const f = FILTERS.find((x) => x.key === filter.value) ?? FILTERS[1];
   const term = q.value.trim();
   // A search looks through every real sheet, whichever tab is open.
-  return lines.value.filter((l) => passes(l) && (term && f.key !== "demo" ? !l.is_demo : f.test(l)) && (!term ||
-    `${l.sheet_number} ${l.customer_name} ${l.product_label} ${l.marketer_name} ${l.print_text} ${l.note}`.includes(term)))
-    .sort((a, b) => order.value.by(a, b) || b.sheet - a.sheet || a.row - b.row);
+  return lines.value.filter((l) => {
+    if (!passes(l)) return false;
+    if (term && f.key !== "demo" ? l.is_demo : !f.test(l)) return false;
+    if (fQuick.value) {
+      if (l.is_demo) return false;
+      if (fQuick.value === "wait" && !l.todo.some((t) => t !== "make")) return false;
+      if (fQuick.value === "active" && !isFactoryActive(l)) return false;
+      if (fQuick.value === "ok" && roleTone(l, me.value).key !== "ok") return false;
+      if (fQuick.value === "urgent" && !isFactoryUrgent(l)) return false;
+      if (fQuick.value === "sales" && l.stage !== "sales") return false;
+      if (fQuick.value === "support" && l.stage !== "support") return false;
+      if (fQuick.value === "ceo" && l.stage !== "ceo") return false;
+      if (fQuick.value === "produce" && !isProducing(l)) return false;
+      if (fQuick.value === "ship" && !isShipping(l)) return false;
+    }
+    if (term && !`${l.sheet_number} ${l.customer_name} ${l.product_label} ${l.marketer_name} ${l.print_text} ${l.note}`.includes(term)) return false;
+    return true;
+  }).sort((a, b) => order.value.by(a, b) || b.sheet - a.sheet || a.row - b.row);
 });
 
 /** Rows grouped under their sheet, newest sheet first. */
@@ -127,10 +180,107 @@ onMounted(load);
       </button>
     </div>
 
-    <OrderFilters :priv="me?.sees_private" :f="by" :reps="reps" :active="active" title="فیلتر و مرتب‌سازی" @clear="clear">
+    <OrderFilters :priv="me?.sees_private" :f="by" :reps="reps" :active="active" :quick-active="!!fQuick" title="فیلتر و مرتب‌سازی" @clear="clear(); fQuick = ''">
       <select v-model="sort" class="sel" aria-label="مرتب‌سازی">
         <option v-for="s in SORTS" :key="s.key" :value="s.key">مرتب: {{ s.label }}</option>
       </select>
+      <template v-if="!loading && (factoryStats || stageCards)" #cards>
+        <!-- factory manager 4-card status strip -->
+        <div v-if="factoryStats" class="space-y-1.5">
+          <div v-if="fQuick" class="flex items-center justify-end">
+            <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 text-xs font-medium" @click="fQuick = ''">
+              <span>حذف فیلتر</span>
+              <span aria-hidden="true" class="text-sm leading-none">×</span>
+            </button>
+          </div>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-3 transition-all shadow-soft bg-amber-50 border-amber-300 hover:border-amber-500"
+              :class="fQuick === 'wait' ? 'ring-2 ring-amber-500' : ''"
+              @click="toggleQuick('wait')"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-amber-800">منتظر اقدام شما</span>
+                <span v-if="fQuick === 'wait'" class="w-5 h-5 rounded-full bg-amber-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-amber-500" :class="factoryStats.wait ? 'animate-pulse' : ''" />
+              </div>
+              <p class="text-2xl font-extrabold text-amber-900 mt-1 tabular-nums">{{ fa(factoryStats.wait) }}</p>
+              <p class="text-[11px] text-amber-700/80 mt-0.5">اعلام موجودی یا ارسال بار</p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-3 transition-all shadow-soft bg-sky-50 border-sky-300 hover:border-sky-500"
+              :class="fQuick === 'active' ? 'ring-2 ring-sky-500' : ''"
+              @click="toggleQuick('active')"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-sky-800">در حال تولید</span>
+                <span v-if="fQuick === 'active'" class="w-5 h-5 rounded-full bg-sky-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-sky-500" />
+              </div>
+              <p class="text-2xl font-extrabold text-sky-900 mt-1 tabular-nums">{{ fa(factoryStats.active) }}</p>
+              <p class="text-[11px] text-sky-700/80 mt-0.5">سفارش‌های فعال کارخانه</p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-3 transition-all shadow-soft bg-emerald-50 border-emerald-300 hover:border-emerald-500"
+              :class="fQuick === 'ok' ? 'ring-2 ring-emerald-500' : ''"
+              @click="toggleQuick('ok')"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-emerald-800">اوکی / تکمیل‌شده</span>
+                <span v-if="fQuick === 'ok'" class="w-5 h-5 rounded-full bg-emerald-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+              </div>
+              <p class="text-2xl font-extrabold text-emerald-900 mt-1 tabular-nums">{{ fa(factoryStats.ok) }}</p>
+              <p class="text-[11px] text-emerald-700/80 mt-0.5">تولید کامل، ارسال یا تحویل</p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-3 transition-all shadow-soft bg-rose-50 border-rose-300 hover:border-rose-500"
+              :class="fQuick === 'urgent' ? 'ring-2 ring-rose-500' : ''"
+              @click="toggleQuick('urgent')"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-rose-800">فوری / تاخیری</span>
+                <span v-if="fQuick === 'urgent'" class="w-5 h-5 rounded-full bg-rose-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-rose-500" />
+              </div>
+              <p class="text-2xl font-extrabold text-rose-900 mt-1 tabular-nums">{{ fa(factoryStats.urgent) }}</p>
+              <p class="text-[11px] text-rose-700/80 mt-0.5">اولویت بالا یا موعد گذشته</p>
+            </button>
+          </div>
+        </div>
+
+        <!-- stage-based status strip for specialists & other managers -->
+        <div v-else-if="stageCards" class="space-y-1.5">
+          <div v-if="fQuick" class="flex items-center justify-end">
+            <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 text-xs font-medium" @click="fQuick = ''">
+              <span>حذف فیلتر</span>
+              <span aria-hidden="true" class="text-sm leading-none">×</span>
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            <button
+              v-for="c in stageCards" :key="c.key" type="button"
+              class="text-right rounded-2xl border-2 px-3.5 py-2.5 transition-all shadow-soft"
+              :class="[c.cls, fQuick === c.key ? `ring-2 ${c.ring}` : '']"
+              @click="toggleQuick(c.key)"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-bold leading-snug">{{ c.label }}</span>
+                <span v-if="fQuick === c.key" class="w-5 h-5 shrink-0 rounded-full bg-panel text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 shrink-0 rounded-full" :class="c.dot" />
+              </div>
+              <p class="text-2xl font-extrabold mt-1 tabular-nums">{{ fa(c.count) }}</p>
+            </button>
+          </div>
+        </div>
+      </template>
     </OrderFilters>
 
     <!-- drafts -->
@@ -158,17 +308,23 @@ onMounted(load);
 
       <section v-if="asTable && shown.length" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="shown.some(sign.canPick)" />
-        <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in shown" :key="l.id" :line="l" :sign="sign" :me="me" with-sheet :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
       <section v-for="(g, i) in asTable ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
-        <button class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 bg-slate-50 hover:text-ink" @click="router.push({ name: 'orders-sheet', params: { id: g.id } })">
+        <button
+          class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 hover:text-ink"
+          :class="g.rows.some((r) => r.todo.some((t) => t !== 'make')) ? 'bg-amber-50/90 border-b border-amber-200/70' : g.rows.every((r) => roleTone(r, me).key === 'ok') ? 'bg-emerald-50/80 border-b border-emerald-200/70' : 'bg-slate-50'"
+          @click="router.push({ name: 'orders-sheet', params: { id: g.id } })"
+        >
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
           <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>
+          <span v-if="g.rows.some((r) => r.todo.some((t) => t !== 'make'))" class="rounded-full bg-amber-500 text-white px-2 py-0.5 text-[11px] font-bold">منتظر شما</span>
+          <span v-else-if="g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">اوکی ✓</span>
           <span class="flex-1" />
           <span class="whitespace-nowrap">باز کردن برگه</span>
         </button>
         <OrderHead v-if="!i" :ticks="g.rows.some(sign.canPick)" />
-        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :sign="sign" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
+        <LineRow v-for="l in g.rows" :key="l.id" :line="l" :sign="sign" :me="me" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </section>
       <SigningBar :sign="sign" />
     </template>

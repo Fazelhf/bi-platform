@@ -14,7 +14,7 @@ import { addDays, dayLong, dayShort, daysBetween } from "./dates";
  * «واقعی» is typed in place — Enter saves and moves down; a click on a saved
  * figure opens the job, where each entry can be put right.
  */
-const props = defineProps<{ runs: Row[]; capped: boolean; options: PlanOptions; process: Process; from: string; to: string; plain: boolean }>();
+const props = defineProps<{ runs: Row[]; capped: boolean; options: PlanOptions; process: Process; from: string; to: string; plain: boolean; factory?: boolean }>();
 const emit = defineEmits<{ (e: "open", id: number): void; (e: "changed"): void }>();
 
 type Row = Run & { j: PlanJob };
@@ -101,6 +101,10 @@ const tone: Record<string, string> = {
   scheduled: "border-r-blue-400", running: "border-r-yellow-400", done: "border-r-green-500",
   queued: "border-r-slate-200", cancelled: "border-r-slate-200",
 };
+const toneFactory: Record<string, string> = {
+  scheduled: "border-r-sky-500 bg-sky-50/45", running: "border-r-amber-500 bg-amber-50/55",
+  done: "border-r-emerald-500 bg-emerald-50/60", queued: "border-r-slate-300", cancelled: "border-r-slate-300 opacity-60",
+};
 const extra = (r: Row) => [
   r.j.customer_name, r.j.process === "print" && r.j.print_design && `طرح ${r.j.print_design}`,
   r.j.process === "print" && r.j.color_count && `${fa(r.j.color_count)} رنگ`, r.note,
@@ -141,7 +145,7 @@ const extra = (r: Row) => [
               @saved="saved" @close="adding = ''" />
           </td></tr>
           <template v-for="r in g.rows" :key="r.id">
-            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50" :class="tone[r.j.status]">
+            <tr class="row border-t border-slate-100 border-r-4 hover:bg-slate-50/80" :class="factory ? toneFactory[r.j.status] : tone[r.j.status]">
               <td class="px-2 py-2 whitespace-nowrap text-slate-500 text-xs"><template v-if="!grouped">{{ dayShort(r.date) }}</template></td>
               <td class="px-2 py-2 whitespace-nowrap">{{ r.machine_name }}<span class="block text-slate-400 text-xs">{{ r.shift_label }}</span></td>
               <td class="px-2 py-2 whitespace-nowrap">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { errorText } from "@/api/orders";
+import { errorText, ordersApi, type Me } from "@/api/orders";
 import { machinesOf, planApi, type Grid, type PlanOptions, type Process, type Queue, type QueueLine } from "@/api/plan";
 import { toast } from "@/composables/useUi";
 import { fa } from "@/components/orders/format";
@@ -24,6 +24,8 @@ const route = useRoute();
 const router = useRouter();
 const process = ref<Process>(route.query.process === "print" ? "print" : "slitting");
 const tab = ref<"plan" | "dashboard" | "settings">("plan");
+const me = ref<Me | null>(null);
+const isFactory = computed(() => !!me.value?.is_factory);
 const options = ref<PlanOptions | null>(null);
 const queue = ref<Queue | null>(null);
 const grid = ref<Grid | null>(null);
@@ -77,7 +79,11 @@ async function load() {
   }
 }
 async function loadOptions() {
-  try { options.value = await planApi.options(); } catch (e) { toast.error(errorText(e)); }
+  try {
+    const [o, m] = await Promise.all([planApi.options(), ordersApi.me()]);
+    options.value = o;
+    me.value = m;
+  } catch (e) { toast.error(errorText(e)); }
 }
 let wait = 0;
 watch(() => f.q, () => { clearTimeout(wait); wait = window.setTimeout(load, 300); });
@@ -159,7 +165,75 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
 
       <div v-if="!grid || !queue || !options" class="space-y-2"><Skeleton v-for="i in 5" :key="i" class="h-14 rounded-card" /></div>
       <template v-else>
-        <div class="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+        <div v-if="isFactory" class="space-y-1.5">
+          <div v-if="filtered" class="flex items-center justify-end text-xs">
+            <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 font-medium"
+              @click="Object.assign(f, { machine: '', shift: '', status: '', q: '' })">
+              <span>حذف فیلتر</span>
+              <span aria-hidden="true" class="text-sm leading-none">×</span>
+            </button>
+          </div>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-2.5 transition-all shadow-soft bg-violet-50 border-violet-300 hover:border-violet-500"
+              :class="side ? 'ring-2 ring-violet-500' : ''"
+              @click="asked = !side"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-violet-900">منتظر برنامه‌ریزی</span>
+                <span class="w-2.5 h-2.5 rounded-full bg-violet-500" :class="waiting ? 'animate-pulse' : ''" />
+              </div>
+              <p class="text-xl font-extrabold text-violet-900 mt-1 tabular-nums">
+                {{ fa(waiting) }}
+                <span v-if="queue.rest.length" class="text-xs font-medium text-amber-700 mr-1">· {{ fa(queue.rest.length) }} مانده‌دار</span>
+              </p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-2.5 transition-all shadow-soft bg-sky-50 border-sky-300 hover:border-sky-500"
+              :class="f.status === 'scheduled' ? 'ring-2 ring-sky-500' : ''"
+              @click="f.status = f.status === 'scheduled' ? '' : 'scheduled'"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-sky-800">برنامه‌ریزی شده</span>
+                <span v-if="f.status === 'scheduled'" class="w-5 h-5 rounded-full bg-sky-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-sky-500" />
+              </div>
+              <p class="text-xl font-extrabold text-sky-900 mt-1 tabular-nums">{{ fa(rows.filter((r) => r.j.status === 'scheduled' && r.j.qty).length) }}</p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-2.5 transition-all shadow-soft bg-amber-50 border-amber-300 hover:border-amber-500"
+              :class="f.status === 'running' ? 'ring-2 ring-amber-500' : ''"
+              @click="f.status = f.status === 'running' ? '' : 'running'"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-amber-900">در حال تولید</span>
+                <span v-if="f.status === 'running'" class="w-5 h-5 rounded-full bg-amber-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-amber-500" />
+              </div>
+              <p class="text-xl font-extrabold text-amber-900 mt-1 tabular-nums">{{ fa(rows.filter((r) => r.j.status === 'running' && r.j.qty).length) }}</p>
+            </button>
+
+            <button
+              type="button"
+              class="text-right rounded-2xl border-2 px-4 py-2.5 transition-all shadow-soft bg-emerald-50 border-emerald-300 hover:border-emerald-500"
+              :class="f.status === 'done' ? 'ring-2 ring-emerald-500' : ''"
+              @click="f.status = f.status === 'done' ? '' : 'done'"
+            >
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-emerald-800">تولید شد (اوکی ✓)</span>
+                <span v-if="f.status === 'done'" class="w-5 h-5 rounded-full bg-emerald-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
+                <span v-else class="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+              </div>
+              <p class="text-xl font-extrabold text-emerald-900 mt-1 tabular-nums">{{ fa(rows.filter((r) => r.j.status === 'done' && r.j.qty).length) }}</p>
+            </button>
+          </div>
+        </div>
+        <div v-else class="flex flex-wrap items-center gap-1 text-xs text-slate-600">
           <button
             v-for="s in tallies" :key="s.value" class="flex items-center gap-1.5 rounded-full px-3 py-1.5 hover:bg-surface"
             :class="f.status === s.value ? 'bg-surface shadow-soft text-ink font-bold' : ''" :aria-pressed="f.status === s.value"
@@ -173,18 +247,18 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
         </div>
         <div class="grid gap-3 items-start" :class="side ? 'xl:grid-cols-[260px_minmax(0,1fr)]' : ''">
           <PlanQueue
-            v-if="side" :queue="queue" :process="process" :rights="options.rights"
+            v-if="side" :queue="queue" :process="process" :rights="options.rights" :factory="isFactory"
             @open="(id) => (opened = { id, planning: false })" @plan="(id) => (opened = { id, planning: true })"
             @print-job="(line) => (creating = { line })" @order="(id) => router.push({ name: 'orders-sheet', params: { id } })"
           />
           <div class="min-w-0">
             <PlanBoard
               v-if="!asList" class="max-md:hidden" :rows="shown" :options="options" :process="process" :from="range[0]" :to="range[1]"
-              :machine="f.machine" :shift="f.shift" @open="(id, run) => (opened = { id, run, planning: false })" @changed="load"
+              :machine="f.machine" :shift="f.shift" :factory="isFactory" @open="(id, run) => (opened = { id, run, planning: false })" @changed="load"
             />
             <PlanGrid
               :class="asList ? '' : 'md:hidden'" :runs="shown" :capped="grid.capped" :options="options" :process="process"
-              :from="range[0]" :to="range[1]" :plain="filtered" @open="(id) => (opened = { id, planning: false })" @changed="load"
+              :from="range[0]" :to="range[1]" :plain="filtered" :factory="isFactory" @open="(id) => (opened = { id, planning: false })" @changed="load"
             />
           </div>
         </div>

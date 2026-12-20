@@ -4,7 +4,7 @@ import { faDigits, jalaliLabel } from "@/utils/jalali";
 import { fa, specFa } from "../format";
 
 /** «سفارش‌های منتظر برنامه‌ریزی» beside the grid. */
-defineProps<{ queue: Queue; process: Process; rights: Rights }>();
+defineProps<{ queue: Queue; process: Process; rights: Rights; factory?: boolean }>();
 const emit = defineEmits<{
   (e: "open", id: number): void; (e: "plan", id: number): void;
   (e: "print-job", line: QueueLine): void; (e: "order", sheet: number): void;
@@ -18,22 +18,27 @@ const head = (j: PlanJob | QueueLine) => faDigits(
 </script>
 
 <template>
-  <section class="bg-surface rounded-card shadow-soft p-3 space-y-2 text-xs">
-    <h3 class="text-sm font-bold text-ink">سفارش‌های منتظر برنامه‌ریزی <span class="text-slate-400 font-normal">{{ fa(queue.new.length + queue.orders.length) }}</span></h3>
+  <section class="bg-surface rounded-card shadow-soft p-3 space-y-2 text-xs" :class="factory && (queue.new.length + queue.orders.length) ? 'border-2 border-violet-300' : ''">
+    <h3 class="text-sm font-bold text-ink flex items-center gap-2">
+      <span>سفارش‌های منتظر برنامه‌ریزی</span>
+      <span class="rounded-full px-2 py-0.5 text-xs font-bold" :class="factory && (queue.new.length + queue.orders.length) ? 'bg-violet-600 text-white' : 'text-slate-400 font-normal'">
+        {{ fa(queue.new.length + queue.orders.length) }}
+      </span>
+    </h3>
     <p v-if="!queue.new.length && !queue.orders.length" class="text-slate-400 py-2">سفارشی منتظر نیست.</p>
 
-    <article v-for="l in queue.orders" :key="`l${l.line}`" class="rounded-xl border border-violet-100 p-2.5 space-y-1">
+    <article v-for="l in queue.orders" :key="`l${l.line}`" class="rounded-xl border p-2.5 space-y-1.5" :class="factory ? 'border-violet-300 bg-violet-50/70' : 'border-violet-100'">
       <p class="flex items-center gap-2"><span class="text-slate-500">{{ head(l) }}</span>
-        <span v-if="l.priority !== 'normal'" class="bg-red-50 text-red-600 rounded px-1">{{ l.priority_label }}</span></p>
+        <span v-if="l.priority !== 'normal'" class="bg-rose-600 text-white rounded px-1.5 font-bold">{{ l.priority_label }}</span></p>
       <p class="text-ink font-medium">{{ specFa(l.title) }}</p>
       <p class="text-slate-500">{{ l.customer_name }} · {{ fa(l.order_qty) }} رول</p>
-      <button v-if="rights.edit" class="text-sky-700 font-medium py-1" @click="emit('print-job', l)">ساخت برنامه‌ی چاپ</button>
+      <button v-if="rights.edit" :class="factory ? 'rounded-lg bg-violet-600 text-white px-2.5 py-1 font-medium hover:bg-violet-700' : 'text-sky-700 font-medium py-1'" @click="emit('print-job', l)">ساخت برنامه‌ی چاپ</button>
     </article>
 
-    <article v-for="j in queue.new" :key="j.id" class="rounded-xl border border-slate-100 p-2.5 space-y-1">
+    <article v-for="j in queue.new" :key="j.id" class="rounded-xl border p-2.5 space-y-1.5" :class="factory ? (j.priority !== 'normal' ? 'border-rose-300 bg-rose-50/70' : 'border-sky-200 bg-sky-50/50') : 'border-slate-100'">
       <p class="flex items-center gap-2">
         <span class="text-slate-500">{{ head(j) }}</span>
-        <span v-if="j.priority !== 'normal'" class="bg-red-50 text-red-600 rounded px-1">{{ j.priority_label }}</span>
+        <span v-if="j.priority !== 'normal'" class="bg-rose-600 text-white rounded px-1.5 font-bold">{{ j.priority_label }}</span>
         <span class="flex-1" /><span class="text-slate-400">{{ j.order_stage }}</span>
       </p>
       <button class="text-ink font-medium text-right hover:underline" @click="emit('open', j.id)">{{ specFa(j.title) }}</button>
@@ -46,16 +51,16 @@ const head = (j: PlanJob | QueueLine) => faDigits(
         <template v-if="j.promised"><dt>قول کارخانه تا</dt><dd class="text-ink">{{ jalaliLabel(j.promised) }}</dd></template>
         <template v-if="j.due_date"><dt>تحویل تا</dt><dd class="text-red-600">{{ jalaliLabel(j.due_date) }}</dd></template>
       </dl>
-      <button v-if="rights.edit" class="text-sky-700 font-medium py-1" @click="emit('plan', j.id)">برنامه‌ریزی</button>
+      <button v-if="rights.edit" :class="factory ? 'rounded-lg bg-sky-600 text-white px-2.5 py-1 font-medium hover:bg-sky-700' : 'text-sky-700 font-medium py-1'" @click="emit('plan', j.id)">برنامه‌ریزی</button>
     </article>
 
     <details v-if="queue.rest.length" class="space-y-2 pt-2" :open="queue.rest.length <= 5">
       <summary class="text-sm font-bold text-ink cursor-pointer py-1">مانده‌ی بدون نوبت بعدی <span class="text-slate-400 font-normal">{{ fa(queue.rest.length) }}</span></summary>
-      <article v-for="j in queue.rest" :key="j.id" class="rounded-xl border border-yellow-200 p-2.5 space-y-1">
+      <article v-for="j in queue.rest" :key="j.id" class="rounded-xl border p-2.5 space-y-1.5" :class="factory ? 'border-amber-300 bg-amber-50/70' : 'border-yellow-200'">
         <p class="text-slate-500">{{ head(j) }}</p>
         <button class="text-ink font-medium text-right hover:underline" @click="emit('open', j.id)">{{ specFa(j.title) }}</button>
         <p class="text-slate-500">مانده <b class="text-ink">{{ fa(j.remaining) }}</b> از {{ fa(j.qty) }} {{ j.unit }}</p>
-        <button v-if="rights.edit" class="text-sky-700 font-medium py-1" @click="emit('plan', j.id)">نوبت بعدی</button>
+        <button v-if="rights.edit" :class="factory ? 'rounded-lg bg-amber-500 text-white px-2.5 py-1 font-medium hover:bg-amber-600' : 'text-sky-700 font-medium py-1'" @click="emit('plan', j.id)">نوبت بعدی</button>
       </article>
     </details>
 

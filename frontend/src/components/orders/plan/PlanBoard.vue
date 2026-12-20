@@ -12,7 +12,7 @@ import { dayParts, daysBetween } from "./dates";
  * Point at a tile and the job's other نوبت‌ها light up; drag it to move it.
  */
 export type Row = Run & { j: PlanJob };
-const props = defineProps<{ rows: Row[]; options: PlanOptions; process: Process; from: string; to: string; machine: string; shift: string }>();
+const props = defineProps<{ rows: Row[]; options: PlanOptions; process: Process; from: string; to: string; machine: string; shift: string; factory?: boolean }>();
 const emit = defineEmits<{ (e: "open", job: number, run: number): void; (e: "changed"): void }>();
 
 const allLines = ref(false);
@@ -53,8 +53,15 @@ const TONE: Record<string, string> = {
   done: "bg-green-50 border-green-500",
   cancelled: "bg-slate-100 border-slate-300 opacity-60",
 };
+const TONE_FACTORY: Record<string, string> = {
+  queued: "bg-slate-100 border-slate-400",
+  scheduled: "bg-sky-100/90 border-sky-500 text-sky-900",
+  running: "bg-amber-100/95 border-amber-500 text-amber-900",
+  done: "bg-emerald-100/90 border-emerald-500 text-emerald-900",
+  cancelled: "bg-slate-100 border-slate-300 opacity-55",
+};
 /** A line of the sheet with no quantity («خالی», «خرابی») is a remark, not work. */
-const tone = (r: Row) => r.j.qty ? TONE[r.j.status] : "bg-transparent border-dashed border-slate-300";
+const tone = (r: Row) => r.j.qty ? (props.factory ? TONE_FACTORY[r.j.status] : TONE[r.j.status]) : "bg-transparent border-dashed border-slate-300";
 const number = (j: PlanJob) => faDigits(j.plan_no || j.order_number || j.number);
 const about = (r: Row) => faDigits([
   specFa(r.j.title), r.j.customer_name, r.j.qty && `${fa(r.j.qty)} ${r.j.unit}`, r.j.status_label,
@@ -100,6 +107,7 @@ async function drop(day: string, shift: string, machine: number) {
               <template v-else>
                 <span class="block text-xl font-bold leading-tight" :class="d.day === todayIso() ? 'text-sky-700' : 'text-ink'">{{ d.date }}</span>
                 <span class="block text-xs text-slate-500">{{ d.weekday }}</span>
+                <span v-if="factory && d.day === todayIso()" class="inline-block mt-0.5 rounded-full bg-sky-600 text-white px-1.5 py-0.2 text-[10px] font-bold">امروز</span>
               </template>
             </th>
             <td class="align-top text-center text-xs text-slate-400" :class="d.empty ? 'py-2' : 'pt-4'"><span v-if="!d.empty">{{ shiftLabel(s) }}</span></td>
@@ -114,8 +122,9 @@ async function drop(day: string, shift: string, machine: number) {
                 @click="emit('open', r.job, r.id)" @mouseenter="lit = r.job" @mouseleave="lit = null" @focus="lit = r.job" @blur="lit = null"
                 @dragstart="held = r" @dragend="held = null; over = ''"
               >
-                <span class="flex items-baseline gap-2">
+                <span class="flex items-baseline gap-1.5">
                   <b class="text-ink text-[15px] min-w-0">{{ specFa(r.j.title) }}</b>
+                  <span v-if="factory && r.j.priority !== 'normal'" class="rounded bg-rose-600 text-white px-1 text-[10px] font-bold shrink-0">فوری</span>
                   <span class="flex-1" />
                   <span class="text-xs text-slate-500 tabular-nums whitespace-nowrap">{{ number(r.j) }}</span>
                 </span>

@@ -6,7 +6,7 @@
  * reorders the runs. Everything here comes out in Persian digits and in
  * reading order, so it can sit in an RTL line as plain text.
  */
-import type { Line, LineBrief } from "@/api/orders";
+import type { Line, LineBrief, Me } from "@/api/orders";
 import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 import { faDigits, jalaliLabel, todayIso } from "@/utils/jalali";
 
@@ -162,4 +162,219 @@ export function statusTone(l: { stage: string; todo: string[] }): string {
     done: "text-emerald-700", rejected: "text-red-600", cancelled: "text-slate-400",
     revision: "text-orange-600", execution: "text-sky-700", draft: "text-slate-500",
   } as Record<string, string>)[l.stage] ?? "text-slate-600";
+}
+
+export type FactoryStateKey = "ok" | "wait" | "ship" | "active" | "urgent" | "upstream" | "stopped";
+export interface FactoryTone {
+  key: FactoryStateKey;
+  row: string;
+  badge: string;
+  label: string;
+}
+
+export function isOverdue(l: Line): boolean {
+  if (["done", "rejected", "cancelled"].includes(l.stage)) return false;
+  const today = todayIso();
+  return (!!l.due_date && l.due_date < today) || (!!l.ready_by && l.ready_by < today);
+}
+
+export function isFactoryUrgent(l: Line): boolean {
+  if (["done", "rejected", "cancelled"].includes(l.stage)) return false;
+  return l.priority !== "normal" || isOverdue(l);
+}
+
+const STAGE_WAIT: Record<string, string> = {
+  draft: "پیش‌نویس",
+  sales: "منتظر تأیید مدیر فروش",
+  support: "منتظر تأیید پشتیبانی",
+  ceo: "منتظر تأیید مدیرعامل",
+  revision: "برگشته برای اصلاح",
+};
+
+/**
+ * Colour-coded visual state for the factory / production manager:
+ * green = OK / completed, amber = waiting on factory answer, indigo = ready to ship,
+ * sky = in production, rose = urgent/overdue, violet = still with sales/support/CEO.
+ */
+export function factoryTone(l: Line): FactoryTone {
+  if (l.stage === "done") {
+    return {
+      key: "ok",
+      row: "bg-emerald-50/85 border-r-4 border-r-emerald-500 hover:bg-emerald-100/60",
+      badge: "bg-emerald-600 text-white",
+      label: "تکمیل و اوکی شد ✓",
+    };
+  }
+  if (l.stage === "rejected" || l.stage === "cancelled") {
+    return {
+      key: "stopped",
+      row: "bg-slate-50/70 border-r-4 border-r-slate-300 opacity-75",
+      badge: "bg-slate-200 text-slate-600",
+      label: l.stage_label,
+    };
+  }
+  const late = isOverdue(l);
+  const urgent = l.priority !== "normal";
+  if (l.todo.includes("supply")) {
+    return {
+      key: "wait",
+      row: late || urgent
+        ? "bg-rose-50/85 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
+        : "bg-amber-50/90 border-r-4 border-r-amber-500 hover:bg-amber-100/60",
+      badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
+      label: late ? "تاخیری · منتظر اعلام شما" : urgent ? `${l.priority_label} · منتظر اعلام شما` : "منتظر اعلام شما",
+    };
+  }
+  if (l.todo.includes("ship")) {
+    return {
+      key: "ship",
+      row: "bg-indigo-50/85 border-r-4 border-r-indigo-500 hover:bg-indigo-100/60",
+      badge: "bg-indigo-600 text-white",
+      label: "تأیید شده · آماده ارسال",
+    };
+  }
+  if (l.stage === "execution") {
+    const loads = (l.dispatches ?? []).filter((d) => d.status !== "cancelled");
+    if (loads.some((d) => d.status === "shipped") && l.progress.to_produce <= l.progress.produced) {
+      return {
+        key: "ok",
+        row: "bg-teal-50/80 border-r-4 border-r-teal-500 hover:bg-teal-100/60",
+        badge: "bg-teal-600 text-white",
+        label: "ارسال شده · در انتظار تحویل",
+      };
+    }
+    if (loads.some((d) => d.status === "ready" && d.release === "waiting") && l.progress.to_produce <= l.progress.produced) {
+      return {
+        key: "ok",
+        row: "bg-emerald-50/60 border-r-4 border-r-emerald-400 hover:bg-emerald-100/50",
+        badge: "bg-emerald-100 text-emerald-800 border border-emerald-300",
+        label: "تولید اوکی · منتظر تأیید ارسال",
+      };
+    }
+    if (late) {
+      return {
+        key: "urgent",
+        row: "bg-rose-50/75 border-r-4 border-r-rose-500 hover:bg-rose-100/50",
+        badge: "bg-rose-600 text-white",
+        label: "تاخیری · در تولید",
+      };
+    }
+    return {
+      key: "active",
+      row: urgent
+        ? "bg-rose-50/60 border-r-4 border-r-rose-400 hover:bg-rose-100/40"
+        : "bg-sky-50/75 border-r-4 border-r-sky-500 hover:bg-sky-100/50",
+      badge: "bg-sky-600 text-white",
+      label: l.todo.includes("make") ? "در حال تولید" : "برنامه‌ریزی شده",
+    };
+  }
+  return {
+    key: "upstream",
+    row: "bg-slate-50/50 border-r-4 border-r-violet-300 hover:bg-slate-100/60",
+    badge: "bg-violet-100 text-violet-800",
+    label: STAGE_WAIT[l.stage] ?? l.stage_label,
+  };
+}
+
+export function roleTone(l: Line, me?: Me | null): FactoryTone {
+  if (me?.is_factory) return factoryTone(l);
+  if (l.stage === "done") {
+    return {
+      key: "ok",
+      row: "bg-emerald-50/85 border-r-4 border-r-emerald-500 hover:bg-emerald-100/60",
+      badge: "bg-emerald-600 text-white",
+      label: "تکمیل و اوکی شد ✓",
+    };
+  }
+  if (l.stage === "rejected" || l.stage === "cancelled") {
+    return {
+      key: "stopped",
+      row: "bg-slate-50/75 border-r-4 border-r-red-300 opacity-75",
+      badge: l.stage === "rejected" ? "bg-red-100 text-red-700" : "bg-slate-200 text-slate-600",
+      label: l.stage_label,
+    };
+  }
+  const late = isOverdue(l);
+  const urgent = l.priority !== "normal";
+  if (l.todo.some((t) => t !== "make")) {
+    const t = l.todo.find((x) => x !== "make")!;
+    if (t === "release" || t === "ship") {
+      return {
+        key: "ship",
+        row: "bg-indigo-50/85 border-r-4 border-r-indigo-500 hover:bg-indigo-100/60",
+        badge: "bg-indigo-600 text-white",
+        label: TODO[t],
+      };
+    }
+    if (t === "revise" || t === "shortage") {
+      return {
+        key: "wait",
+        row: "bg-orange-50/90 border-r-4 border-r-orange-500 hover:bg-orange-100/60",
+        badge: "bg-orange-600 text-white",
+        label: TODO[t],
+      };
+    }
+    return {
+      key: "wait",
+      row: late || urgent
+        ? "bg-rose-50/85 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
+        : "bg-amber-50/90 border-r-4 border-r-amber-500 hover:bg-amber-100/60",
+      badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
+      label: late ? `تاخیری · ${TODO[t]}` : urgent ? `${l.priority_label} · ${TODO[t]}` : TODO[t],
+    };
+  }
+  if (l.stage === "revision") {
+    return {
+      key: "wait",
+      row: "bg-orange-50/55 border-r-4 border-r-orange-300 hover:bg-orange-50",
+      badge: "bg-orange-100 text-orange-800",
+      label: "در حال اصلاح",
+    };
+  }
+  if (l.stage === "execution") {
+    const loads = (l.dispatches ?? []).filter((d) => d.status !== "cancelled");
+    if (loads.some((d) => d.status === "shipped")) {
+      return {
+        key: "ok",
+        row: "bg-teal-50/80 border-r-4 border-r-teal-500 hover:bg-teal-100/60",
+        badge: "bg-teal-600 text-white",
+        label: "ارسال شده · منتظر تحویل",
+      };
+    }
+    const waitingFactory = !l.ready_by && (l.todo.includes("supply") || (l.jobs ?? []).some((j) => j.process === "slitting" && j.status === "queued"));
+    if (waitingFactory) {
+      return {
+        key: "wait",
+        row: late || urgent
+          ? "bg-rose-50/80 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
+          : "bg-amber-50/85 border-r-4 border-r-amber-400 hover:bg-amber-100/60",
+        badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
+        label: l.bought ? "منتظر پاسخ پشتیبانی" : "منتظر پاسخ کارخانه",
+      };
+    }
+    if (late) {
+      return {
+        key: "urgent",
+        row: "bg-rose-50/75 border-r-4 border-r-rose-500 hover:bg-rose-100/50",
+        badge: "bg-rose-600 text-white",
+        label: "تاخیری · در اجرا",
+      };
+    }
+    return {
+      key: "active",
+      row: urgent
+        ? "bg-rose-50/60 border-r-4 border-r-rose-400 hover:bg-rose-100/40"
+        : "bg-sky-50/75 border-r-4 border-r-sky-500 hover:bg-sky-100/50",
+      badge: "bg-sky-600 text-white",
+      label: faDigits(l.track_label) || "در حال اجرا",
+    };
+  }
+  return {
+    key: "upstream",
+    row: l.stage === "draft"
+      ? "bg-slate-50/70 border-r-4 border-r-slate-300"
+      : "bg-violet-50/45 border-r-4 border-r-violet-300 hover:bg-violet-50/80",
+    badge: l.stage === "draft" ? "bg-slate-200 text-slate-700" : "bg-violet-100 text-violet-800",
+    label: STAGE_WAIT[l.stage] ?? l.stage_label,
+  };
 }

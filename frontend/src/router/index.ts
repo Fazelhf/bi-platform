@@ -34,11 +34,11 @@ export function homeRouteFor(department: string): string {
     case "support":
       return "orders-home";
     case "sales_org":
-      return "sales-org-entry";
+      return "sales-org-dashboard";
     case "sales_team":
-      return "sales-entry";
+      return "sales-dashboard";
     case "sales_b2b":
-      return "sales-b2b-entry";
+      return "sales-b2b-dashboard";
     case "finance":
       return "finance-cash-entry";
     case "commercial":

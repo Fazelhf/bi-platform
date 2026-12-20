@@ -1,37 +1,45 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { Line } from "@/api/orders";
+import type { Line, Me } from "@/api/orders";
 import type { Signing } from "@/composables/useSigning";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import RowAction from "./RowAction.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, factoryAnswer, itemTitle, onlyAnswer, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
+import { fa, factoryAnswer, itemTitle, roleTone, sheetLabel, specRest, supplyText } from "./format";
 
 /**
  * One line of the order table: everything the paper form says, two or three
  * short lines to a column, then the road it is on and — when it is your turn —
  * the one thing to do. History and rarer actions are in the panel.
  */
-const props = defineProps<{ line: Line; selected?: boolean; sign?: Signing; /** Sheets not shown as groups: say which one it is on. */ withSheet?: boolean }>();
+const props = defineProps<{ line: Line; selected?: boolean; sign?: Signing; /** Sheets not shown as groups: say which one it is on. */ withSheet?: boolean; me?: Me | null }>();
 defineEmits<{ (e: "open"): void; (e: "changed"): void }>();
 
 const pickable = computed(() => !!props.sign?.canPick(props.line));
 const picked = computed(() => !!props.sign?.isPicked(props.line));
 const mine = computed(() => props.line.todo.length > 0);
 const answer = computed(() => factoryAnswer(props.line));
+const ft = computed(() => roleTone(props.line, props.me));
+const prodPct = computed(() => {
+  const { to_produce, produced } = props.line.progress;
+  return to_produce > 0 ? Math.min(100, Math.round((produced / to_produce) * 100)) : 0;
+});
 </script>
 
 <template>
-  <div class="flex items-start gap-3 border-t border-slate-100 px-4 py-3 text-sm" :class="selected ? 'bg-sky-50/60' : ''">
+  <div
+    class="flex items-start gap-3 border-t border-slate-100 px-4 py-3 text-sm transition-colors"
+    :class="[ft ? ft.row : '', selected ? (ft ? 'ring-2 ring-inset ring-sky-400' : 'bg-sky-50/60') : '']"
+  >
     <input v-if="pickable" type="checkbox" class="mt-0.5 w-5 h-5 shrink-0 accent-emerald-600" :checked="picked"
       :aria-label="`انتخاب ردیف ${line.row}`" @change="sign!.set([line], ($event.target as HTMLInputElement).checked)" />
 
     <div class="order-grid flex-1 min-w-0 cursor-pointer" @click="$emit('open')">
       <div class="min-w-0">
         <p v-if="withSheet" class="text-xs text-slate-500" :class="line.is_demo ? 'text-violet-700' : ''">{{ sheetLabel(line.sheet_number, line.is_demo) }} · {{ line.channel_label }}</p>
-        <p class="text-ink font-medium">
-          {{ itemTitle(line) }}
-          <span v-if="line.priority !== 'normal'" class="text-xs text-red-600 font-normal">{{ line.priority_label }}</span>
+        <p class="text-ink font-medium flex flex-wrap items-center gap-1.5">
+          <span v-if="line.priority !== 'normal'" class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0" :class="line.priority === 'very_urgent' ? 'bg-red-600 text-white' : 'bg-rose-600 text-white'">{{ line.priority_label }}</span>
+          <span>{{ itemTitle(line) }}</span>
         </p>
         <p class="sub">{{ specRest(line) }}</p>
         <p v-if="line.carton_type" class="sub">کارتن {{ line.carton_type }}</p>
@@ -49,12 +57,18 @@ const answer = computed(() => factoryAnswer(props.line));
         <p v-if="line.due_date" class="sub">تحویل {{ jalaliLabel(line.due_date) }}</p>
       </div>
       <div class="min-w-0 col-span-2 lg:col-span-1 space-y-1.5">
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <StageSteps :line="line" class="shrink-0" />
-          <span v-if="!mine && !(answer && onlyAnswer(line))" :class="statusTone(line)">{{ statusText(line) }}</span>
-          <span v-else-if="mine && line.stage === 'ceo'" class="text-slate-600">{{ supplyText(line) }}</span>
+          <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold whitespace-nowrap" :class="ft.badge">{{ ft.label }}</span>
+          <span v-if="mine && line.stage === 'ceo'" class="text-slate-600 text-xs">{{ supplyText(line) }}</span>
         </div>
-        <p v-if="answer" :class="answer.tone"><span class="text-slate-400">{{ answer.who }}:</span> {{ answer.text }}</p>
+        <div v-if="line.stage === 'execution' && line.progress.to_produce > 0" class="flex items-center gap-2 text-xs text-slate-600">
+          <div class="flex-1 h-1.5 rounded-full bg-slate-200/80 overflow-hidden max-w-[140px]">
+            <div class="h-full rounded-full transition-all" :class="prodPct >= 100 ? 'bg-emerald-500' : 'bg-sky-500'" :style="{ width: `${prodPct}%` }" />
+          </div>
+          <span class="tabular-nums">{{ fa(line.progress.produced) }} از {{ fa(line.progress.to_produce) }} رول</span>
+        </div>
+        <p v-if="answer && answer.text !== 'هنوز جواب نداده'" :class="answer.tone"><span class="text-slate-400">{{ answer.who }}:</span> {{ answer.text }}</p>
         <RowAction v-if="mine" :line="line" :sign="sign" @click.stop @open="$emit('open')" @changed="$emit('changed')" />
       </div>
       <p v-if="line.note" class="col-span-full text-xs text-slate-600"><span class="text-slate-400">توضیح:</span> {{ line.note }}</p>

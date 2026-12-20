@@ -346,18 +346,18 @@ const menuByRole = computed<Item[]>(() => {
     items.push({ name: "production-dashboard", label: "داشبورد تولید", icon: "chart" });
   } else if (auth.department === "sales_org") {
     items.push(
-      { name: "sales-org-entry", label: "ورود فروش بانکی", icon: "bank" },
       { name: "sales-org-dashboard", label: "داشبورد فروش بانکی", icon: "chart" },
+      { name: "sales-org-entry", label: "ورود فروش بانکی", icon: "bank" },
     );
   } else if (auth.department === "sales_team") {
     items.push(
-      { name: "sales-entry", label: "ورود فروش همکار", icon: "store" },
       { name: "sales-dashboard", label: "داشبورد فروش همکار", icon: "chart" },
+      { name: "sales-entry", label: "ورود فروش همکار", icon: "store" },
     );
   } else if (auth.department === "sales_b2b") {
     items.push(
-      { name: "sales-b2b-entry", label: "ورود فروش B2B", icon: "building" },
       { name: "sales-b2b-dashboard", label: "داشبورد فروش B2B", icon: "chart" },
+      { name: "sales-b2b-entry", label: "ورود فروش B2B", icon: "building" },
     );
   } else if (auth.department === "finance") {
     // Two working areas of their own, grouped — six flat rows read as six
