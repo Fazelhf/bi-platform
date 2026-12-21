@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ordersApi, type Line, type Me, type SheetSummary } from "@/api/orders";
+import { useAuthStore } from "@/stores/auth";
 import { useSigning } from "@/composables/useSigning";
 import { SORTS, useOrderFilter } from "@/composables/useOrderFilter";
 import OrderFilters from "@/components/orders/OrderFilters.vue";
@@ -24,7 +25,11 @@ import { fa, isFactoryUrgent, roleTone, sheetLabel } from "@/components/orders/f
  */
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
 const me = ref<Me | null>(null);
+const factoryOnly = computed(() =>
+  !!me.value?.is_factory && !auth.me?.is_superuser && !me.value.is_ceo && !me.value.is_support,
+);
 const lines = ref<Line[]>([]);
 const drafts = ref<SheetSummary[]>([]);
 const loading = ref(true);
@@ -62,7 +67,7 @@ const isFactoryActive = (l: Line) =>
   l.stage === "execution" && !l.todo.some((t) => t !== "make") && roleTone(l, me.value).key !== "ok";
 
 const factoryStats = computed(() => {
-  if (!me.value?.is_factory) return null;
+  if (!factoryOnly.value) return null;
   const all = realLines.value;
   return {
     wait: all.filter((l) => l.todo.some((t) => t !== "make")).length,
@@ -73,7 +78,7 @@ const factoryStats = computed(() => {
 });
 
 const stageCards = computed(() => {
-  if (!me.value || me.value.is_factory) return null;
+  if (!me.value || factoryOnly.value) return null;
   const all = realLines.value;
   return [
     { key: "sales" as const, label: "منتظر تأیید مدیر فروش", count: all.filter((l) => l.stage === "sales").length, cls: "bg-violet-50 border-violet-300 hover:border-violet-500 text-violet-900", dot: "bg-violet-500", ring: "ring-violet-500" },
@@ -153,7 +158,7 @@ async function load() {
     ]);
     me.value = m;
     const all = [...ls, ...demo];
-    lines.value = m.is_factory ? all.filter(forFactory) : all;
+    lines.value = factoryOnly.value ? all.filter(forFactory) : all;
     drafts.value = [...ds, ...dds].filter((s) => !s.number);
     if (!FILTERS.some((f) => f.key === filter.value) || (filter.value === "demo" && !counts.value.demo)) filter.value = counts.value.mine ? "mine" : "open";
   } finally {
