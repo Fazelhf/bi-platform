@@ -22,13 +22,24 @@ interface ModuleDef { key: string; label: string; group: string; grantable: bool
 interface Person {
   id: number; name: string; username: string; role: string; department: string; job_title: string;
   defaults: Record<string, boolean>; overrides: Record<string, boolean>;
+  sales_scope: string; sales_scope_default: string;
   signature_image?: string; signature_active?: boolean;
 }
 
 interface RoleGroup {
   role: string; department: string; members: string[];
   rule: Record<string, boolean | "mixed">; settings: Record<string, boolean>;
+  sales_scope: string; sales_scope_rule: string;
 }
+
+const SALES_SCOPES = [
+  { value: "own", label: "فقط خودش" },
+  { value: "channel", label: "کانال فروش خودش" },
+  { value: "all", label: "کل بخش فروش" },
+] as const;
+const SCOPE_LABEL: Record<string, string> = {
+  own: "فقط خودش", channel: "کانال فروش خودش", all: "کل بخش فروش", mixed: "ترکیبی",
+};
 
 const auth = useAuthStore();
 const view = ref<"people" | "roles">("people");
@@ -148,10 +159,42 @@ async function setRole(r: RoleGroup, m: ModuleDef, value: boolean | null) {
     saving.value = null;
   }
 }
+async function setRoleSalesScope(r: RoleGroup, scope: string) {
+  saving.value = "sales_scope";
+  try {
+    const { data } = await api.put("/auth/modules/role/", {
+      role: r.role, department: r.department, sales_scope: scope,
+    });
+    roles.value = data.roles;
+    for (const u of data.users as Person[]) {
+      const p = people.value.find((x) => x.id === u.id);
+      if (p) Object.assign(p, u);
+    }
+  } catch (e: any) {
+    toast.error(e?.response?.data?.detail || "ذخیره نشد.");
+  } finally {
+    saving.value = null;
+  }
+}
+
+async function setSalesScope(p: Person, scope: string) {
+  saving.value = "sales_scope";
+  try {
+    const { data } = await api.put(`/auth/modules/${p.id}/`, { sales_scope: scope });
+    Object.assign(p, data);
+  } catch (e: any) {
+    toast.error(e?.response?.data?.detail || "ذخیره نشد.");
+  } finally {
+    saving.value = null;
+  }
+}
+
 async function resetRole(r: RoleGroup) {
   const settings = Object.fromEntries(Object.keys(r.settings).map((k) => [k, null]));
-  if (!Object.keys(settings).length) return;
-  const { data } = await api.put("/auth/modules/role/", { role: r.role, department: r.department, settings });
+  if (!Object.keys(settings).length && !r.sales_scope) return;
+  const { data } = await api.put("/auth/modules/role/", {
+    role: r.role, department: r.department, settings, ...(r.sales_scope ? { sales_scope: "" } : {}),
+  });
   roles.value = data.roles;
   for (const u of data.users as Person[]) {
     const p = people.value.find((x) => x.id === u.id);
@@ -160,7 +203,8 @@ async function resetRole(r: RoleGroup) {
 }
 
 async function resetAll(p: Person) {
-  const body = Object.fromEntries(Object.keys(p.overrides).map((k) => [k, null]));
+  const body: Record<string, any> = Object.fromEntries(Object.keys(p.overrides).map((k) => [k, null]));
+  if (p.sales_scope) body.sales_scope = "";
   if (!Object.keys(body).length) return;
   const { data } = await api.put(`/auth/modules/${p.id}/`, body);
   Object.assign(p, data);
@@ -214,10 +258,31 @@ async function resetAll(p: Person) {
             <h2 class="font-bold text-ink">{{ roleLabel(group) }}</h2>
             <p class="text-xs text-slate-400 mt-0.5 leading-6">{{ group.members.join("، ") }}</p>
           </div>
-          <button v-if="Object.keys(group.settings).length"
+          <button v-if="Object.keys(group.settings).length || group.sales_scope"
                   class="text-xs text-brand-600 hover:underline"
                   @click="resetRole(group)">برگرداندن همه به پیش‌فرض</button>
         </header>
+
+        <div class="mt-4 rounded-xl border px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+             :class="group.sales_scope ? 'border-amber-200 bg-amber-50/40' : 'border-slate-100'">
+          <div>
+            <p class="text-sm text-ink">محدوده‌ی بخش فروش (فروش و سفارش‌ها)</p>
+            <p class="text-[11px] text-slate-400">
+              <template v-if="group.sales_scope">
+                <span class="text-amber-700">تنظیم نقش</span>
+                <button class="text-slate-400 hover:text-brand-600 mr-1.5" @click="setRoleSalesScope(group, '')">(پیش‌فرض: {{ SCOPE_LABEL[group.sales_scope_rule] ?? group.sales_scope_rule }})</button>
+              </template>
+              <template v-else>پیش‌فرض: {{ SCOPE_LABEL[group.sales_scope_rule] ?? group.sales_scope_rule }}</template>
+            </p>
+          </div>
+          <div class="flex gap-1 bg-slate-100 rounded-lg p-0.5 text-xs">
+            <button v-for="opt in SALES_SCOPES" :key="opt.value"
+                    :disabled="saving === 'sales_scope'"
+                    class="px-2.5 py-1 rounded-md transition"
+                    :class="(group.sales_scope || group.sales_scope_rule) === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
+                    @click="setRoleSalesScope(group, opt.value)">{{ opt.label }}</button>
+          </div>
+        </div>
 
         <div v-for="[g, list] in grouped" :key="g" class="mt-4">
           <p class="text-[11px] font-medium text-slate-400 mb-1.5">{{ g }}</p>
@@ -289,10 +354,31 @@ async function resetAll(p: Person) {
               · {{ openCount(person).toLocaleString("fa-IR") }} بخش باز
             </p>
           </div>
-          <button v-if="changedCount(person)"
+          <button v-if="changedCount(person) || person.sales_scope"
                   class="text-xs text-brand-600 hover:underline"
                   @click="resetAll(person)">برگرداندن همه به حالت نقش</button>
         </header>
+
+        <div class="mt-4 rounded-xl border px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+             :class="person.sales_scope ? 'border-amber-200 bg-amber-50/40' : 'border-slate-100'">
+          <div>
+            <p class="text-sm text-ink">محدوده‌ی بخش فروش (فروش و سفارش‌ها)</p>
+            <p class="text-[11px] text-slate-400">
+              <template v-if="person.sales_scope">
+                <span class="text-amber-700">تنظیم دستی</span>
+                <button class="text-slate-400 hover:text-brand-600 mr-1.5" @click="setSalesScope(person, '')">(طبق نقش: {{ SCOPE_LABEL[person.sales_scope_default] ?? person.sales_scope_default }})</button>
+              </template>
+              <template v-else>طبق نقش ({{ SCOPE_LABEL[person.sales_scope_default] ?? person.sales_scope_default }})</template>
+            </p>
+          </div>
+          <div class="flex gap-1 bg-slate-100 rounded-lg p-0.5 text-xs">
+            <button v-for="opt in SALES_SCOPES" :key="opt.value"
+                    :disabled="saving === 'sales_scope'"
+                    class="px-2.5 py-1 rounded-md transition"
+                    :class="(person.sales_scope || person.sales_scope_default) === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
+                    @click="setSalesScope(person, opt.value)">{{ opt.label }}</button>
+          </div>
+        </div>
 
         <div v-if="auth.me?.is_superuser" class="py-3 border-b border-slate-100">
           <SignatureField :key="person.id" :user-id="person.id" :image="person.signature_image" :active="person.signature_active"

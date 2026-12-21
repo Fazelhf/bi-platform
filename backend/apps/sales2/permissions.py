@@ -74,3 +74,21 @@ class LedgerManage(BasePermission):
         if can_manage_ledger(request.user):
             return True
         return can_use_sales2(request.user) and request.method in ("GET", "HEAD", "OPTIONS")
+
+
+_DEPT_CHANNEL = {"sales_team": "team", "sales_org": "organizational", "sales_b2b": "b2b"}
+
+
+def scope_filter(user) -> tuple[str, int | None, str | None]:
+    """Return `(scope, employee_id, channel)` for `user` in فروش ۲."""
+    from apps.accounts.modules import sales_scope
+    from apps.sales.models import DimEmployee
+
+    scope = sales_scope(user)
+    ch = _DEPT_CHANNEL.get(getattr(user, "department", "") or "")
+    if scope == "own":
+        emp_id = DimEmployee.objects.filter(user=user).values_list("id", flat=True).first()
+        return scope, (emp_id if emp_id is not None else -1), ch
+    if scope == "channel":
+        return scope, None, ch
+    return "all", None, None

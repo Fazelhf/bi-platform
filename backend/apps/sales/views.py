@@ -116,10 +116,10 @@ def assert_channel_visible(user, channel: str) -> None:
 
 
 def channel_readable(user, channel: str) -> bool:
-    from apps.accounts.modules import CHANNEL_MODULE, allows
+    from apps.accounts.modules import CHANNEL_MODULE, allows, sales_scope
 
     owner = CHANNEL_DEPARTMENT.get(channel)
-    rule = bool(user.reads_company or (owner and user.department == owner))
+    rule = bool(user.reads_company or sales_scope(user) == "all" or (owner and user.department == owner))
     key = CHANNEL_MODULE.get(channel)
     return allows(user, key, rule) if key else rule
 
@@ -142,14 +142,12 @@ def current_jalali_year() -> int:
 def own_employee(user):
     """
     The salesperson a کارشناس account *is*, or None for anyone who works the
-    whole sheet (a department manager, the CEO, a superuser).
-
-    A rep used to open the same sheet as their manager — every colleague's
-    column, every figure — and could type into any of them. A rep's account
-    now reaches only its own column. One that is not linked to a person has
-    no column at all, which is refused rather than guessed at.
+    whole sheet (a department manager, the CEO, a superuser, or an account
+    whose `sales_scope` is set to 'channel' or 'all').
     """
-    if user.is_superuser or user.role != "operator":
+    from apps.accounts.modules import sales_scope
+
+    if user.is_superuser or sales_scope(user) != "own":
         return None
     employee = DimEmployee.objects.filter(user=user).first()
     if employee is None:

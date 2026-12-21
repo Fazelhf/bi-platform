@@ -21,7 +21,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts import modules
-from apps.accounts.models import ModuleAccess, RoleModuleAccess
+from apps.accounts.models import ModuleAccess, RoleModuleAccess, RoleSalesScope
 
 User = get_user_model()
 
@@ -43,6 +43,8 @@ def _row(u, viewer) -> dict:
         # «طبق نقش»: the role's setting where there is one, else the rule.
         "defaults": {m.key: modules.role_default(u, m.key) for m in modules.MODULES},
         "overrides": {k: v for k, v in over.items() if k in modules.BY_KEY},
+        "sales_scope": u.sales_scope,
+        "sales_scope_default": modules.role_sales_scope(u),
         # Signatures are مدیر سامانه's alone; the CEO's board does not carry them.
         **({"signature_image": u.signature_image, "signature_active": u.signature_active}
            if viewer.is_superuser else {}),
@@ -62,11 +64,14 @@ def _roles(users) -> list[dict]:
         for m in modules.MODULES:
             vals = {bool(m.default(u)) for u in members}
             rule[m.key] = vals.pop() if len(vals) == 1 else "mixed"
+        scope_vals = {modules.default_sales_scope(u) for u in members}
         out.append({
             "role": role, "department": dept,
             "members": [u.display_name_fa or u.get_username() for u in members],
             "rule": rule,
             "settings": {k: v for k, v in modules.role_settings(role, dept).items() if k in modules.BY_KEY},
+            "sales_scope": modules.role_sales_scope_setting(role, dept),
+            "sales_scope_rule": scope_vals.pop() if len(scope_vals) == 1 else "mixed",
         })
     return out
 
@@ -100,7 +105,15 @@ class ModuleUserView(APIView):
         except User.DoesNotExist:
             raise ValidationError("کاربر پیدا نشد.")
         data = request.data if isinstance(request.data, dict) else {}
+        if "sales_scope" in data:
+            scope = data["sales_scope"] or ""
+            if scope and scope not in modules.SALES_SCOPES:
+                raise ValidationError("محدوده دسترسی فروش نامعتبر است.")
+            target.sales_scope = "" if (not scope or scope == modules.role_sales_scope(target)) else scope
+            target.save(update_fields=["sales_scope"])
         for key, value in data.items():
+            if key == "sales_scope":
+                continue
             m = modules.BY_KEY.get(key)
             if m is None:
                 raise ValidationError(f"ماژول ناشناخته: {key}")
@@ -128,6 +141,17 @@ class ModuleRoleView(APIView):
         if any(u.pk == request.user.pk for u in members):
             # Closing «تنظیمات» on your own role locks you out with no way back.
             raise PermissionDenied("دسترسی نقشی را که خودتان در آن هستید نمی‌توانید عوض کنید.")
+        if "sales_scope" in data:
+            scope = data["sales_scope"] or ""
+            if scope and scope not in modules.SALES_SCOPES:
+                raise ValidationError("محدوده دسترسی فروش نامعتبر است.")
+            scope_rule = {modules.default_sales_scope(u) for u in members}
+            if not scope or scope_rule == {scope}:
+                RoleSalesScope.objects.filter(role=role, department=dept).delete()
+            else:
+                RoleSalesScope.objects.update_or_create(
+                    role=role, department=dept,
+                    defaults={"scope": scope, "updated_by": request.user})
         for key, value in (data.get("settings") or {}).items():
             m = modules.BY_KEY.get(key)
             if m is None:

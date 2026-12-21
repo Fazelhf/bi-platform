@@ -64,6 +64,8 @@ class Base(APIView):
 def visible_sheets(user, demo: bool | None = False):
     """`demo`: False = real sheets only (the default everywhere), True = the
     demo ones only, None = both (opening one sheet by its id)."""
+    from apps.accounts.modules import sales_scope
+
     qs = OrderSheet.objects.all()
     if demo is not None:
         qs = qs.filter(is_demo=demo)
@@ -72,9 +74,13 @@ def visible_sheets(user, demo: bool | None = False):
     qs = qs.filter(~Q(number="") | Q(created_by=user))
     if roles.sees_everything(user):
         return qs
-    # A salesperson sees their own sheets; a sales manager also those of the
-    # team they sign for. Nobody in sales sees another team's orders.
-    return qs.filter(Q(created_by=user) | Q(sales_manager=user))
+    scope = sales_scope(user)
+    if scope == "all":
+        return qs
+    if scope == "channel":
+        return qs.filter(Q(created_by=user) | Q(sales_manager=user) | Q(channel__in=roles.channels_for(user)))
+    # "own": only sheets this user filed (or signed as sales manager if set).
+    return qs.filter(Q(created_by=user))
 
 
 def _reach(user, sheet: OrderSheet) -> None:

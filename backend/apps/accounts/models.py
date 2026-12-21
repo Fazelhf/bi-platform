@@ -100,6 +100,17 @@ class User(AbstractUser):
         "admin panel access (explicit grant)", default=False
     )
 
+    class SalesScope(models.TextChoices):
+        OWN = "own", "فقط خودش"
+        CHANNEL = "channel", "کانال فروش خودش"
+        ALL = "all", "کل بخش فروش"
+
+    # Empty means follow the role's setting / built-in rule.
+    sales_scope = models.CharField(
+        "محدوده‌ی بخش فروش", max_length=16, blank=True, default="",
+        choices=SalesScope.choices,
+    )
+
     @property
     def is_admin_panel_user(self) -> bool:
         """Who may open the Admin Panel at all. Role alone is not enough for
@@ -195,6 +206,37 @@ class RoleModuleAccess(models.Model):
 
     def __str__(self) -> str:
         return f"{self.role}/{self.department} - {self.module} - {self.allowed}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from apps.accounts.modules import forget_roles
+
+        forget_roles()
+
+    def delete(self, *args, **kwargs):
+        out = super().delete(*args, **kwargs)
+        from apps.accounts.modules import forget_roles
+
+        forget_roles()
+        return out
+
+
+class RoleSalesScope(models.Model):
+    """Sales visibility scope ('own' | 'channel' | 'all') for a role × department."""
+
+    role = models.CharField(max_length=20)
+    department = models.CharField(max_length=20, blank=True)
+    scope = models.CharField(max_length=16, choices=User.SalesScope.choices)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["role", "department"],
+                                               name="uniq_role_dept_sales_scope")]
+
+    def __str__(self) -> str:
+        return f"{self.role}/{self.department} - {self.scope}"
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)

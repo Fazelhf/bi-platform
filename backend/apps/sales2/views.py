@@ -33,7 +33,7 @@ from apps.sales2.models import (
     SalesDocumentLine,
     Warehouse,
 )
-from apps.sales2.permissions import Sales2Access, is_system_admin
+from apps.sales2.permissions import Sales2Access, is_system_admin, scope_filter
 from apps.sales2.serializers import (
     CustomerAccountSerializer,
     DeliverySerializer,
@@ -312,6 +312,11 @@ class DocumentViewSet(viewsets.ModelViewSet):
             qs = qs.filter(doc_date__lte=_date(p["date_to"]))
         if self.action == "retrieve":
             qs = qs.prefetch_related("lines__product", "derived")
+        scope, emp_id, own_ch = scope_filter(self.request.user)
+        if scope == "own":
+            qs = qs.filter(salesperson_id=emp_id)
+        elif scope == "channel" and own_ch:
+            qs = qs.filter(channel=own_ch)
         return qs
 
     def get_serializer_class(self):
@@ -635,6 +640,11 @@ class SummaryView(APIView):
         from apps.sales2 import owed
 
         docs = SalesDocument.objects.filter(status=Status.ISSUED)
+        scope, emp_id, own_ch = scope_filter(request.user)
+        if scope == "own":
+            docs = docs.filter(salesperson_id=emp_id)
+        elif scope == "channel" and own_ch:
+            docs = docs.filter(channel=own_ch)
         # Sales figures leave out فروش سوری and فی ما بین, as every report does.
         month = docs.counted().filter(doc_date__gte=month_start, doc_date__lte=today)
         inv_m = month.filter(kind=Kind.INVOICE)
@@ -771,10 +781,16 @@ class ReceivablesWipeView(APIView):
         return Response({"removed": removed, **wipe.counts()})
 
 
-def _sales_lines(params):
+def _sales_lines(params, user=None):
     qs = SalesDocumentLine.objects.filter(
         document__status=Status.ISSUED, document__kind__in=(Kind.INVOICE, Kind.RETURN)
     ).select_related("document__customer", "document__salesperson", "product")
+    if user is not None:
+        scope, emp_id, own_ch = scope_filter(user)
+        if scope == "own":
+            qs = qs.filter(document__salesperson_id=emp_id)
+        elif scope == "channel" and own_ch:
+            qs = qs.filter(document__channel=own_ch)
     if params.get("date_from"):
         qs = qs.filter(document__doc_date__gte=_date(params["date_from"]))
     if params.get("date_to"):
@@ -810,7 +826,7 @@ class SalesListView(APIView):
     permission_classes = [Sales2Access]
 
     def get(self, request):
-        rows = [_line_row(ln) for ln in _sales_lines(request.query_params)]
+        rows = [_line_row(ln) for ln in _sales_lines(request.query_params, user=request.user)]
         totals = {k: str(sum(Decimal(r[k]) for r in rows))
                   for k in ("net_rial", "vat_rial", "total_rial", "cost_rial", "profit_rial")}
         by_person: dict[str, Decimal] = {}
@@ -833,7 +849,7 @@ class SalesListExportView(APIView):
 
         from apps.core.export import RIAL_FMT, _sheet, _write_table
 
-        rows = [_line_row(ln) for ln in _sales_lines(request.query_params)]
+        rows = [_line_row(ln) for ln in _sales_lines(request.query_params, user=request.user)]
         wb = Workbook()
         ws = _sheet(wb, "لیست فروش", first=True)
         headers = ["نوع", "شماره", "تاریخ", "مشتری", "فروشنده", "کالا", "واحد", "مقدار",

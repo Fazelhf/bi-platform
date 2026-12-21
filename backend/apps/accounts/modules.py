@@ -63,7 +63,7 @@ def _reads(u) -> bool:
 
 
 def _channel(dept):
-    return lambda u: _authed(u) and (u.reads_company or u.department == dept)
+    return lambda u: _authed(u) and (u.reads_company or sales_scope(u) == "all" or u.department == dept)
 
 
 def _production(u) -> bool:
@@ -358,3 +358,41 @@ def closed_by_path(user, path: str) -> Module | None:
 def can_manage(user) -> bool:
     """Who sets the switches: the CEO and the system's administrators."""
     return _authed(user) and (user.is_superuser or user.role in {"executive", "admin"})
+
+
+SALES_SCOPES = ("own", "channel", "all")
+
+
+def default_sales_scope(user) -> str:
+    """Built-in sales visibility when neither the role nor the person has a
+    setting: executives / reads_company / superuser -> 'all', operator -> 'own',
+    everyone else -> 'channel'."""
+    if not _authed(user):
+        return "own"
+    if user.is_superuser or user.reads_company or user.role == "executive":
+        return "all"
+    if user.role == "operator":
+        return "own"
+    return "channel"
+
+
+def role_sales_scope_setting(role: str, department: str) -> str:
+    from apps.accounts.models import RoleSalesScope
+
+    return (RoleSalesScope.objects.filter(role=role, department=department)
+            .values_list("scope", flat=True).first() or "")
+
+
+def role_sales_scope(user) -> str:
+    if not _authed(user):
+        return "own"
+    return role_sales_scope_setting(user.role, user.department or "") or default_sales_scope(user)
+
+
+def sales_scope(user) -> str:
+    """Effective sales visibility for `user`: 'own' | 'channel' | 'all'."""
+    if not _authed(user):
+        return "own"
+    if user.is_superuser:
+        return "all"
+    return getattr(user, "sales_scope", "") or role_sales_scope(user)

@@ -110,7 +110,13 @@ def analytics_scope(request):
         v = request.query_params.get(key, "")
         return int(v) if v.isdigit() else None
 
-    return analytics.Range(*frm, *to), channel, num("rep"), num("province")
+    from apps.sales2.permissions import scope_filter
+
+    scope, emp_id, own_ch = scope_filter(request.user)
+    rep = emp_id if scope == "own" else num("rep")
+    if scope in ("own", "channel") and own_ch:
+        channel = own_ch
+    return analytics.Range(*frm, *to), channel, rep, num("province")
 
 
 class AnalyticsView(APIView):

@@ -59,6 +59,11 @@ def _has_access(user, access: str, request=None) -> bool:
         return False
     if access == "crm":
         return _crm_unlocked(user, request)
+    if access in {"sales_team", "sales_org", "sales_b2b"}:
+        from apps.accounts.modules import sales_scope
+
+        if sales_scope(user) == "all":
+            return True
     # "finance" / "commercial" — the owning department, matching the router.
     return user.department == access
 
