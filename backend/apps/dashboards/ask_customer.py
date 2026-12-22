@@ -168,6 +168,19 @@ def answer(customer_id: int, ctx, question: str) -> dict:
     overdue_sum = sum((a for _, a in overdue), ZERO)
     oldest = max(((today - d.due_date).days for d, _ in overdue), default=0)
 
+    # Whoever reads مطالبات is told آرپا's own balance, the figure of that page.
+    from apps.dashboards import insights_ops as ops, insights_receivables as rec
+
+    ledger_old = None
+    if ctx.channels is None and rec.can_read(ctx.user) and rec.has_ledger():
+        from apps.sales2.owed import snapshot
+
+        snap = snapshot(today)
+        owed = snap["by_customer"].get(customer_id, ZERO)
+        ledger_old = min(snap["old_by_customer"].get(customer_id, ZERO), max(owed, ZERO))
+        if owed <= 0:
+            overdue, overdue_sum, oldest = [], ZERO, 0
+
     # What they buy (last 12 months) and who sells to them.
     lines = SalesDocumentLine.objects.filter(document__in=inv.filter(doc_date__gte=y_start.replace(year=y_start.year - 1)))
     fams: Counter = Counter()
@@ -181,7 +194,10 @@ def answer(customer_id: int, ctx, question: str) -> dict:
     values = {"y": V(year, "rial"), "m": V(month, "rial"), "n": V(n_year), "o": V(owed, "rial"),
               "od": V(overdue_sum, "rial"), "r": V(returns_year, "rial")}
     asks_debt = re.search(r"(بده|مطالبات|معوق|طلب|مانده|وصول|تسویه|چک)", question)
+    values["ol"] = V(ledger_old, "rial")
     debt = ("چیزی بدهکار نیست." if owed <= 0 else
+            "طبق دفتر آرپا {o} بدهکار است" + (" که {ol} آن بیش از سه ماه مانده." if ledger_old else
+                                              " و بدهی بیش از سه ماه ندارد.") if ledger_old is not None else
             "{o} بدهکار است" + (f" که {{od}} آن از سررسید گذشته (قدیمی‌ترین {oldest} روز)." if overdue_sum
                                 else " و هیچ‌کدام هنوز سررسید نشده."))
     buys = (f"از اول {jy} تا پایان {ctx.period.label} {{y}} خرید کرده ({{n}} فاکتور)؛ در {ctx.period.label} {{m}}."
@@ -205,6 +221,14 @@ def answer(customer_id: int, ctx, question: str) -> dict:
         bullets.append({"tone": "bad", "values": {"a": V(overdue_sum, "rial")},
                         "text": "پیگیری وصول {a} سررسیدگذشته.",
                         "action": "کارشناس مشتری همین هفته برای تسویه یا چک تماس بگیرد."})
+
+    if ops.can_read_orders(ctx.user):
+        waiting = ops.open_rows(ops.order_lines(ctx.user).filter(customer_id=customer_id))
+        if waiting:
+            late = sum(1 for r in waiting if r["late"])
+            bullets.append({"tone": "warn" if late else "info",
+                            "values": {"n": V(len(waiting)), "r": V(sum(r["line"].rolls for r in waiting)), "l": V(late)},
+                            "text": "{n} ردیف سفارش باز دارد ({r} رول)" + ("؛ {l} ردیف از موعدش گذشته." if late else ".")})
 
     left_of = {o.pk: a for o, a in open_}
 

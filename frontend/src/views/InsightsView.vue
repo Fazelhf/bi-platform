@@ -6,6 +6,7 @@ import { apiError } from "@/components/crm/formError";
 import Skeleton from "@/components/Skeleton.vue";
 import { useAuthStore } from "@/stores/auth";
 import ManagementReport from "@/components/insights/ManagementReport.vue";
+import InsightTable from "@/components/insights/InsightTable.vue";
 
 /**
  * تحلیل هوشمند — a written reading of the month, and a box to ask questions.
@@ -21,12 +22,16 @@ interface Finding {
   tone: "good" | "bad" | "warn" | "info"; text: string; values: Record<string, Num>;
   /** The next step a manager would take on it, when there is an obvious one. */
   action?: string; section?: string;
+  /** A question the box answers with the rows behind this sentence. */
+  ask?: string;
 }
 interface Section {
   key: string; label: string; note?: string;
   stats: { label: string; value: Num; change?: Num }[];
   findings: Finding[];
   table?: { label: string; now: Num; before: Num; change: Num; higher_is_good: boolean }[];
+  /** The rows behind the section: late orders, debtors, the queue … */
+  lists?: { title: string; columns: string[]; rows: (string | Num)[][] }[];
 }
 interface Answer {
   ok: boolean; understood?: string; answer: string; values: Record<string, Num>;
@@ -68,6 +73,9 @@ const conversation = ref<Record<string, unknown> | null>(null);
 
 /** Sent by the server, from the sections this viewer may read. */
 const examples = ref<string[]>([]);
+/** The same, by subject; «پیشنهاد امروز» comes first, from this month's own findings. */
+const groups = ref<{ key: string; label: string; questions: string[] }[]>([]);
+const group = ref("");
 
 function fmt(n: Num | null | undefined): string {
   if (!n || n.v === null || n.v === undefined) return "—";
@@ -115,6 +123,8 @@ async function load() {
     actions.value = data.actions ?? [];
     comparedTo.value = data.compared_to;
     examples.value = data.examples ?? [];
+    groups.value = data.example_groups ?? [];
+    if (!groups.value.some((g) => g.key === group.value)) group.value = groups.value[0]?.key ?? "";
     periodLabel.value = data.period?.label ?? "";
     if (data.period && period.value !== data.period.id) period.value = data.period.id;
   } catch (e) {
@@ -122,6 +132,14 @@ async function load() {
   } finally {
     loading.value = false;
   }
+}
+
+const box = ref<HTMLElement | null>(null);
+/** «ببین» beside a finding: its question, on its own, with the answer in view. */
+async function dig(q: string) {
+  conversation.value = null;
+  box.value?.scrollIntoView({ behavior: "smooth", block: "start" });
+  await ask(q);
 }
 
 async function ask(text?: string) {
@@ -176,10 +194,9 @@ async function loadLog() {
   }
 }
 
-const chips = computed(() => {
-  const last = thread.value[0]?.a.suggestions;
-  return last?.length ? last : examples.value;
-});
+/** The last answer's own follow-ups; the starting questions are under the subjects. */
+const followUps = computed(() => (conversation.value || thread.value.length ? thread.value[0]?.a.suggestions ?? [] : []));
+const starters = computed(() => groups.value.find((g) => g.key === group.value)?.questions ?? examples.value);
 
 const periodsNewestFirst = computed(() => [...periods.value].reverse());
 
@@ -244,7 +261,7 @@ function restart() {
 
     <template v-if="tab === 'analysis'">
     <!-- پرسش -->
-    <div data-tour="ins-ask" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
+    <div ref="box" data-tour="ins-ask" class="bg-surface rounded-card shadow-soft p-4 space-y-3">
       <form class="flex gap-2" @submit.prevent="ask()">
         <input
           v-model="question"
@@ -267,14 +284,32 @@ function restart() {
         <span>سؤال بعدی در ادامه‌ی همین گفتگو خوانده می‌شود.</span>
         <button class="text-brand-600 hover:underline" @click="restart">گفتگوی تازه</button>
       </p>
-      <!-- Always right under the box: the last answer's follow-ups, or the
-           starting questions before anything has been asked. -->
-      <div v-if="chips.length" data-tour="ins-chips" class="flex flex-wrap gap-1.5">
+      <!-- Right under the box: the last answer's follow-ups, then the
+           starting questions by subject. -->
+      <div v-if="followUps.length" class="flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] text-slate-400">در ادامه:</span>
         <button
-          v-for="ex in chips" :key="ex"
+          v-for="ex in followUps" :key="ex"
           class="text-xs rounded-full border border-slate-200 px-2.5 py-1 text-slate-500 hover:bg-slate-50"
           @click="ask(ex)"
         >{{ ex }}</button>
+      </div>
+      <div v-if="starters.length" data-tour="ins-chips" class="space-y-2">
+        <div v-if="groups.length > 1" class="flex flex-wrap gap-x-4 gap-y-1 text-xs" role="tablist" aria-label="موضوع سؤال">
+          <button
+            v-for="g in groups" :key="g.key" role="tab" :aria-selected="group === g.key"
+            class="pb-0.5 border-b-2"
+            :class="group === g.key ? 'border-brand-600 text-ink font-medium' : 'border-transparent text-slate-400 hover:text-slate-600'"
+            @click="group = g.key"
+          >{{ g.label }}</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="ex in starters" :key="ex"
+            class="text-xs rounded-full border border-slate-200 px-2.5 py-1 text-slate-500 hover:bg-slate-50"
+            @click="dig(ex)"
+          >{{ ex }}</button>
+        </div>
       </div>
 
       <div v-for="(item, i) in thread" :key="i" class="border-t border-slate-100 pt-3 space-y-2">
@@ -329,22 +364,7 @@ function restart() {
             <span class="mt-1 text-[10px] text-slate-400 truncate w-full text-center">{{ b.label.split(" ")[0] }}</span>
           </div>
         </div>
-        <div v-if="item.a.table?.rows.length" class="overflow-x-auto">
-          <table class="w-full text-xs">
-            <thead>
-              <tr class="text-slate-400">
-                <th v-for="c in item.a.table.columns" :key="c" class="text-right font-normal py-1 px-2">{{ c }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, r) in item.a.table.rows" :key="r" class="border-t border-slate-100">
-                <td v-for="(cell, c) in row" :key="c" class="py-1.5 px-2" :class="c ? 'text-left whitespace-nowrap' : 'text-ink'">
-                  {{ typeof cell === "string" ? cell : fmt(cell) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <InsightTable v-if="item.a.table?.rows.length" :columns="item.a.table.columns" :rows="item.a.table.rows" :fmt="fmt" />
       </div>
     </div>
 
@@ -366,6 +386,7 @@ function restart() {
                 <b v-if="pc.num" class="font-semibold text-ink">{{ pc.t }}</b>
                 <template v-else>{{ pc.t }}</template>
               </template>
+              <button v-if="f.ask" class="text-xs text-brand-600 hover:underline mr-1.5" @click="dig(f.ask)">جزئیات</button>
               <span v-if="f.action" class="block text-xs text-brand-700 leading-6">← {{ f.action }}</span>
             </span>
           </li>
@@ -407,9 +428,15 @@ function restart() {
                 <b v-if="pc.num" class="font-semibold text-ink">{{ pc.t }}</b>
                 <template v-else>{{ pc.t }}</template>
               </template>
+              <button v-if="f.ask" class="text-xs text-brand-600 hover:underline mr-1.5" @click="dig(f.ask)">جزئیات</button>
+              <span v-if="f.action" class="block text-xs text-brand-700 leading-6">← {{ f.action }}</span>
             </span>
           </li>
         </ul>
+        <details v-for="l in s.lists ?? []" :key="l.title" class="rounded-xl border border-slate-100 px-3 py-1.5">
+          <summary class="cursor-pointer text-sm text-slate-600">{{ l.title }}</summary>
+          <InsightTable class="mt-2" :columns="l.columns" :rows="l.rows" :fmt="fmt" />
+        </details>
       </div>
 
       <!-- مدیر سامانه: سؤال‌هایی که «بپرس» نفهمید -->
@@ -438,7 +465,7 @@ function restart() {
       </div>
 
       <p class="text-[11px] text-slate-400 px-1">
-        این تحلیل با قاعده‌های ثابت از روی همان عددهای داشبوردها محاسبه می‌شود و فقط ردیف‌های تاییدشده را می‌خواند.
+        این تحلیل با قاعده‌های ثابت از روی همان عددهای داشبوردها، سفارش‌ها، برنامه تولید و مطالبات محاسبه می‌شود؛ فروش و تولید فقط از ردیف‌های تاییدشده.
         هیچ داده‌ای به سرویس بیرونی فرستاده نمی‌شود.
       </p>
     </template>

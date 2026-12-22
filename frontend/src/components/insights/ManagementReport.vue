@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import InsightTable from "@/components/insights/InsightTable.vue";
 
 /**
  * گزارش مدیریتی — the same reading as the analysis tab, laid out as a report
@@ -17,6 +18,7 @@ interface Section {
   key: string; label: string; note?: string;
   stats: { label: string; value: Num; change?: Num }[];
   findings: Finding[]; table?: Row[];
+  lists?: { title: string; columns: string[]; rows: (string | Num)[][] }[];
 }
 
 const props = defineProps<{
@@ -43,7 +45,7 @@ const TONE: Record<string, { dot: string; text: string; label: string }> = {
 /** A section's notable findings: what went well or badly, not the plain facts. */
 const notable = (s: Section) => s.findings.filter((f) => f.tone !== "info").slice(0, 8);
 /** Sections that have something to report. */
-const shown = computed(() => props.sections.filter((s) => s.stats.length || s.table?.length));
+const shown = computed(() => props.sections.filter((s) => s.stats.length || s.table?.length || s.lists?.length || notable(s).length));
 
 /** Green when the move is good for the business, red when bad — a cost going up is red. */
 function changeClass(r: Row) {
@@ -163,10 +165,14 @@ const counts = computed(() => ({
           </span>
         </li>
       </ul>
+      <div v-for="l in s.lists ?? []" :key="l.title" class="break-inside-avoid">
+        <h3 class="text-xs font-semibold text-slate-500 mb-1">{{ l.title }}</h3>
+        <InsightTable :columns="l.columns" :rows="l.rows" :fmt="fmt" />
+      </div>
     </section>
 
     <footer class="text-[11px] text-slate-400 border-t border-slate-100 pt-3">
-      محاسبه‌شده با قاعده‌های ثابت از روی عددهای ثبت‌شده در سامانه؛ فقط ردیف‌های تاییدشده خوانده می‌شود و هیچ داده‌ای به سرویس بیرونی فرستاده نمی‌شود.
+      محاسبه‌شده با قاعده‌های ثابت از روی عددهای ثبت‌شده در سامانه (فروش و تولید فقط از ردیف‌های تاییدشده)؛ هیچ داده‌ای به سرویس بیرونی فرستاده نمی‌شود.
     </footer>
   </article>
 </template>

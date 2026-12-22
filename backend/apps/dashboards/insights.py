@@ -83,6 +83,8 @@ class Finding:
     weight: float = 0.0
     #: The next step a manager would take on it, when there is an obvious one.
     action: str | None = None
+    #: A question «بپرس» answers with the rows behind this sentence.
+    ask: str | None = None
     #: The section it belongs to, set by `_section` — the report groups actions by it.
     section: str = ""
 
@@ -90,6 +92,8 @@ class Finding:
         out = {"tone": self.tone, "text": self.text, "values": self.values}
         if self.action:
             out["action"] = self.action
+        if self.ask:
+            out["ask"] = self.ask
         return out
 
 
@@ -359,9 +363,10 @@ def _pace(prog: tuple[int, int], now: float, noun: str, unit: str, *,
     return None
 
 
-#: Receivables (مطالبات، سررسید گذشته، وصول به موقع) are left out of the
-#: analysis while their figures are being reconciled with آرپا. True brings
-#: every one of those findings back.
+#: The older receivables sentences, computed from the monthly sales rows and the
+#: invoices' due dates. Off: مطالبات has its own section now, read from آرپا's
+#: ledger (`insights_receivables`), and two different totals for one debt would
+#: be worse than one.
 SHOW_RECEIVABLES = False
 
 
@@ -729,8 +734,11 @@ def analyse_production(ctx: Ctx) -> dict | None:
 
     if pending:
         findings.append(pending)
+    from apps.dashboards.insights_daily import enrich
+
+    lists = enrich(ctx, findings, table)
     section = _section("production", "تولید", findings, stats)
-    section["table"] = table
+    section["table"], section["lists"] = table, lists
     return section
 
 
@@ -801,7 +809,7 @@ def _negative_run(ctx: Ctx) -> list[Finding]:
                     weight=40 + min(run * 2, 10))]
 
 
-def analyse_cross(ctx: Ctx, keys: set[str]) -> dict | None:
+def analyse_cross(ctx: Ctx, keys: set[str]) -> list[Finding]:
     """
     What only shows when two sections are read side by side. Only offered to
     someone who may read both — a production manager is not told about sales.
@@ -809,7 +817,7 @@ def analyse_cross(ctx: Ctx, keys: set[str]) -> dict | None:
     # One channel's sales against the whole factory or the whole till would
     # compare a part with a total, so this is for whoever reads every channel.
     if ctx.prev is None or _progress(ctx.period) or ctx.channels is not None:
-        return None
+        return []
     findings: list[Finding] = []
     if {"sales", "production"} <= keys:
         s_now = ctx.totals("sales", ["quantity_ton"]).get("quantity_ton", 0)
@@ -837,9 +845,7 @@ def analyse_cross(ctx: Ctx, keys: set[str]) -> dict | None:
                 WARN, "دریافت‌های نقدی ماه ({a}) کمتر از نصف فروش ({b}) است؛ "
                       "فروش بیشتر نسیه بوده یا وصولش عقب افتاده.",
                 {"a": V(cash_in, "rial"), "b": V(rev["revenue"], "rial")}, weight=30))
-    if not findings:
-        return None
-    return _section("cross", "نگاه ترکیبی", findings, [])
+    return findings
 
 
 def _rolls_made_and_sold(ctx: Ctx) -> list[Finding]:
@@ -940,6 +946,17 @@ def _examples(user, request) -> list[str]:
     return examples_for(user, request)
 
 
+def _example_groups(user, request, ranked: list[Finding]) -> list[dict]:
+    """The questions on offer, by subject — led by the ones this month's own
+    findings raise, worst first."""
+    from apps.dashboards.ask import EXAMPLE_LABELS, EXAMPLES, sections_for
+
+    raised = list(dict.fromkeys(f.ask for f in ranked if f.ask and f.tone in (BAD, WARN)))[:7]
+    groups = [{"key": "now", "label": "پیشنهاد امروز", "questions": raised}] if raised else []
+    return groups + [{"key": s, "label": EXAMPLE_LABELS[s], "questions": EXAMPLES[s]}
+                     for s in sections_for(user, request)]
+
+
 def analyse(user, period_id: int | None = None, request=None) -> dict:
     ctx = context(user, period_id, request)
     if ctx is None:
@@ -953,12 +970,20 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
         runners += [analyse_sales, analyse_invoices]
     if can_read_section(user, "production", request):
         runners.append(analyse_production)
+    from apps.dashboards import insights_ops as ops, insights_receivables as receivables
+
+    if ops.can_read_orders(user):
+        runners.append(ops.analyse_orders)
+    if ops.can_read_plan(user):
+        runners.append(ops.analyse_plan)
     if can_read_commercial(user):
         runners.append(analyse_commercial)
     from apps.dashboards.insights_crm import analyse_crm, can_read as can_read_crm
 
     if sales_channels(user, request) is not False and can_read_crm(user, request):
         runners.insert(2, analyse_crm)
+    if receivables.can_read(user):
+        runners.append(receivables.analyse_receivables)
     if can_read_section(user, "finance", request):
         runners.append(analyse_finance)
 
@@ -970,12 +995,14 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
             continue
         if section:
             sections.append(section)
+    keys = {s["key"] for s in sections if s["stats"]}
     try:
-        cross = analyse_cross(ctx, {s["key"] for s in sections if s["stats"]})
+        cross = analyse_cross(ctx, keys)
     except QueryError:
-        cross = None
-    if cross:
-        sections.append(cross)
+        cross = []
+    more, lists = ops.cross(ctx, keys)
+    if cross or more:
+        sections.append(_section("cross", "نگاه ترکیبی", cross + more, []) | {"lists": lists})
 
     ranked = [f for s in sections for f in s.pop("_ranked")]
     for s in sections:
@@ -993,6 +1020,7 @@ def analyse(user, period_id: int | None = None, request=None) -> dict:
                     if (p.jalali_year, p.jalali_month) <= today],
         "compared_to": ctx.prev.label if ctx.prev else None,
         "examples": _examples(user, request),
+        "example_groups": _example_groups(user, request, ranked),
         "sections": sections,
         "summary": [f.as_dict() for f in ranked[:5]],
         "actions": [{**f.as_dict(), "section": f.section} for f in actions[:12]],

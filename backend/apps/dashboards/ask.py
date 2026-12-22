@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass, field
 
 from apps.core.models import JALALI_MONTHS, DimPeriod
-from apps.dashboards import insights
+from apps.dashboards import ask_ops, insights
 from apps.dashboards.catalog import get_dataset
 from apps.dashboards.insights import V, change, trend_word
 from apps.dashboards.permissions import can_read_section
@@ -39,28 +39,33 @@ EXAMPLES = {
     "sales": ["گزارش بده", "چرا فروش نسبت به ماه قبل تغییر کرد؟", "کیا دیگه خرید نکردن؟",
               "۵ استان با بیشترین فروش", "مشتری‌های جدید", "پرفروش‌ترین محصولات",
               "روند فروش ۶ ماه اخیر", "مشتری‌ها چی خریدن؟", "فروش این ماه نسبت به پارسال", "سود امسال"],
-    "production": ["چرا تولید نسبت به ماه قبل تغییر کرد؟", "ضایعات هر خط تولید",
+    "production": ["چرا تولید نسبت به ماه قبل تغییر کرد؟", "تولید روزانه این ماه", "ضایعات هر خط تولید",
+                   "مقایسه شیفت روز و شب",
                    "خواب دستگاه به تفکیک خط", "روند تولید ۶ ماه اخیر", "بیشترین هزینه‌ها به تفکیک سرفصل"],
     "commercial": ["خرید این ماه به تفکیک تامین کننده", "روند خرید ۶ ماه اخیر", "بیشترین خرید به تفکیک کالا"],
     "finance": ["چرا پرداخت‌ها نسبت به ماه قبل تغییر کرد؟", "بیشترین پرداخت‌ها به تفکیک سرفصل",
                 "روند دریافت‌ها ۶ ماه اخیر"],
+    **ask_ops.EXAMPLES,
 }
+#: The order the sections are offered in, and what each is called.
+EXAMPLE_LABELS = {"sales": "فروش", "production": "تولید", "orders": "سفارش‌ها", "plan": "برنامه تولید",
+                  "receivables": "مطالبات", "commercial": "بازرگانی", "finance": "مالی"}
 #: What each section can be asked about, for the «متوجه نشدم» reply.
 SUBJECTS = {"sales": "فروش، سود، حاشیه‌ی سود، وصولی، مطالبات، تارگت، مشتری‌ها و محصولات",
             "production": "تولید، ضایعات، خواب دستگاه، هزینه‌ی تولید",
             "commercial": "خرید و تامین‌کننده‌ها",
-            "finance": "دریافت و پرداخت"}
+            "finance": "دریافت و پرداخت", **ask_ops.SUBJECTS}
 
 
 def sections_for(user, request=None) -> list[str]:
-    return [s for s in ("sales", "production", "commercial", "finance") if _allowed(user, s, request)]
+    return [s for s in EXAMPLE_LABELS if _allowed(user, s, request)]
 
 
 def examples_for(user, request=None) -> list[str]:
     """Example questions from the sections this user may read, a few from each."""
     sections = sections_for(user, request)
-    per = 6 // max(len(sections), 1)
-    return [q for s in sections for q in EXAMPLES[s][:max(per, 2)]]
+    per = max(6 // max(len(sections), 1), 1 if len(sections) > 4 else 2)
+    return [q for s in sections for q in EXAMPLES[s][:per]]
 
 
 def _has(text: str, word: str) -> bool:
@@ -554,6 +559,10 @@ def _allowed(user, section: str, request) -> bool:
         from apps.dashboards.insights_commercial import can_read
 
         return can_read(user)
+    if section in ("orders", "plan"):
+        return ask_ops.SECTION[section](user)
+    if section == "receivables":
+        return ask_ops.SECTION["owed"](user) and ask_ops.rec.has_ledger()
     return can_read_section(user, section, request)
 
 
@@ -593,6 +602,42 @@ def _swear_reply(text: str) -> str | None:
 _CUSTOMER_FOLLOWUP = re.compile(r"(بده|مطالبات|معوق|خرید|فاکتور|مانده|چی|قبلش|بعدش|ماه|تسویه|مرجوع)")
 
 
+def _whole_ledger(raw: str, text: str, dims: set[str], months) -> bool:
+    """The question is about all the debtors, or one بازاریاب's — not one customer, province or channel."""
+    from apps.dashboards import ask_customer, nlu
+
+    if _channels(text)[0] or _has(text, "استان") or "وصولی" in text:
+        return False
+    stop = dims | {nlu.clean(m) for m in months if m} | set(re.findall(r"\w+", nlu.clean(
+        " ".join(ask_ops.EXAMPLES["receivables"]) + " پیش دریافت بیشترین قدیمی")))
+    if ask_customer.find(raw, stop) is not None:
+        return False
+    # «فروش بدون بازاریاب» is a row in the salespeople's table, not a person.
+    several: list = []
+    named = _entities(re.sub("بازاریاب|کارشناس", "", text), None, several) or several
+    return not named or bool(ask_ops.marketers(text))
+
+
+def _context_for(user, text: str, period_id, request, context: dict | None):
+    """The analysis context for the month the question names — else the
+    conversation's, else the one on the picker."""
+    if context:
+        try:
+            period_id = int(context.get("period")) or period_id
+        except (TypeError, ValueError):
+            pass
+    ctx = insights.context(user, period_id, request)
+    if ctx is None:
+        return None
+    months = _months(text, ctx.period)
+    period = months[0] if months else ctx.prev if ask_ops._NEXT_MONTH.search(text) else None
+    if period is None:
+        return ctx
+    prev, last_year = insights._neighbours(period)
+    return insights.Ctx(user=ctx.user, request=ctx.request, period=period, prev=prev,
+                        last_year=last_year, channels=ctx.channels)
+
+
 def answer(user, question: str, period_id: int | None = None, request=None,
            context: dict | None = None) -> dict:
     """
@@ -618,6 +663,25 @@ def answer(user, question: str, period_id: int | None = None, request=None,
     reading = nlu.read(question, dims | ask_customer.words())
     fixes = list(dict.fromkeys(reading.fixes))
     question = reading.text
+
+    # سفارش‌ها، برنامه تولید، مطالبات: about rows and days, not a month's sum.
+    plain, slips = nlu.spell(nlu.clean(raw), dims | ask_customer.words())
+    ops_kind = ask_ops.kind_of(plain, context)
+    if ops_kind and ops_kind.startswith("owed") and not (
+            _allowed(user, "receivables", request) and _whole_ledger(raw, plain, dims, MONTHS_FA)):
+        ops_kind = None  # one customer's debt, or a reader of their own channel's only
+    if ops_kind == "both" and not ask_ops.rec.has_ledger():
+        ops_kind = "orders.place"
+    if ops_kind:
+        if not ask_ops.allowed(user, ops_kind):
+            return {"ok": False, "values": {}, "suggestions": examples,
+                    "answer": "به داده‌های این بخش دسترسی ندارید."}
+        ctx = _context_for(user, plain, period_id, request, context)
+        if ctx is not None:
+            out = ask_ops.answer(ops_kind, ctx, plain)
+            if slips:
+                out["understood"] += " · " + "، ".join(f"«{a}» را «{b}» خواندم" for a, b in slips)
+            return out
 
     # A customer by name — «پشتیبانی امید چقدر بدهکاره؟» — or a follow-up on
     # the customer the last answer was about.
@@ -690,6 +754,11 @@ def answer(user, question: str, period_id: int | None = None, request=None,
                 f"«{a}» را «{b}» خواندم" for a, b in fixes)
         return out
 
+    # «شهریور» on its own, with nothing before it to lean on: that month's report.
+    if not context and MONTH_RE.fullmatch(re.sub(r"\s*1[34]\d{2}\s*|[؟?\s]", "", question)):
+        months = _months(question, ctx.period)
+        if months:
+            return ask_talk.talk("summary", user, months[0].id, request, examples, subjects)
     p = parse(question, ctx.period, ctx.prev, context)
     if p.topic is None:
         return _not_understood(

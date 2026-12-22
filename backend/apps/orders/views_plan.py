@@ -132,6 +132,25 @@ def jobs_for(user):
     return qs
 
 
+def plan_lines(user):
+    """The factory's order rows in execution that this person may see."""
+    lines = OrderLine.objects.filter(stage=Stage.EXECUTION, sheet__is_demo=False).exclude(bought_q()) \
+        .exclude(sheet__in=roles.hidden_private(user)).select_related("sheet")
+    return lines if roles.sees_everything(user) else lines.filter(sheet__in=visible_sheets(user))
+
+
+def _unprinted(lines):
+    """Printed rows being cut, or waiting to be, that nobody has opened a print job for."""
+    has = ProductionJob.objects.filter(process=P.PRINT, line__isnull=False).exclude(status=S.CANCELLED)
+    making = ProductionJob.objects.filter(process=P.SLITTING, status__in=ProductionJob.OPEN, line__isnull=False)
+    return lines.filter(Q(print_type__contains="چاپ") | ~Q(print_text__in=["", PLAIN]), pk__in=making.values("line_id")) \
+        .exclude(pk__in=has.values("line_id"))
+
+
+def printed_without_job(user) -> list:
+    return list(_unprinted(plan_lines(user)))
+
+
 def job_brief(j: ProductionJob, led: dict | None = None) -> dict:
     led = led or planning.ledger(j)
     line = j.line if j.line_id else None
@@ -307,10 +326,7 @@ class QueueView(Base):
         new.sort(key=lambda j: (rank.get(j["priority"], 2), j["due_date"] or "9999", j["id"]))
         out = {"new": new, "rest": rest, "short": [], "orders": []}
 
-        lines = OrderLine.objects.filter(stage=Stage.EXECUTION, sheet__is_demo=False).exclude(bought_q()) \
-            .exclude(sheet__in=roles.hidden_private(user)).select_related("sheet")
-        if not roles.sees_everything(user):
-            lines = lines.filter(sheet__in=visible_sheets(user))
+        lines = plan_lines(user)
         if process == P.SLITTING:
             open_ = ProductionJob.objects.filter(process=P.SLITTING, status__in=ProductionJob.OPEN, line__isnull=False)
             for line in lines.exclude(pk__in=open_.values("line_id")):
@@ -318,10 +334,7 @@ class QueueView(Base):
                 if n:
                     out["short"].append({**self._line(line), "shortage": n})
         else:
-            has = ProductionJob.objects.filter(process=P.PRINT, line__isnull=False).exclude(status=S.CANCELLED)
-            making = ProductionJob.objects.filter(process=P.SLITTING, status__in=ProductionJob.OPEN, line__isnull=False)
-            printed = lines.filter(Q(print_type__contains="چاپ") | ~Q(print_text__in=["", PLAIN]), pk__in=making.values("line_id"))
-            out["orders"] = [self._line(x) for x in printed.exclude(pk__in=has.values("line_id"))]
+            out["orders"] = [self._line(x) for x in _unprinted(lines)]
         return Response(out)
 
     @staticmethod
