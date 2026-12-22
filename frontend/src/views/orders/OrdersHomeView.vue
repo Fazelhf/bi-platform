@@ -146,7 +146,8 @@ const open = computed(() => lines.value.find((l) => l.id === openId.value) ?? nu
 const sign = useSigning(shown, () => load());
 
 const forFactory = (l: Line) =>
-  ["execution", "done"].includes(l.stage) &&
+  // Cancelled after the factory had started: it must see that it was.
+  (["execution", "done"].includes(l.stage) || (l.stage === "cancelled" && (l.jobs ?? []).some((j) => j.has_runs || j.produced))) &&
   !l.bought &&
   (l.allocation.factory + l.allocation.produce > 0 || (l.jobs ?? []).some((j) => j.process === "slitting"));
 
@@ -173,10 +174,10 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="space-y-3 max-w-6xl">
+  <div class="space-y-3 max-w-6xl" :data-factory="factoryStats ? true : undefined">
     <!-- toolbar -->
     <div class="flex flex-wrap items-center gap-2">
-      <div class="flex gap-1 bg-surface rounded-xl shadow-soft p-1 w-full lg:w-auto overflow-x-auto no-scrollbar">
+      <div data-tour="ord-tabs" class="flex gap-1 bg-surface rounded-xl shadow-soft p-1 w-full lg:w-auto overflow-x-auto no-scrollbar">
         <button
           v-for="f in tabs" :key="f.key"
           class="rounded-lg px-3 py-1.5 text-sm whitespace-nowrap shrink-0"
@@ -189,20 +190,20 @@ onMounted(load);
           </span>
         </button>
       </div>
-      <input v-model="q" placeholder="جستجوی مشتری، شماره یا کالا" class="bg-surface shadow-soft rounded-xl px-3 py-2 text-base lg:text-sm outline-none flex-1 min-w-[160px]" />
-      <button class="bg-surface shadow-soft text-ink rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-report', query: params })">گزارش</button>
-      <button v-if="me?.can_create" class="bg-panel text-white rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-new' })">
+      <input v-model="q" data-tour="ord-search" placeholder="جستجوی مشتری، شماره یا کالا" class="bg-surface shadow-soft rounded-xl px-3 py-2 text-base lg:text-sm outline-none flex-1 min-w-[160px]" />
+      <button data-tour="ord-report" class="bg-surface shadow-soft text-ink rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-report', query: params })">گزارش</button>
+      <button v-if="me?.can_create" data-tour="ord-new" class="bg-panel text-white rounded-xl px-4 py-2 text-sm" @click="router.push({ name: 'orders-new' })">
         برگه سفارش جدید
       </button>
     </div>
 
-    <OrderFilters v-model:colored="colored" :priv="me?.sees_private" :f="by" :reps="reps" :active="active" :quick-active="!!fQuick" title="فیلتر و مرتب‌سازی" @clear="clear(); fQuick = ''">
+    <OrderFilters v-model:colored="colored" data-tour="ord-filters" :priv="me?.sees_private" :f="by" :reps="reps" :active="active" :quick-active="!!fQuick" title="فیلتر و مرتب‌سازی" @clear="clear(); fQuick = ''">
       <select v-model="sort" class="sel" aria-label="مرتب‌سازی">
         <option v-for="s in SORTS" :key="s.key" :value="s.key">مرتب: {{ s.label }}</option>
       </select>
       <template v-if="!loading && (factoryStats || stageCards)" #cards>
         <!-- factory manager 4-card status strip -->
-        <div v-if="factoryStats" class="space-y-1.5">
+        <div v-if="factoryStats" data-tour="ord-cards-factory" class="space-y-1.5">
           <div v-if="fQuick" class="flex items-center justify-end">
             <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 text-xs font-medium" @click="fQuick = ''">
               <span>حذف فیلتر</span>
@@ -222,7 +223,7 @@ onMounted(load);
                 <span v-else class="w-2.5 h-2.5 rounded-full bg-amber-500" :class="factoryStats.wait ? 'animate-pulse' : ''" />
               </div>
               <p class="text-2xl font-extrabold text-amber-900 mt-1 tabular-nums">{{ fa(factoryStats.wait) }}</p>
-              <p class="text-[11px] text-amber-700/80 mt-0.5">اعلام موجودی یا ارسال بار</p>
+              <p class="text-[11px] text-amber-700/80 mt-0.5">برنامه‌ریزی یا ارسال بار</p>
             </button>
 
             <button
@@ -262,7 +263,7 @@ onMounted(load);
               @click="toggleQuick('urgent')"
             >
               <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-rose-800">فوری / تاخیری</span>
+                <span class="text-xs font-bold text-rose-800">فوری / تأخیری</span>
                 <span v-if="fQuick === 'urgent'" class="w-5 h-5 rounded-full bg-rose-600 text-white text-xs flex items-center justify-center leading-none" aria-label="حذف فیلتر">×</span>
                 <span v-else class="w-2.5 h-2.5 rounded-full bg-rose-500" />
               </div>
@@ -273,7 +274,7 @@ onMounted(load);
         </div>
 
         <!-- stage-based status strip for specialists & other managers -->
-        <div v-else-if="stageCards" class="space-y-1.5">
+        <div v-else-if="stageCards" data-tour="ord-cards" class="space-y-1.5">
           <div v-if="fQuick" class="flex items-center justify-end">
             <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 text-xs font-medium" @click="fQuick = ''">
               <span>حذف فیلتر</span>
@@ -328,14 +329,15 @@ onMounted(load);
       </section>
       <section v-for="(g, i) in asTable ? [] : groups" :key="g.id" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <button
+          data-tour="ord-group"
           class="w-full flex items-center gap-3 px-4 py-2 text-xs text-slate-500 hover:text-ink"
-          :class="colored ? (g.rows.some((r) => r.todo.some((t) => t !== 'make')) ? 'bg-amber-50/90 border-b border-amber-200/70' : g.rows.every((r) => roleTone(r, me).key === 'ok') ? 'bg-emerald-50/80 border-b border-emerald-200/70' : 'bg-slate-50') : 'bg-slate-50'"
+          :class="colored ? (g.rows.some((r) => r.todo.some((t) => t !== 'make')) ? 'bg-amber-50/90 border-b border-amber-200/70' : g.rows.every((r) => r.stage === 'done') ? 'bg-emerald-50/80 border-b border-emerald-200/70' : 'bg-slate-50') : 'bg-slate-50'"
           @click="router.push({ name: 'orders-sheet', params: { id: g.id } })"
         >
           <span class="font-bold text-sm" :class="g.demo ? 'text-violet-700' : 'text-ink'">{{ sheetLabel(g.number, g.demo) }}</span>
           <span class="truncate">{{ g.rows[0].created_by_name }} · {{ g.rows[0].channel_label }}</span>
           <span v-if="colored && g.rows.some((r) => r.todo.some((t) => t !== 'make'))" class="rounded-full bg-amber-500 text-white px-2 py-0.5 text-[11px] font-bold">منتظر شما</span>
-          <span v-else-if="colored && g.rows.every((r) => roleTone(r, me).key === 'ok')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">تکمیل‌شده ✓</span>
+          <span v-else-if="colored && g.rows.every((r) => r.stage === 'done')" class="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[11px] font-bold">تکمیل‌شده ✓</span>
           <span class="flex-1" />
           <span class="whitespace-nowrap">باز کردن برگه</span>
         </button>

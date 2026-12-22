@@ -77,10 +77,12 @@ def visible_sheets(user, demo: bool | None = False):
     scope = sales_scope(user)
     if scope == "all":
         return qs
+    # Whatever the scope: what they filed, and what waits for their signature
+    # as مدیر فروش — a sheet they must sign cannot be one they cannot open.
+    mine = Q(created_by=user) | Q(sales_manager=user)
     if scope == "channel":
-        return qs.filter(Q(created_by=user) | Q(sales_manager=user) | Q(channel__in=roles.channels_for(user)))
-    # "own": only sheets this user filed (or signed as sales manager if set).
-    return qs.filter(Q(created_by=user))
+        mine |= Q(channel__in=roles.own_channels(user))
+    return qs.filter(mine)
 
 
 def _reach(user, sheet: OrderSheet) -> None:
@@ -128,7 +130,7 @@ def job_dict(j: ProductionJob, with_line=False) -> dict:
         "machine_name": str(first.machine) if first else "",
         "planned_date": _d(until), "sequence": first.sequence if first else 0,
         "started_at": _d(j.started_at), "finished_at": _d(j.finished_at),
-        "note": j.note, "produced": sum(o.qty for o in outputs),
+        "note": j.note, "produced": sum(o.qty for o in outputs), "has_runs": bool(runs),
         "outputs": [
             {"id": o.id, "date": _d(o.date), "qty": o.qty, "shift": planning.shift_label(o.shift), "note": o.note,
              "by": planning.name_of(o.created_by)}
@@ -177,7 +179,7 @@ def dispatch_dict(d: Dispatch, with_line=False, hats: roles.Hats | None = None, 
 
 def line_brief(l: OrderLine) -> dict:
     return {
-        "id": l.id, "bought": l.bought, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "is_demo": l.sheet.is_demo, "row": l.row,
+        "id": l.id, "bought": l.bought, "on_plan": l.on_plan, "sheet": l.sheet_id, "sheet_number": l.sheet.number, "is_demo": l.sheet.is_demo, "row": l.row,
         "spec": l.spec, "title": l.title, "other_size": l.other_size, "product_label": l.product_label, "rolls": l.rolls,
         "customer_name": l.customer_name, "marketer_name": l.marketer_name,
         "priority": l.priority, "priority_label": l.get_priority_display(),
@@ -197,26 +199,97 @@ def ready_by(l: OrderLine) -> date | None:
                 for x in (j.planned_date, *(r.date for r in j.runs.all())) if x), default=None)
 
 
-def track_label(l: OrderLine, p: dict) -> str:
+def parts(l: OrderLine) -> list[dict]:
+    """
+    What is still to be made (or, bought in, to arrive), part by part: how
+    many, and by when — «۲٬۰۰۰ تا ۲۹ آذر، ۸۰۰ تا ۳۰ آذر», never the whole on the
+    last day.
+
+    Each نوبت that has not been recorded is a part of its target. What no
+    نوبت covers is `planned: False`: it has the promised
+    date if that is not before the last of them, and otherwise no date at all
+    — which is said, not guessed.
+    """
+    job = next((j for j in l.jobs.all() if j.process == ProductionJob.Process.SLITTING
+                and j.status in ProductionJob.OPEN), None)
+    if l.stage != Stage.EXECUTION or job is None or job.status == ProductionJob.Status.QUEUED:
+        return []
+    today = timezone.localdate()
+    made = Tally()
+    for o in job.outputs.all():
+        if not o.voided_at:
+            made[o.run_id] += o.qty
+    left = max(job.qty - sum(made.values()), 0)
+    # A past نوبت with a figure is over, even if it fell short of its target.
+    runs = [r for r in job.runs.all() if r.date >= today or not made[r.pk]]
+    out = []
+
+    def add(qty, day, night=False, planned=True):
+        nonlocal left
+        qty = min(qty, left)
+        if qty <= 0:
+            return
+        left -= qty
+        same = next((p for p in out if (p["date"], p["night"], p["planned"]) == (day, night, planned)), None)
+        if same:
+            same["qty"] += qty
+        else:
+            out.append({"qty": qty, "date": day, "night": night, "planned": planned})
+
+    whole = [r for r in runs if not r.target_qty]
+    for r in runs:
+        if r.target_qty:
+            add(r.target_qty - made[r.pk], r.date, r.shift == "night")
+    if whole:  # no target: whatever is left, by the last of them
+        add(left, whole[-1].date, whole[-1].shift == "night")
+    last = max((p["date"] for p in out), default=None)
+    promised = job.planned_date
+    add(left, promised if promised and (last is None or promised >= last) else None,
+        planned=not l.on_plan)
+    out.sort(key=lambda p: (p["date"] is None, p["date"] or today, p["night"]))
+    for p in out:
+        # The day itself is not late, and a night shift ends the next morning.
+        p["late"] = bool(p["date"]) and p["date"] + timedelta(days=int(p["night"])) < today
+    return out
+
+
+def track_label(l: OrderLine, p: dict, todo_parts: list[dict] | None = None) -> str:
     """One phrase for where an approved row is: what anyone asks first."""
     if l.stage != Stage.EXECUTION:
         return l.get_stage_display()
     jobs = [j for j in l.jobs.all() if j.process == ProductionJob.Process.SLITTING]
     open_jobs = [j for j in jobs if j.status in ProductionJob.OPEN]
     ready = [d for d in l.dispatches.all() if d.status == Dispatch.Status.READY]
-    if any(j.status == ProductionJob.Status.QUEUED for j in open_jobs):
-        return "منتظر تأمین پشتیبانی" if l.bought else "منتظر پاسخ کارخانه"
-    if any(d.release == Dispatch.Release.WAITING for d in ready):
-        return "آماده؛ منتظر تأیید مدیر فروش"
+    waiting = sum(d.qty for d in ready if d.release == Dispatch.Release.WAITING)
+    # No نوبت yet, whatever was promised.
+    unplanned = sum(j.qty for j in open_jobs if not j.runs.all()) if l.on_plan and not p["produced"] else 0
+    if unplanned:
+        return (f"{waiting} رول آماده؛ منتظر تأیید مدیر فروش · {unplanned} رول دیگر بدون برنامه" if waiting
+                else "منتظر برنامه‌ریزی کارخانه")
+    if any(j.status == ProductionJob.Status.QUEUED for j in open_jobs) and not l.on_plan:
+        return "پشتیبانی هنوز سفارش نداده" if l.bought else "منتظر پاسخ کارخانه"
+    coming = parts(l) if todo_parts is None else todo_parts
+    left = sum(x["qty"] for x in coming)
+    if waiting:
+        if left:  # one part is ready; the row is not
+            return f"{waiting} رول آماده؛ منتظر تأیید مدیر فروش · {left} رول دیگر مانده"
+        got = l.bought and any(d.from_production for d in ready)
+        return ("تأمین شد، " if got else "") + "آماده؛ منتظر تأیید مدیر فروش"
+    days = [x["date"] for x in coming]
     if l.bought and open_jobs:
-        days = [j.planned_date for j in open_jobs if j.planned_date]
         got = f" ({p['produced']} از {p['to_produce']} رسیده)" if p["produced"] else ""
-        return f"تأمین تا {workflow.jdate(max(days))}{got}" if days else f"در حال تأمین{got}"
-    if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs):
+        return (f"سفارش داده شد؛ می‌رسد تا {workflow.jdate(max(days))}{got}" if days and all(days)
+                else f"سفارش داده شد؛ زمان رسیدن معلوم نیست{got}")
+    if any(j.status == ProductionJob.Status.RUNNING for j in open_jobs) and left:
         return f"در حال تولید ({p['produced']} از {p['to_produce']})"
-    if open_jobs:
-        by = ready_by(l)
-        return f"تولید تا {workflow.jdate(by)}" if by else "در برنامه تولید"
+    if open_jobs and left:
+        if not days or not any(days):
+            return "در برنامه تولید"
+        if not all(x["planned"] for x in coming):
+            planned = sum(x["qty"] for x in coming if x["planned"])
+            return "منتظر برنامه‌ریزی کارخانه" if not planned else f"فقط {planned} از {left} رول برنامه‌ریزی شده"
+        by = workflow.jdate(max(days))
+        return f"تولید تا {by}" if len(coming) == 1 else f"تولید در {len(coming)} پارت، آخری تا {by}"
     short = workflow.shortage(l)
     if short:
         return f"کسری {'تأمین' if l.bought else 'تولید'} ({short} رول)"
@@ -231,7 +304,7 @@ def track_label(l: OrderLine, p: dict) -> str:
 
 def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) -> dict:
     hats = hats or roles.Hats(user)
-    p = l.progress()
+    p, coming = l.progress(), parts(l)
     out = {
         **line_brief(l),
         "product": l.product_id, "item": l.item, "item_label": l.get_item_display(),
@@ -241,7 +314,8 @@ def line_dict(l: OrderLine, user, detail=False, hats: roles.Hats | None = None) 
         "customer": l.customer_id, "marketer": l.marketer_id, "settlement": l.settlement,
         "note": l.note, "stage_since": _d(l.stage_since),
         "allocation": {"factory": l.qty_factory, "tehran": l.qty_tehran, "produce": l.qty_produce},
-        "progress": p, "track_label": track_label(l, p), "shortage": workflow.shortage(l),
+        "progress": p, "track_label": track_label(l, p, coming), "shortage": workflow.shortage(l),
+        "parts": [{**x, "date": _d(x["date"])} for x in coming],
         "ready_by": _d(ready_by(l)), "qty_waived": l.qty_waived,
         "waiting_for": hats.signers(l) if l.stage in REVIEW_STAGES else [],
         "my_role": workflow.acting_role(user, l) if l.stage in REVIEW_STAGES else None,
@@ -743,11 +817,14 @@ class DecideView(Base):
 
 
 class LineProducedView(Base):
-    """POST {qty, date?, note?} — کارخانه: «تولید شد», on the row, without
-    برنامه تولید; پشتیبانی: «رسید», for a label or a ribbon."""
+    """POST {qty, date?, note?} — پشتیبانی: «رسید», for a label or a ribbon.
+    What the factory makes is recorded in one place only: برنامه تولید (a demo
+    row is not on it, so it is recorded here)."""
 
     def post(self, request, pk):
         line = _get_line(request, pk)
+        if line.on_plan:
+            raise ValidationError("تولید رول در «برنامه تولید» ثبت می‌شود، نه روی سفارش.")
         try:
             qty = int(request.data.get("qty") or 0)
         except (TypeError, ValueError):
@@ -778,7 +855,7 @@ class LineShortageView(Base):
 
 
 class LineSupplyView(Base):
-    """POST {stock, date?} — کارخانه: how many are in its store, and by when the rest is made."""
+    """POST {stock, date?} — کارخانه: how many are in its store. `date` is for what is bought in."""
 
     def post(self, request, pk):
         line = _get_line(request, pk)

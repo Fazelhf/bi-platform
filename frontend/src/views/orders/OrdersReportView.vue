@@ -80,12 +80,12 @@ async function excel() {
       <h2 class="font-bold text-ink">گزارش سفارش‌ها</h2>
       <span v-if="data" class="text-sm text-slate-500">{{ fa(data.rows) }} ردیف · {{ fa(data.rolls) }} رول</span>
       <span class="flex-1" />
-      <button class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy || !data?.rows" @click="excel">{{ busy ? "در حال ساخت…" : "خروجی اکسل" }}</button>
+      <button data-tour="or-excel" class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy || !data?.rows" @click="excel">{{ busy ? "در حال ساخت…" : "خروجی اکسل" }}</button>
     </div>
 
-    <OrderFilters :priv="data?.sees_private" :f="f" :reps="data?.rep_names ?? []" :active="active" @clear="clear" />
+    <OrderFilters data-tour="or-filters" :priv="data?.sees_private" :f="f" :reps="data?.rep_names ?? []" :active="active" @clear="clear" />
 
-    <div class="flex gap-1 bg-surface rounded-xl shadow-soft p-1 w-full lg:w-fit overflow-x-auto no-scrollbar">
+    <div data-tour="or-tabs" class="flex gap-1 bg-surface rounded-xl shadow-soft p-1 w-full lg:w-fit overflow-x-auto no-scrollbar">
       <button v-for="t in TABS" :key="t.key" class="rounded-lg px-3 py-1.5 text-sm whitespace-nowrap" :class="tab === t.key ? 'bg-panel text-white' : 'text-slate-600 hover:bg-slate-100'" @click="tab = t.key">
         {{ t.label }}<span v-if="t.key === 'back' && data?.back.length" class="text-xs mr-1 opacity-70">{{ fa(data.back.length) }}</span>
       </button>
@@ -95,7 +95,7 @@ async function excel() {
     <Skeleton v-else-if="!data" class="h-40 rounded-card" />
     <p v-else-if="!data.rows" class="bg-surface rounded-card shadow-soft px-4 py-6 text-sm text-slate-500">با این فیلتر ردیفی نیست.</p>
 
-    <div v-else class="bg-surface rounded-card shadow-soft overflow-x-auto text-sm">
+    <div v-else data-tour="or-table" class="bg-surface rounded-card shadow-soft overflow-x-auto text-sm">
       <table v-if="tab === 'reps'" class="rep">
         <thead><tr><th>کارشناس</th><th v-for="c in COLS" :key="c.key">{{ c.label }}</th><th title="میانگین، از ارسال تا امضای مدیرعامل">روز تا امضا</th></tr></thead>
         <tbody>

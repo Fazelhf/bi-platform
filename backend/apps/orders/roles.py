@@ -146,8 +146,9 @@ def sales_manager_for(user, channel: str | None = None):
 _DEPT_CHANNEL = {"sales_team": "team", "sales_org": "organizational", "sales_b2b": "b2b"}
 
 
-def channels_for(user) -> list[str]:
-    """The sales channels this person sells in — the units' `sales_channel`."""
+def own_channels(user) -> list[str]:
+    """The sales channels this person sells in — the units' `sales_channel`.
+    Empty for someone outside sales."""
     found: list[str] = []
     for seat in _seats(user):
         unit = seat.unit
@@ -160,7 +161,13 @@ def channels_for(user) -> list[str]:
     dept = _DEPT_CHANNEL.get(user.department)
     if dept and dept not in found:
         found.append(dept)
-    return found or [c for c, _ in SalesChannel.choices]
+    return found
+
+
+def channels_for(user) -> list[str]:
+    """The channels to offer this person: their own, or every one when they
+    sell in none. For filling a form — never for deciding what they may read."""
+    return own_channels(user) or [c for c, _ in SalesChannel.choices]
 
 
 def is_in(user, people: list) -> bool:

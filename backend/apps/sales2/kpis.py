@@ -31,13 +31,17 @@ def _pct(a, b):
     return round(float(a) / float(b) * 100, 1) if b else None
 
 
-def month(jy: int, jm: int) -> dict:
+def month(jy: int, jm: int, user=None) -> dict:
     start, end = _bounds(jy, jm)
     # Same documents as `SalesDocument.objects.counted()`, with its exclusions
     # resolved once — `counted()` itself took ~30s over a month here.
     from apps.sales2.analytics import _counted
 
     issued = _counted().filter(status=Status.ISSUED)
+    if user is not None:
+        from apps.sales2.permissions import documents_q
+
+        issued = issued.filter(documents_q(user))
     inv = issued.filter(kind=Kind.INVOICE, doc_date__gte=start, doc_date__lte=end)
     net = inv.aggregate(s=Sum("net_rial"))["s"] or ZERO
 
@@ -100,15 +104,22 @@ def month(jy: int, jm: int) -> dict:
     }
 
 
-def deals_without_next_action() -> int:
+def deals_without_next_action(user=None) -> int:
     from apps.crm.models import Dataset, Deal, Task
+    from apps.sales2.permissions import scope_filter
 
     open_task = Task.objects.filter(deal=OuterRef("pk"), done_at__isnull=True)
-    return Deal.objects.filter(dataset=Dataset.REAL, status=Deal.Status.OPEN) \
-        .exclude(Exists(open_task)).count()
+    deals = Deal.objects.filter(dataset=Dataset.REAL, status=Deal.Status.OPEN)
+    _, emp, ch = scope_filter(user) if user is not None else ("all", None, None)
+    if emp:
+        deals = deals.filter(owner_id=emp)
+    if ch:
+        deals = deals.filter(customer__channel=ch)
+    return deals.exclude(Exists(open_task)).count()
 
 
-def report(jy: int, jm: int) -> dict:
+def report(jy: int, jm: int, user=None) -> dict:
+    """The two months side by side, over the documents `user` may read."""
     py, pm = (jy, jm - 1) if jm > 1 else (jy - 1, 12)
-    return {"current": month(jy, jm), "previous": month(py, pm),
-            "deals_without_next_action": deals_without_next_action()}
+    return {"current": month(jy, jm, user), "previous": month(py, pm, user),
+            "deals_without_next_action": deals_without_next_action(user)}

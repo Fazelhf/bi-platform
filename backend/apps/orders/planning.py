@@ -284,6 +284,11 @@ def add_run(job, user, date, machine, shift=Shift.DAY, sequence=0, target_qty=No
         _set_status(job, user, S.SCHEDULED, A.SCHEDULED, _where(run))
     else:
         _record(job, user, A.SCHEDULED, _where(run))
+    if job.line_id and job.process == P.SLITTING and job.runs.count() == 1:
+        # Its first نوبت: this is how فروش hears when.
+        sheet = job.line.sheet
+        notify([sheet.created_by, *releasers(sheet)], user, "approved",
+               f"برگه {sheet.number} ردیف {job.line.row}: در برنامه تولید، {_where(run)}.", sheet)
     return run
 
 
@@ -455,20 +460,20 @@ def create_without_order(user, title, qty, reason, process=P.SLITTING, **data) -
 @transaction.atomic
 def supply(line: OrderLine, user, stock: int = 0, ready_by=None) -> OrderLine:
     """
-    The factory's one answer to a signed row: «`stock` رول در انبار داریم،
-    بقیه تا `ready_by` تولید می‌شود». The stock becomes a load at once; the
-    rest carries its date (`planned_date`) — a promise, not a نوبت. Sent
-    again later, it moves the date or adds stock that turned up.
+    The factory's answer to a signed row: «`stock` رول در انبار داریم». That
+    becomes a load at once; the rest waits for its نوبت on برنامه تولید, the
+    only place that says when — a date given here would go around the plan.
+    (A demo row is not on the plan, so it does take its date here.)
 
     پشتیبانی answers the same for a label or a ribbon: how many are in hand
-    (they go out from انبار تهران), and by when the rest is bought.
+    (they go out from انبار تهران), and that the rest is ordered — with the day
+    it arrives, once the supplier has given one.
     """
     job = _row_job(line)
     _guard_job(user, job, "record")
     job = _lock(job.pk)
     _open(job)
     line = job.line
-    made = "تأمین می‌شود" if line.bought else "تولید می‌شود"
     store = Source.TEHRAN if line.bought else Source.FACTORY
     left = job.qty - job.produced
     if left <= 0:
@@ -476,8 +481,13 @@ def supply(line: OrderLine, user, stock: int = 0, ready_by=None) -> OrderLine:
     if not 0 <= stock <= left:
         raise ValidationError(f"ردیف {line.row}: موجودی انبار باید بین ۰ و {left} باشد.")
     rest = left - stock
-    if rest and not ready_by:
-        raise ValidationError(f"ردیف {line.row}: {rest} رول دیگر کی {made}؟ تاریخ را مشخص کنید.")
+    if line.on_plan and ready_by:
+        raise ValidationError(f"ردیف {line.row}: زمان تولید در «برنامه تولید» مشخص می‌شود؛ اینجا فقط موجودی انبار را ثبت کنید.")
+    if line.on_plan and not stock:
+        raise ValidationError(f"ردیف {line.row}: موجودی انبار را وارد کنید، یا در «برنامه تولید» برایش نوبت بگذارید.")
+    # A supplier's day may not be known yet; that the order is placed, is.
+    if rest and not ready_by and not line.on_plan and not line.bought:
+        raise ValidationError(f"ردیف {line.row}: {rest} رول دیگر کی تولید می‌شود؟ تاریخ را مشخص کنید.")
 
     before = audit.snapshot(job)
     said = []
@@ -488,11 +498,16 @@ def supply(line: OrderLine, user, stock: int = 0, ready_by=None) -> OrderLine:
         line.save(update_fields=["qty_factory", "qty_tehran", "qty_produce", "updated_at"])
         job.qty -= stock
         said.append(f"{stock} رول در {store.label}")
-    if rest:
+    if rest and line.on_plan:
+        said.append(f"{rest} رول دیگر منتظر برنامه تولید")
+    elif rest:
         job.planned_date = ready_by
         if job.status == S.QUEUED:
             job.status = S.SCHEDULED
-        said.append(f"{rest} رول تا {jdate(ready_by)} {made}")
+        if line.bought:
+            said.append(f"{rest} رول سفارش داده شد؛ " + (f"تا {jdate(ready_by)} می‌رسد" if ready_by else "زمان رسیدن معلوم نیست"))
+        else:
+            said.append(f"{rest} رول تا {jdate(ready_by)} تولید می‌شود")
     elif job.produced:
         job.status, job.finished_at, job.finished_by = S.DONE, timezone.now(), user
     else:

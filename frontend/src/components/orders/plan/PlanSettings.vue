@@ -53,7 +53,7 @@ function pick(e: Event) {
 
 <template>
   <div class="grid lg:grid-cols-3 gap-3 items-start text-sm">
-    <section v-for="l in LISTS" :key="l.kind" class="bg-surface rounded-card shadow-soft p-4 space-y-2">
+    <section v-for="l in LISTS" :key="l.kind" data-tour="ps-list" class="bg-surface rounded-card shadow-soft p-4 space-y-2">
       <h3 class="font-bold text-ink">{{ l.label }}</h3>
       <form class="flex gap-2" @submit.prevent="create(l.kind)">
         <input v-model="add[l.kind]" maxlength="80" class="fld flex-1 min-w-0" placeholder="نام تازه" :aria-label="`نام تازه برای ${l.label}`" />
@@ -68,7 +68,7 @@ function pick(e: Event) {
         </li>
       </ul>
     </section>
-    <section class="bg-surface rounded-card shadow-soft p-4 space-y-3 lg:col-span-2">
+    <section data-tour="ps-excel" class="bg-surface rounded-card shadow-soft p-4 space-y-3 lg:col-span-2">
       <h3 class="font-bold text-ink">ورود از اکسل برنامه تولید</h3>
       <p class="text-slate-500">همان فایل کارخانه با برگه‌ی هر ماه. دوباره دادن فایل، فقط نوبت‌های تازه را اضافه می‌کند.</p>
       <input type="file" accept=".xlsx" class="block w-full text-sm" aria-label="فایل اکسل برنامه تولید" :disabled="reading" @change="pick" />
@@ -85,7 +85,7 @@ function pick(e: Event) {
         <button v-if="!report.saved && (report.jobs || report.runs || report.updated)" class="bg-panel text-white rounded-xl px-4 py-2 disabled:opacity-50" :disabled="reading" @click="excel(true)">ثبت در سامانه</button>
       </template>
     </section>
-    <form class="bg-surface rounded-card shadow-soft p-4 space-y-3" @submit.prevent="run(() => planApi.setSettings({ ...rule }))">
+    <form data-tour="ps-over" class="bg-surface rounded-card shadow-soft p-4 space-y-3" @submit.prevent="run(() => planApi.setSettings({ ...rule }))">
       <h3 class="font-bold text-ink">تولید بیشتر از برنامه</h3>
       <label v-for="p in POLICIES" :key="p.value" class="flex items-center gap-2 py-0.5">
         <input v-model="rule.over_policy" type="radio" name="over" :value="p.value" />{{ p.label }}

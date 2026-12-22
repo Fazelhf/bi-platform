@@ -84,7 +84,7 @@ async function hold() {
 </script>
 
 <template>
-  <div v-if="kind" class="flex flex-wrap items-center gap-2 text-sm">
+  <div v-if="kind" :data-tour="`ord-act-${kind}${kind === 'supply' && line.bought ? '-bought' : ''}`" class="flex flex-wrap items-center gap-2 text-sm">
     <template v-if="kind === 'sign'">
       <template v-if="isTehranAsk(line) && sign">
         <span class="text-slate-500">انبار تهران:</span>
@@ -103,22 +103,29 @@ async function hold() {
     <button v-else-if="kind === 'revise'" class="btn bg-panel text-white" @click="emit('open')">دیدن دلیل و اصلاح</button>
 
     <template v-else-if="kind === 'supply'">
-      <span v-if="line.bought" class="text-slate-500">{{ fa(left) }} رول باید تأمین شود</span>
-      <span v-else class="text-slate-500">{{ fa(left) }} رول؛ موجود</span>
+      <span class="text-slate-500">{{ fa(left) }} رول{{ line.bought ? "، می‌رسد تا" : "؛ موجود در انبار" }}</span>
       <input v-if="!line.bought" v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp w-20" aria-label="موجودی انبار کارخانه" />
-      <template v-if="rest">
-        <span class="text-slate-500">{{ line.bought ? "تا" : "بقیه تا" }}</span>
-        <div class="w-36"><JalaliDateField v-model="f.date" /></div>
+      <!-- When rolls are made is said on برنامه تولید, by giving them a نوبت. -->
+      <template v-if="rest && !line.on_plan">
+        <span v-if="!line.bought" class="text-slate-500">بقیه تا</span>
+        <div class="w-36"><JalaliDateField v-model="f.date" :placeholder="line.bought ? 'اگر معلوم است' : undefined" /></div>
       </template>
-      <button class="btn bg-emerald-600 text-white" :disabled="busy || (!!rest && !f.date)"
-        @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) || 0, date: rest ? f.date : undefined }), 'ثبت شد')">ثبت</button>
+      <template v-if="line.on_plan">
+        <button class="btn bg-slate-100 text-ink" :disabled="busy || !f.stock" @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) }), rest ? 'موجودی ثبت شد؛ بقیه را در برنامه تولید بگذارید' : 'ثبت شد')">ثبت موجودی</button>
+        <router-link v-if="job && rest" class="btn bg-emerald-600 text-white" :to="{ name: 'orders-production', query: { job: job.id, plan: 1 } }">گذاشتن در برنامه تولید</router-link>
+      </template>
+      <button v-else class="btn bg-emerald-600 text-white" :disabled="busy || (!line.bought && !!rest && !f.date)"
+        @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) || 0, date: (rest && f.date) || undefined }), line.bought ? 'سفارش ثبت شد؛ وقتی رسید همین‌جا بزنید «رسید»' : 'ثبت شد')">{{ line.bought ? "سفارش گذاشتم" : "ثبت" }}</button>
+      <button v-if="line.bought" class="lnk" @click="emit('open')">موجود داریم</button>
     </template>
 
+    <!-- Bought in (or a demo): what the factory makes is recorded on برنامه تولید. -->
     <template v-else-if="kind === 'make'">
+      <span class="text-slate-500">{{ line.bought ? "رسیده:" : "تولید شده:" }}</span>
       <input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp w-20" :aria-label="line.bought ? 'تعداد رسیده' : 'تعداد تولیدشده'" />
       <div class="w-36"><JalaliDateField v-model="f.madeOn" :clearable="false" /></div>
       <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
-        @click="recordMade">{{ line.bought ? "رسید" : "تولید شد" }}</button>
+        @click="recordMade">{{ !line.bought ? "ثبت تولید" : f.made && Number(f.made) < left ? "این بخش رسید" : "تأمین شد، رسید" }}</button>
     </template>
 
     <template v-else-if="kind === 'shortage'">

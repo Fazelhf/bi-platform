@@ -77,7 +77,7 @@ class KpiView(APIView):
 
     def get(self, request):
         jy, jm = _month(request)
-        return Response(kpis.report(jy, jm))
+        return Response(kpis.report(jy, jm, request.user))
 
 
 def analytics_scope(request):
@@ -112,11 +112,8 @@ def analytics_scope(request):
 
     from apps.sales2.permissions import scope_filter
 
-    scope, emp_id, own_ch = scope_filter(request.user)
-    rep = emp_id if scope == "own" else num("rep")
-    if scope in ("own", "channel") and own_ch:
-        channel = own_ch
-    return analytics.Range(*frm, *to), channel, rep, num("province")
+    _, emp, own_ch = scope_filter(request.user)
+    return analytics.Range(*frm, *to), own_ch or channel, emp or num("rep"), num("province")
 
 
 class AnalyticsView(APIView):

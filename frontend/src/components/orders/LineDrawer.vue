@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { errorText, ordersApi, type Line } from "@/api/orders";
 import { prompt, toast } from "@/composables/useUi";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import LineWork from "./LineWork.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, factoryAnswer, facts, sheetLabel, itemTitle, specRest, statusText, statusTone } from "./format";
+import { fa, facts, lateText, sheetLabel, itemTitle, specRest, statusText, statusTone } from "./format";
 
 /**
  * One row beside the list: to read, not to edit — the form's fields, where
@@ -49,7 +49,6 @@ async function sendBack(e: Event) {
 }
 
 const ROLE_WORD: Record<string, string> = { factory: "انبار کارخانه", tehran: "انبار تهران" };
-const answer = computed(() => factoryAnswer(props.line));
 const roleWord = (k: string) => ROLE_WORD[k] ?? (props.line.bought ? "تأمین با پشتیبانی" : "کارخانه");
 
 const FIELD: Record<string, string> = {
@@ -92,7 +91,7 @@ const DOT: Record<string, string> = {
           <p class="text-sm font-medium" :class="statusTone(line)">
             {{ statusText(line) }}
           </p>
-          <p v-if="answer" class="text-sm" :class="answer.tone"><span class="text-slate-400">جواب {{ answer.who }}:</span> {{ answer.text }}</p>
+          <p v-if="lateText(line)" class="text-sm text-red-600">{{ lateText(line) }}</p>
         </header>
 
         <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-sm">

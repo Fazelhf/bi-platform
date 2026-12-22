@@ -16,6 +16,7 @@
  * on the page right now is skipped, so a step can be written for something
  * only some roles or some months show.
  */
+import { ORDER_FORM, ORDER_SHEET, ORDERS_HOME, ORDERS_REPORT, PRODUCTION_PLAN } from "./orders";
 import type { Tour, TourStep } from "./types";
 
 /** The robot's name. */
@@ -796,6 +797,12 @@ const PAGE_TOURS: Record<string, PageTour> = {
   "sales-b2b-entry": { title: "ورود اطلاعات فروش", steps: SALES_ENTRY },
   "production-dashboard": { title: "داشبورد تولید", steps: PRODUCTION_DASHBOARD },
   "production-entry": { title: "ورود اطلاعات تولید", steps: PRODUCTION_ENTRY },
+  "orders-home": { title: "سفارش‌ها", steps: ORDERS_HOME },
+  "orders-new": { title: "برگه سفارش", steps: ORDER_FORM },
+  "orders-edit": { title: "برگه سفارش", steps: ORDER_FORM },
+  "orders-sheet": { title: "جزئیات برگه سفارش", steps: ORDER_SHEET },
+  "orders-report": { title: "گزارش سفارش‌ها", steps: ORDERS_REPORT },
+  "orders-production": { title: "برنامه تولید", steps: PRODUCTION_PLAN },
   "office-home": { title: "میز کار", steps: OFFICE_HOME, ownShell: true },
   "office-letters": { title: "مکاتبات", steps: OFFICE_LETTERS, ownShell: true },
   "office-letter": { title: "مکاتبات", steps: OFFICE_LETTERS, ownShell: true },

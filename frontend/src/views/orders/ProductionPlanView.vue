@@ -80,7 +80,7 @@ async function load() {
 }
 async function loadOptions() {
   try {
-    const [o, m] = await Promise.all([planApi.options(), ordersApi.me()]);
+    const [o, m] = await Promise.all([planApi.options(), ordersApi.me().catch(() => null)]);
     options.value = o;
     me.value = m;
   } catch (e) { toast.error(errorText(e)); }
@@ -95,7 +95,13 @@ watch(process, (p) => {
   if (f.machine) f.machine = "";
   else load();
 });
-onMounted(() => { loadOptions(); load(); });
+onMounted(() => {
+  loadOptions();
+  load();
+  // Opened from an order's row: that job, ready to be recorded.
+  const job = Number(route.query.job);
+  if (job) opened.value = { id: job, planning: route.query.plan === "1" };
+});
 
 const printPlan = () => window.open(router.resolve({
   name: "orders-plan-print",
@@ -111,13 +117,13 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
 <template>
   <div class="space-y-3">
     <div class="flex flex-wrap items-center gap-3 text-sm">
-      <div class="flex bg-slate-100 rounded-xl p-1" role="group" aria-label="فرایند">
+      <div data-tour="pp-process" class="flex bg-slate-100 rounded-xl p-1" role="group" aria-label="فرایند">
         <button
           v-for="p in PROCESSES" :key="p.key" class="px-4 py-1.5 rounded-lg" :aria-pressed="process === p.key"
           :class="process === p.key ? 'bg-surface text-ink font-bold shadow-soft' : 'text-slate-500'" @click="process = p.key"
         >{{ p.label }}</button>
       </div>
-      <div class="flex gap-1">
+      <div data-tour="pp-tabs" class="flex gap-1">
         <button
           v-for="t in TABS" :key="t.key" class="px-3 py-1.5 rounded-xl"
           :class="tab === t.key ? 'bg-panel text-white' : 'text-slate-500 hover:text-ink'" @click="tab = t.key"
@@ -125,8 +131,8 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
       </div>
       <span class="flex-1" />
       <template v-if="tab === 'plan'">
-        <button v-if="options?.rights.manage" class="text-sky-700 px-2 py-1.5" @click="creating = { line: null }">برنامه‌ی بدون سفارش</button>
-        <button class="bg-slate-100 text-ink rounded-xl px-4 py-1.5" @click="printPlan">نسخه‌ی کاغذی</button>
+        <button v-if="options?.rights.manage" data-tour="pp-free" class="text-sky-700 px-2 py-1.5" @click="creating = { line: null }">برنامه‌ی بدون سفارش</button>
+        <button data-tour="pp-print" class="bg-slate-100 text-ink rounded-xl px-4 py-1.5" @click="printPlan">نسخه‌ی کاغذی</button>
       </template>
     </div>
 
@@ -136,7 +142,7 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
     <template v-else>
       <div class="flex flex-wrap items-center gap-2 text-sm">
         <template v-if="!f.q.trim()">
-          <div class="flex items-center bg-surface rounded-xl shadow-soft">
+          <div data-tour="pp-range" class="flex items-center bg-surface rounded-xl shadow-soft">
             <button class="px-3 py-2 text-lg leading-none text-slate-500 hover:text-ink" :aria-label="span === 'week' ? 'هفته قبل' : 'ماه قبل'" @click="move(-1)">›</button>
             <h2 class="min-w-40 text-center font-bold text-ink">{{ spanLabel(range[0], range[1]) }}</h2>
             <button class="px-3 py-2 text-lg leading-none text-slate-500 hover:text-ink" :aria-label="span === 'week' ? 'هفته بعد' : 'ماه بعد'" @click="move(1)">‹</button>
@@ -146,13 +152,13 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
             <button :aria-pressed="span === 'week'" @click="span = 'week'">هفته</button>
             <button :aria-pressed="span === 'month'" @click="span = 'month'">ماه</button>
           </div>
-          <div class="max-md:hidden"><div class="seg" role="group" aria-label="نما">
+          <div class="max-md:hidden"><div data-tour="pp-view" class="seg" role="group" aria-label="نما">
             <button :aria-pressed="view === 'board'" @click="view = 'board'">جدول</button>
             <button :aria-pressed="view === 'list'" @click="view = 'list'">فهرست</button>
           </div></div>
         </template>
         <span class="flex-1" />
-        <input v-model="f.q" type="search" class="fld w-full sm:w-52" placeholder="شماره، اندازه یا مشتری" aria-label="جست‌وجو" />
+        <input v-model="f.q" data-tour="pp-search" type="search" class="fld w-full sm:w-52" placeholder="شماره، اندازه یا مشتری" aria-label="جست‌وجو" />
         <select v-model="f.machine" class="fld" aria-label="دستگاه">
           <option value="">همه‌ی دستگاه‌ها</option>
           <option v-for="m in machines" :key="m.id" :value="String(m.id)">{{ m.name }}</option>
@@ -165,7 +171,7 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
 
       <div v-if="!grid || !queue || !options" class="space-y-2"><Skeleton v-for="i in 5" :key="i" class="h-14 rounded-card" /></div>
       <template v-else>
-        <div v-if="isFactory" class="space-y-1.5">
+        <div v-if="isFactory" data-tour="pp-cards" class="space-y-1.5">
           <div v-if="filtered" class="flex items-center justify-end text-xs">
             <button type="button" class="inline-flex items-center gap-1 rounded-full bg-slate-200/80 hover:bg-slate-300/80 text-ink px-2.5 py-0.5 font-medium"
               @click="Object.assign(f, { machine: '', shift: '', status: '', q: '' })">
@@ -233,7 +239,7 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
             </button>
           </div>
         </div>
-        <div v-else class="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+        <div v-else data-tour="pp-tallies" class="flex flex-wrap items-center gap-1 text-xs text-slate-600">
           <button
             v-for="s in tallies" :key="s.value" class="flex items-center gap-1.5 rounded-full px-3 py-1.5 hover:bg-surface"
             :class="f.status === s.value ? 'bg-surface shadow-soft text-ink font-bold' : ''" :aria-pressed="f.status === s.value"
@@ -247,16 +253,17 @@ const PROCESSES = [{ key: "slitting", label: "برش" }, { key: "print", label: 
         </div>
         <div class="grid gap-3 items-start" :class="side ? 'xl:grid-cols-[260px_minmax(0,1fr)]' : ''">
           <PlanQueue
-            v-if="side" :queue="queue" :process="process" :rights="options.rights" :factory="isFactory"
+            v-if="side" data-tour="pp-queue" :queue="queue" :process="process" :rights="options.rights" :factory="isFactory"
             @open="(id) => (opened = { id, planning: false })" @plan="(id) => (opened = { id, planning: true })"
             @print-job="(line) => (creating = { line })" @order="(id) => router.push({ name: 'orders-sheet', params: { id } })"
           />
           <div class="min-w-0">
             <PlanBoard
-              v-if="!asList" class="max-md:hidden" :rows="shown" :options="options" :process="process" :from="range[0]" :to="range[1]"
+              v-if="!asList" data-tour="pp-board" class="max-md:hidden" :rows="shown" :options="options" :process="process" :from="range[0]" :to="range[1]"
               :machine="f.machine" :shift="f.shift" :factory="isFactory" @open="(id, run) => (opened = { id, run, planning: false })" @changed="load"
             />
             <PlanGrid
+              data-tour="pp-list"
               :class="asList ? '' : 'md:hidden'" :runs="shown" :capped="grid.capped" :options="options" :process="process"
               :from="range[0]" :to="range[1]" :plain="filtered" :factory="isFactory" @open="(id) => (opened = { id, planning: false })" @changed="load"
             />

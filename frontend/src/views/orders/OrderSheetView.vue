@@ -89,7 +89,7 @@ onMounted(load);
     <p v-else-if="error" class="bg-red-50 text-red-600 text-sm rounded-xl px-3 py-2">{{ error }}</p>
 
     <template v-else-if="sheet">
-      <div class="bg-surface rounded-card shadow-soft px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+      <div data-tour="os-head" class="bg-surface rounded-card shadow-soft px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
         <button class="text-sm text-slate-500 hover:text-ink" @click="router.back()">بازگشت</button>
         <div>
           <p class="font-bold" :class="sheet.is_demo ? 'text-violet-700' : 'text-ink'">
@@ -114,7 +114,7 @@ onMounted(load);
       <p v-if="sheet.note" class="text-sm text-slate-500 px-1">{{ sheet.note }}</p>
 
       <SelectAll :sign="sign" />
-      <div class="bg-surface rounded-card shadow-soft overflow-hidden">
+      <div data-tour="os-lines" class="bg-surface rounded-card shadow-soft overflow-hidden">
         <OrderHead :ticks="sheet.lines.some(sign.canPick)" />
         <LineRow v-for="l in sheet.lines" :key="l.id" :line="l" :sign="sign" :me="me" :colored="colored" :selected="openId === l.id" @open="openId = l.id" @changed="load" />
       </div>

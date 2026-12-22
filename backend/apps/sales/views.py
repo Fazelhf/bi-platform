@@ -139,15 +139,26 @@ def current_jalali_year() -> int:
     return from_gregorian(timezone.localdate())[0]
 
 
-def own_employee(user):
+def own_employee(user, write=False):
     """
     The salesperson a کارشناس account *is*, or None for anyone who works the
-    whole sheet (a department manager, the CEO, a superuser, or an account
-    whose `sales_scope` is set to 'channel' or 'all').
+    whole sheet (a department manager, the CEO, a superuser).
+
+    A rep used to open the same sheet as their manager — every colleague's
+    column, every figure — and could type into any of them. A rep's account
+    now reaches only its own column. One that is not linked to a person has
+    no column at all, which is refused rather than guessed at.
+
+    `sales_scope` («دسترسی‌ها») widens or narrows what is *read*. With
+    `write` — the entry sheet, the Excel import, the roster — a کارشناس stays
+    on their own column however much they may see.
     """
     from apps.accounts.modules import sales_scope
 
-    if user.is_superuser or sales_scope(user) != "own":
+    if user.is_superuser:
+        return None
+    scope = sales_scope(user)
+    if scope != "own" and not (user.role == "operator" and (write or not scope)):
         return None
     employee = DimEmployee.objects.filter(user=user).first()
     if employee is None:
@@ -503,7 +514,7 @@ class SalesMonthlyViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # A کارشناس reaches their own rows only — reads and writes alike.
         qs = super().get_queryset()
-        own = own_employee(self.request.user)
+        own = own_employee(self.request.user, write=self.request.method not in SAFE_METHODS)
         return qs.filter(employee=own) if own is not None else qs
 
     def _assert_owns_channel(self, channel):
@@ -515,14 +526,14 @@ class SalesMonthlyViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         self._assert_owns_channel(serializer.validated_data.get("channel", "team"))
-        own = own_employee(self.request.user)
+        own = own_employee(self.request.user, write=True)
         if own is not None and serializer.validated_data.get("employee") != own:
             raise PermissionDenied("فقط ارقام خودتان را می‌توانید ثبت کنید.")
         instance = serializer.save()
         audit_log(self.request.user, instance, AuditLog.Action.CREATE)
 
     def perform_update(self, serializer):
-        own = own_employee(self.request.user)
+        own = own_employee(self.request.user, write=True)
         if own is not None and serializer.validated_data.get("employee", own) != own:
             raise PermissionDenied("فقط ارقام خودتان را می‌توانید ثبت کنید.")
         before = snapshot(serializer.instance)
@@ -921,8 +932,9 @@ class SalesInputView(APIView):
         # Only POST used to be checked, so another department's sheet — names,
         # figures and all — could simply be read.
         self._assert_owner(request, channel)
-        # A کارشناس reads their own column and nothing else.
-        own = own_employee(request.user)
+        # A کارشناس gets their own column and nothing else: this is the form
+        # they fill in, whatever they may read on the dashboards.
+        own = own_employee(request.user, write=True)
         # A month cut into weeks (or a week cut into days) holds no figures
         # of its own, so reading it used to return an empty sheet. It now
         # returns the roll-up of its leaves, read-only — the manager sees the
@@ -1110,7 +1122,7 @@ class SalesInputView(APIView):
                 f"اطلاعات این بخش برای هر {unit} جداگانه وارد می‌شود؛ "
                 f"یک {unit} را انتخاب کنید."
             )
-        own = own_employee(request.user)
+        own = own_employee(request.user, write=True)
         block = entry_block(request.user, period, channel, own)
         if block:
             raise ValidationError({"detail": block})
@@ -1935,7 +1947,7 @@ class RosterViewSet(viewsets.ModelViewSet):
         if u.department != CHANNEL_DEPARTMENT.get(channel):
             raise PermissionDenied("این بخش متعلق به شما نیست.")
         # Who is on the team is the manager's call, never a rep's.
-        if self.request.method not in SAFE_METHODS and own_employee(u) is not None:
+        if self.request.method not in SAFE_METHODS and own_employee(u, write=True) is not None:
             raise PermissionDenied("تغییر اعضای تیم فقط با مدیر بخش است.")
 
     def get_queryset(self):
@@ -2098,7 +2110,7 @@ class RosterViewSet(viewsets.ModelViewSet):
         """کارشناسانی که در این بخش نیستند — برای افزودن از میان افراد موجود."""
         channel = self._channel()
         self._assert_owner(channel)
-        if own_employee(request.user) is not None:
+        if own_employee(request.user, write=True) is not None:
             raise PermissionDenied("تغییر اعضای تیم فقط با مدیر بخش است.")
         taken = EmployeeChannel.objects.filter(
             channel=channel, is_active=True

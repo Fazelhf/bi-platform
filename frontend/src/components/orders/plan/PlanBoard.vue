@@ -107,7 +107,7 @@ async function drop(day: string, shift: string, machine: number) {
               <template v-else>
                 <span class="block text-xl font-bold leading-tight" :class="d.day === todayIso() ? 'text-sky-700' : 'text-ink'">{{ d.date }}</span>
                 <span class="block text-xs text-slate-500">{{ d.weekday }}</span>
-                <span v-if="factory && d.day === todayIso()" class="inline-block mt-0.5 rounded-full bg-sky-600 text-white px-1.5 py-0.2 text-[10px] font-bold">امروز</span>
+                <span v-if="factory && d.day === todayIso()" class="inline-block mt-0.5 rounded-full bg-sky-600 text-white px-1.5 py-0.5 text-[10px] font-bold">امروز</span>
               </template>
             </th>
             <td class="align-top text-center text-xs text-slate-400" :class="d.empty ? 'py-2' : 'pt-4'">
@@ -129,18 +129,18 @@ async function drop(day: string, shift: string, machine: number) {
             >
               <button
                 v-for="r in at(d.day, s, m.id)" :key="r.id" type="button" :title="about(r)" :draggable="movable(r)"
-                class="tile" :class="[tone(r), lit === r.job ? 'ring-2 ring-sky-400' : '']"
+                data-tour="pp-tile" class="tile" :class="[tone(r), lit === r.job ? 'ring-2 ring-sky-400' : '']"
                 @click="emit('open', r.job, r.id)" @mouseenter="lit = r.job" @mouseleave="lit = null" @focus="lit = r.job" @blur="lit = null"
                 @dragstart="held = r" @dragend="held = null; over = ''"
               >
                 <span class="flex items-baseline gap-1.5">
                   <b class="text-ink text-[15px] min-w-0">{{ specFa(r.j.title) }}</b>
-                  <span v-if="factory && r.j.priority !== 'normal'" class="rounded bg-rose-600 text-white px-1 text-[10px] font-bold shrink-0">فوری</span>
+                  <span v-if="factory && r.j.priority && r.j.priority !== 'normal'" class="rounded bg-rose-600 text-white px-1 text-[10px] font-bold shrink-0">{{ r.j.priority_label }}</span>
                   <span class="flex-1" />
                   <span class="text-xs text-slate-500 tabular-nums whitespace-nowrap">{{ number(r.j) }}</span>
                 </span>
                 <span v-if="r.j.qty" class="flex items-baseline gap-1 text-slate-600">
-                  <span class="tabular-nums">{{ fa(r.j.qty) }}</span><span class="text-xs text-slate-400">{{ r.j.unit }}</span>
+                  <span class="tabular-nums">{{ fa(r.target_qty || r.j.qty) }}</span><span class="text-xs text-slate-400">{{ r.target_qty && r.target_qty < r.j.qty ? `از ${fa(r.j.qty)} ` : "" }}{{ r.j.unit }}</span>
                   <span class="flex-1" />
                   <span v-if="r.actual" class="text-xs text-ink">واقعی <b>{{ fa(r.actual) }}</b></span>
                   <svg v-if="r.j.status === 'done'" class="w-3.5 h-3.5 text-green-600 self-center" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" aria-label="تولید شد"><path d="M3 8.5l3.5 3.5L13 4.5" /></svg>

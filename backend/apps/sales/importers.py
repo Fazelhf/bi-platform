@@ -95,7 +95,7 @@ class _SalesImporter(Importer):
             "params": params,
             "submit": submit,
             "status": submission_status(user, self.department, submit),
-            "own": own_employee(user),
+            "own": own_employee(user, write=True),
             "periods": {},
             "user": user,
         }

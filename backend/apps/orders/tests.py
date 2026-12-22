@@ -2,14 +2,16 @@
 سفارش و تولید: the signature chain read from the chart, the support
 manager's split, and the road from the CEO's signature to the customer.
 """
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from apps.crm.models import Customer, Product
 from apps.hr.models import OrgUnit, Position
-from apps.orders import roles
-from apps.orders.models import Dispatch, LineEvent, OrderLine, OrderSheet, ProductionJob, Stage
+from apps.orders import planning, roles
+from apps.orders.models import Dispatch, LineEvent, OrderLine, OrderSheet, ProductionJob, ProductionRun, Stage
 from apps.production.models import DimMachine
 from apps.sales.models import DimEmployee
 
@@ -126,13 +128,17 @@ class OrdersTestCase(APITestCase):
         job = line.jobs.get()
         self.assertEqual(job.qty, 3000)
 
-        # The factory: 1200 in stock, the rest by a date it has to give.
+        # The factory: 1200 in stock. When the rest is made, only the plan says.
         self.assertEqual(self.supply(self.support, line_id, 1200, "2026-12-20").status_code, 403)
-        self.assertEqual(self.supply(self.factory, line_id, 1200).status_code, 400)
-        r = self.supply(self.factory, line_id, 1200, "2026-12-20")
+        for stock, when in ((1200, "2026-12-20"), (0, "2026-12-20"), (0, None)):
+            r = self.supply(self.factory, line_id, stock, when)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("برنامه تولید", str(r.data))
+        r = self.supply(self.factory, line_id, 1200)
         self.assertEqual(r.status_code, 200, r.data)
         job.refresh_from_db()
-        self.assertEqual((job.qty, job.status, str(job.planned_date)), (1800, "scheduled", "2026-12-20"))
+        self.assertEqual((job.qty, job.status, job.planned_date), (1800, "queued", None))
+        self.assertEqual(self.todo(self.factory), [["supply"]])  # still to be planned
         stock = line.dispatches.get()
         self.assertEqual((stock.qty, stock.source, stock.release), (1200, "factory", "waiting"))
 
@@ -352,12 +358,54 @@ class OrdersTestCase(APITestCase):
         self.assertEqual(self.todo(self.support), [["ship"]])
         self.assertEqual(self.todo(self.factory), [["supply"]])
 
-    def test_factory_works_without_the_plan(self):
+    def plan(self, line_id, day):
+        self.as_(self.factory)
+        job = ProductionJob.objects.get(line=line_id, status__in=ProductionJob.OPEN)
+        r = self.client.post(f"/api/orders/plan/jobs/{job.id}/runs/", {"machine": self.machine.id, "date": day}, format="json")
+        self.assertIn(r.data.get("status"), ("scheduled", "running"), r.data)
+
+    def test_a_demo_row_is_answered_and_recorded_on_the_order(self):
+        """It is not on برنامه تولید, so it must not be sent there."""
+        line_id = self.new_sheet(demo=True)["lines"][0]["id"]
+        self.decide(self.mgr, line_id)
+        self.decide(self.support, line_id, allocation={"tehran": 0})
+        self.decide(self.ceo, line_id)
+        self.assertEqual(self.supply(self.factory, line_id, 0).status_code, 400)
+        r = self.supply(self.factory, line_id, 0, "2027-01-05")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["lines"][0]["todo"], ["make"])
+        r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 3000}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
+    def test_sales_hears_the_day_once_it_is_on_the_plan(self):
+        from apps.core.models import Notification
+
         line_id = self.signed()
-        self.assertEqual(self.supply(self.factory, line_id, 0, "2026-12-20").status_code, 200)
-        self.assertEqual(self.todo(self.factory), [["make"]])
+        for day in ("2026-12-20", "2026-12-21"):
+            self.plan(line_id, day)
+        self.assertEqual(Notification.objects.filter(recipient=self.rep, message__contains="در برنامه تولید").count(), 1)
+
+    def made(self, line_id, qty):
+        """The factory records it where it is recorded: on برنامه تولید."""
+        self.as_(self.factory)
+        job = ProductionJob.objects.get(line=line_id, status__in=ProductionJob.OPEN)
+        return self.client.post(f"/api/orders/plan/jobs/{job.id}/output/", {"qty": qty}, format="json")
+
+    def test_rolls_are_recorded_on_the_plan_never_on_the_order(self):
+        line_id = self.signed()
+        self.assertEqual(self.row(line_id)["track_label"], "منتظر برنامه‌ریزی کارخانه")
+        # «شروع» alone is no plan either; a نوبت is.
+        job = ProductionJob.objects.get(line=line_id)
+        self.as_(self.factory)
+        self.client.post(f"/api/orders/plan/jobs/{job.id}/start/")
+        self.assertEqual(self.todo(self.factory), [["supply"]])
+        self.plan(line_id, "2026-12-20")
+        self.assertEqual(self.todo(self.factory), [])  # what is left to do is on برنامه تولید
+        r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 1000}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("برنامه تولید", str(r.data))
         for qty in (1000, 2000):
-            r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": qty}, format="json")
+            r = self.made(line_id, qty)
             self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(self.todo(self.factory), [])
         self.assertEqual(self.todo(self.mgr), [["release"]])
@@ -428,7 +476,7 @@ class OrdersTestCase(APITestCase):
             self.assertEqual(self.todo(self.support), [["supply"]])
             r = self.supply(self.support, line_id, 0, "2026-12-20")
             self.assertEqual(r.status_code, 200, r.data)
-            self.assertEqual(r.data["lines"][0]["track_label"], "آماده؛ منتظر تأیید مدیر فروش")
+            self.assertEqual(r.data["lines"][0]["track_label"], "40 رول آماده؛ منتظر تأیید مدیر فروش · 200 رول دیگر مانده")
             r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 200}, format="json")
             self.assertEqual(r.status_code, 200, r.data)
             line = r.data["lines"][0]
@@ -541,11 +589,11 @@ class OrdersTestCase(APITestCase):
         self.assertEqual(self.client.get("/api/orders/report/").data["rows"], 1)
 
     # -- فروش نمابر مهر --------------------------------------------------------
-    def private_sheet(self, by):
+    def private_sheet(self, by, label=False):
         self.as_(by)
-        r = self.client.post("/api/orders/sheets/", {"channel": "mehr", "submit": True, "lines": [
-            {"product": self.product.id, "width_mm": 79, "length_m": 240, "per_carton": 60, "cartons": 50,
-             "customer": self.customer.id}]}, format="json")
+        row = {"item": "label", "width_mm": 57, "height_mm": 40} if label else {"product": self.product.id, "width_mm": 79, "length_m": 240}
+        r = self.client.post("/api/orders/sheets/", {"channel": "mehr", "form": "label" if label else "roll", "submit": True, "lines": [
+            {**row, "per_carton": 60, "cartons": 50, "customer": self.customer.id}]}, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         return r.data
 
@@ -565,7 +613,7 @@ class OrdersTestCase(APITestCase):
             self.assertIn(self.client.post("/api/orders/sheets/", {"channel": "mehr", "lines": []}, format="json")
                           .status_code, (400, 403))
 
-        sheet = self.private_sheet(self.support)
+        sheet = self.private_sheet(self.support, label=True)
         sid, lid = sheet["id"], sheet["lines"][0]["id"]
         self.assertTrue(sheet["number"].startswith("NM-"))
         self.assertEqual((sheet["sales_manager"], sheet["lines"][0]["stage"]), (None, Stage.SUPPORT))
@@ -614,18 +662,23 @@ class OrdersTestCase(APITestCase):
         line = OrderLine.objects.get(pk=lid)
         self.assertEqual(line.stage, Stage.EXECUTION)
         self.assertEqual([e.as_role for e in line.events.filter(action="approved")], ["مدیر پشتیبانی", "مدیرعامل"])
-        # What Tehran lacks is hers to find; nobody is asked to release a load.
-        self.assertEqual(self.supply(self.support, lid, 0, "2026-12-25").status_code, 200)
-        self.assertEqual(self.client.post(f"/api/orders/lines/{lid}/produced/", {"qty": 2000}, format="json").status_code, 200)
+        # What Tehran lacks the factory makes, and so sees this one sheet;
+        # nobody is asked to release a load.
+        self.assertEqual(self.supply(self.support, lid, 0, "2026-12-25").status_code, 403)
+        self.plan(lid, "2026-12-25")
+        self.assertEqual(self.made(lid, 2000).status_code, 200)
+        job = ProductionJob.objects.get(line=lid)
+        self.assertEqual(self.client.post(f"/api/orders/plan/jobs/{job.id}/finish/", {}, format="json").status_code, 200)
         loads = list(Dispatch.objects.filter(line=lid))
-        self.assertEqual({(d.source, d.release) for d in loads}, {("tehran", "ok")})
+        self.assertEqual({(d.source, d.release) for d in loads}, {("tehran", "ok"), ("factory", "ok")})
         for d in loads:
+            self.as_(self.support if d.source == "tehran" else self.factory)
             for act in ("ship", "deliver"):
                 r = self.client.post(f"/api/orders/dispatches/{d.id}/{act}/", {}, format="json")
                 self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(OrderLine.objects.get(pk=lid).stage, Stage.DONE)
         self.assertEqual(set(Notification.objects.filter(target_label="orders.OrderSheet")
-                             .values_list("recipient__username", flat=True)), {"ceo", "kouh"})
+                             .values_list("recipient__username", flat=True)), {"ceo", "kouh", "seifi"})
 
     def test_system_admin_can_do_everything_but_is_never_named(self):
         from apps.core.models import Notification
@@ -658,11 +711,73 @@ class OrdersTestCase(APITestCase):
 
         everyone = (self.rep, self.mgr, self.support, self.ceo, self.factory)
         self.assertEqual([seen(u) for u in everyone], [None] * 5)
-        self.assertEqual(self.supply(self.factory, line_id, 1000, "2026-12-25").status_code, 200)
+        self.assertEqual(self.supply(self.factory, line_id, 1000).status_code, 200)
+        self.assertEqual(self.row(line_id)["track_label"], "1000 رول آماده؛ منتظر تأیید مدیر فروش · 2000 رول دیگر بدون برنامه")
+        self.plan(line_id, "2026-12-25")
         self.assertEqual([seen(u) for u in everyone], ["2026-12-25"] * 5)
         # It stays in sight while some is being made; nothing left, nothing to wait for.
-        self.as_(self.factory)
-        self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 500}, format="json")
+        self.made(line_id, 500)
         self.assertEqual(seen(self.rep), "2026-12-25")
         ProductionJob.objects.filter(line=line_id).update(status="done")
         self.assertIsNone(seen(self.rep))
+
+    # -- part by part ---------------------------------------------------------
+    def row(self, line_id, who=None):
+        self.as_(who or self.rep)
+        return next(l for l in self.client.get("/api/orders/lines/").data if l["id"] == line_id)
+
+    def test_a_job_in_two_parts_says_how_many_by_when(self):
+        today, day = timezone.localdate(), timedelta(days=1)
+        iso = lambda n: (today + day * n).isoformat()  # noqa: E731
+        line_id = self.signed()
+        self.supply(self.factory, line_id, 200)
+        # A day promised before the plan was the only place for it.
+        ProductionJob.objects.filter(line=line_id).update(status="scheduled", planned_date=today + day * 4)
+        self.assertEqual(self.todo(self.factory), [["supply"]])
+        job = ProductionJob.objects.get(line=line_id)
+        self.assertEqual([(p["qty"], p["date"], p["planned"]) for p in self.row(line_id)["parts"]], [(2800, iso(4), False)])
+        # 2000 on the first day; nobody said the other 800 come with them.
+        first = ProductionRun.objects.create(job=job, date=today + day, machine=self.machine, target_qty=2000)
+        row = self.row(line_id)
+        self.assertEqual([(p["qty"], p["date"], p["planned"]) for p in row["parts"]],
+                         [(2000, iso(1), True), (800, iso(4), False)])
+        second = ProductionRun.objects.create(job=job, date=today + day * 5, machine=self.machine, shift="night", target_qty=800)
+        row = self.row(line_id)
+        self.assertEqual([(p["qty"], p["date"], p["night"]) for p in row["parts"]],
+                         [(2000, iso(1), False), (800, iso(5), True)])
+        self.assertIn("2800 رول دیگر مانده", row["track_label"])  # beside the 200 in stock
+        # The first part is made: it is ready, and 800 are still said to be missing.
+        planning.add_output(job, self.factory, 2000, run=first)
+        row = self.row(line_id)
+        self.assertEqual([(p["qty"], p["date"]) for p in row["parts"]], [(800, iso(5))])
+        self.assertIn("800 رول دیگر مانده", row["track_label"])
+        self.assertIn("800 رول دیگر مانده", [e["note"] for e in row["events"] if e["action"] == "ready"][-1])
+        planning.add_output(job, self.factory, 800, run=second)
+        row = self.row(line_id)
+        self.assertEqual((row["parts"], row["track_label"]), ([], "آماده؛ منتظر تأیید مدیر فروش"))
+
+    def test_the_day_itself_is_not_late(self):
+        today, day = timezone.localdate(), timedelta(days=1)
+        for when, shift, late in ((today, "day", False), (today - day, "day", True),
+                                  (today - day, "night", False), (today - day * 2, "night", True)):
+            line_id = self.signed()
+            job = ProductionJob.objects.get(line=line_id)
+            ProductionRun.objects.create(job=job, date=when, machine=self.machine, shift=shift, target_qty=3000)
+            ProductionJob.objects.filter(pk=job.pk).update(status="scheduled")
+            self.assertEqual([p["late"] for p in self.row(line_id)["parts"]], [late], (when, shift))
+
+    def test_support_orders_then_receives(self):
+        """«سفارش گذاشتم» is not «تأمین شد»."""
+        line_id = self.label_line()
+        # No day needed: the supplier may not have given one yet.
+        self.assertEqual(self.supply(self.support, line_id, 0).status_code, 200)
+        row = self.row(line_id)
+        self.assertEqual((row["parts"][0]["qty"], row["parts"][0]["date"]), (200, None))
+        self.assertIn("سفارش داده شد", [e["note"] for e in row["events"] if e["action"] == "supplied"][0])
+        self.assertEqual(self.todo(self.support), [["make"]])
+        self.assertEqual(self.supply(self.support, line_id, 0, "2027-01-05").status_code, 200)
+        self.assertEqual(self.row(line_id)["parts"][0]["date"], "2027-01-05")
+        self.as_(self.support)
+        r = self.client.post(f"/api/orders/lines/{line_id}/produced/", {"qty": 200}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.row(line_id)["track_label"], "تأمین شد، آماده؛ منتظر تأیید مدیر فروش")

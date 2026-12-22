@@ -11,7 +11,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import filters, mixins, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -33,7 +33,14 @@ from apps.sales2.models import (
     SalesDocumentLine,
     Warehouse,
 )
-from apps.sales2.permissions import Sales2Access, is_system_admin, scope_filter
+from apps.sales2.permissions import (
+    NOBODY,
+    Sales2Access,
+    documents_q,
+    is_system_admin,
+    receipts_q,
+    scope_filter,
+)
 from apps.sales2.serializers import (
     CustomerAccountSerializer,
     DeliverySerializer,
@@ -312,12 +319,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
             qs = qs.filter(doc_date__lte=_date(p["date_to"]))
         if self.action == "retrieve":
             qs = qs.prefetch_related("lines__product", "derived")
-        scope, emp_id, own_ch = scope_filter(self.request.user)
-        if scope == "own":
-            qs = qs.filter(salesperson_id=emp_id)
-        elif scope == "channel" and own_ch:
-            qs = qs.filter(channel=own_ch)
-        return qs
+        return qs.filter(documents_q(self.request.user))
 
     def get_serializer_class(self):
         if self.action in ("create", "update", "partial_update"):
@@ -325,7 +327,32 @@ class DocumentViewSet(viewsets.ModelViewSet):
         return DocumentListSerializer if self.action == "list" else DocumentSerializer
 
     def _detail(self, doc):
-        return Response(DocumentSerializer(self.get_queryset().get(pk=doc.pk)).data)
+        doc = SalesDocument.objects.select_related("customer", "salesperson", "source", "warehouse") \
+            .prefetch_related("lines__product", "derived").get(pk=doc.pk)
+        return Response(DocumentSerializer(doc).data)
+
+    def _keep_in_scope(self, data: dict, doc=None) -> dict:
+        """
+        What someone writes stays among the papers they may read: a کارشناس
+        writes in their own name, a channel's manager in their channel. The
+        page's own guess — the customer's کارشناس — would otherwise file it
+        under a colleague and lose it from the list of whoever typed it.
+        """
+        scope, emp, ch = scope_filter(self.request.user)
+        if scope == "all":
+            return data
+        if emp == NOBODY:
+            raise PermissionDenied("حساب شما به هیچ کارشناس یا کانال فروشی وصل نیست؛ با مدیر سامانه تماس بگیرید.")
+        if emp:
+            if doc is None or "salesperson" in data:
+                data["salesperson"] = DimEmployee.objects.get(pk=emp)
+        else:
+            given = data.get("channel")
+            if given and given != ch:
+                raise PermissionDenied("سند را فقط در کانال فروش خودتان می‌توانید ثبت کنید.")
+            if doc is None or "channel" in data:
+                data["channel"] = ch
+        return data
 
     def _defaults(self, data: dict) -> dict:
         s = Sales2Setting.load()
@@ -349,6 +376,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
         ser.is_valid(raise_exception=True)
         data = dict(ser.validated_data)
         lines = data.pop("lines", [])
+        data = self._keep_in_scope(data)
         with transaction.atomic():
             doc = SalesDocument.objects.create(**self._defaults(data), created_by=request.user)
             services.replace_lines(doc, lines)
@@ -363,6 +391,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
         ser.is_valid(raise_exception=True)
         data = dict(ser.validated_data)
         lines = data.pop("lines", None)
+        data = self._keep_in_scope(data, doc)
         with transaction.atomic():
             for k, v in data.items():
                 setattr(doc, k, v)
@@ -475,7 +504,7 @@ class DeliveryViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = Delivery.objects.select_related("invoice__customer", "warehouse") \
-            .prefetch_related("lines__invoice_line")
+            .prefetch_related("lines__invoice_line").filter(documents_q(self.request.user, "invoice__"))
         p = self.request.query_params
         if p.get("invoice"):
             qs = qs.filter(invoice=p["invoice"])
@@ -526,7 +555,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
 
     def get_queryset(self):
         qs = Receipt.objects.select_related("customer", "bank_account") \
-            .prefetch_related("allocations__invoice")
+            .prefetch_related("allocations__invoice").filter(receipts_q(self.request.user))
         p = self.request.query_params
         for f in ("customer", "method", "cheque_status", "status", "finance_status"):
             if p.get(f):
@@ -561,7 +590,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
                 services.allocate(r, self._parse_alloc(alloc))
         audit_log(request.user, r, AuditLog.Action.CREATE,
                   {"amount": {"before": None, "after": str(r.amount_rial)}})
-        return Response(self.get_serializer(self.get_queryset().get(pk=r.pk)).data, status=201)
+        return Response(self.get_serializer(Receipt.objects.get(pk=r.pk)).data, status=201)
 
     def perform_update(self, serializer):
         if serializer.instance.status != Receipt.Status.ISSUED:
@@ -582,7 +611,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
         items = request.data.get("allocations", "auto")
         with transaction.atomic():
             services.allocate(r, None if items == "auto" else self._parse_alloc(items))
-        return Response(self.get_serializer(self.get_queryset().get(pk=r.pk)).data)
+        return Response(self.get_serializer(Receipt.objects.get(pk=r.pk)).data)
 
     @action(detail=True, methods=["post"])
     def sayad(self, request, pk=None):
@@ -592,7 +621,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
         services.set_sayad(r, registered)
         audit_log(request.user, r, AuditLog.Action.UPDATE,
                   {"sayad_registered": {"before": not registered, "after": registered}})
-        return Response(self.get_serializer(self.get_queryset().get(pk=r.pk)).data)
+        return Response(self.get_serializer(Receipt.objects.get(pk=r.pk)).data)
 
     @action(detail=True, methods=["post"], url_path="cheque-status")
     def cheque_status(self, request, pk=None):
@@ -601,7 +630,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
         services.set_cheque_status(r, request.data.get("cheque_status", ""))
         audit_log(request.user, r, AuditLog.Action.UPDATE,
                   {"cheque_status": {"before": before, "after": r.cheque_status}})
-        return Response(self.get_serializer(self.get_queryset().get(pk=r.pk)).data)
+        return Response(self.get_serializer(Receipt.objects.get(pk=r.pk)).data)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -618,7 +647,7 @@ class ReceiptViewSet(mixins.CreateModelMixin, mixins.UpdateModelMixin,
             r.save(update_fields=["status", "cancel_reason", "updated_at"])
         audit_log(request.user, r, AuditLog.Action.UPDATE,
                   {"status": {"before": "issued", "after": "cancelled"}})
-        return Response(self.get_serializer(self.get_queryset().get(pk=r.pk)).data)
+        return Response(self.get_serializer(Receipt.objects.get(pk=r.pk)).data)
 
 
 # ---------------------------------------------------------------------------
@@ -640,21 +669,27 @@ class SummaryView(APIView):
         from apps.sales2 import owed
 
         docs = SalesDocument.objects.filter(status=Status.ISSUED)
-        scope, emp_id, own_ch = scope_filter(request.user)
-        if scope == "own":
-            docs = docs.filter(salesperson_id=emp_id)
-        elif scope == "channel" and own_ch:
-            docs = docs.filter(channel=own_ch)
+        everything = scope_filter(request.user)[0] == "all"
+        mine = documents_q(request.user)
+        docs = docs.filter(mine)
         # Sales figures leave out فروش سوری and فی ما بین, as every report does.
         month = docs.counted().filter(doc_date__gte=month_start, doc_date__lte=today)
         inv_m = month.filter(kind=Kind.INVOICE)
-        receipts = services.paid_receipts()
+        receipts = services.paid_receipts().filter(receipts_q(request.user))
         cheques = receipts.filter(method=Receipt.Method.CHEQUE, cheque_status__in=services.PENDING_CHEQUE)
 
         all_inv = docs.filter(kind=Kind.INVOICE)
         # مطالبات: the same figure as فروش ۲ › مطالبات — آرپا's ledger with
         # finance's corrections, the parties set aside left out.
         snap = owed.snapshot(today)
+        if everything:
+            receivable, overdue = snap["total"], snap["old"]
+        else:
+            # Their own customers' share of that same ledger.
+            balances = owed.split(today, docs.filter(kind=Kind.INVOICE), "customer_id")
+            receivable = sum(balances.values(), Decimal(0))
+            overdue = sum((min(b, max(snap["old_by_customer"].get(c, Decimal(0)), Decimal(0)))
+                           for c, b in balances.items()), Decimal(0))
 
         top = (
             inv_m.values("customer_id", "customer_name")
@@ -671,8 +706,8 @@ class SummaryView(APIView):
             "month_received_rial": _s(
                 receipts.filter(received_on__gte=month_start, received_on__lte=today), "amount_rial"
             ),
-            "receivable_rial": str(snap["total"]),
-            "overdue_rial": str(snap["old"]),
+            "receivable_rial": str(receivable),
+            "overdue_rial": str(overdue),
             # For the system admin, who links them (تنظیمات shows it).
             **({"receivable_unlinked": {"count": snap["unlinked_count"], "rial": str(snap["unlinked"])}}
                if is_system_admin(request.user) else {}),
@@ -683,7 +718,7 @@ class SummaryView(APIView):
                 many=True,
             ).data,
             "open_proformas": docs.filter(kind=Kind.PROFORMA, valid_until__gte=today).count(),
-            "drafts": SalesDocument.objects.filter(status=Status.DRAFT).count(),
+            "drafts": SalesDocument.objects.filter(mine, status=Status.DRAFT).count(),
             "loss_overrides": month.exclude(override_reason="").count(),
             "undelivered_invoices": services.undelivered_count(
                 all_inv.filter(doc_date__gte=today - timedelta(days=90))
@@ -786,11 +821,7 @@ def _sales_lines(params, user=None):
         document__status=Status.ISSUED, document__kind__in=(Kind.INVOICE, Kind.RETURN)
     ).select_related("document__customer", "document__salesperson", "product")
     if user is not None:
-        scope, emp_id, own_ch = scope_filter(user)
-        if scope == "own":
-            qs = qs.filter(document__salesperson_id=emp_id)
-        elif scope == "channel" and own_ch:
-            qs = qs.filter(document__channel=own_ch)
+        qs = qs.filter(documents_q(user, "document__"))
     if params.get("date_from"):
         qs = qs.filter(document__doc_date__gte=_date(params["date_from"]))
     if params.get("date_to"):

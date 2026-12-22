@@ -5,6 +5,8 @@ GET  /api/auth/modules/            the catalog, every account and every role
 PUT  /api/auth/modules/<user_id>/  {"module": true | false | null}
 PUT  /api/auth/modules/role/       {"role": …, "department": …, "settings": {"module": true | false | null}}
 
+Both take "sales_scope": "own" | "channel" | "all" | "" (follow the rule) too.
+
 A role is an access level within a department («کارشناس · فروش همکار»):
 its switch reaches everyone in it who has no setting of their own.
 
@@ -15,6 +17,7 @@ back), and superusers are not on the board: they are the way back.
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.http import JsonResponse
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -29,6 +32,14 @@ User = get_user_model()
 def _check(request):
     if not modules.can_manage(request.user):
         raise PermissionDenied("تعیین دسترسی‌ها فقط با مدیرعامل و مدیر سامانه است.")
+
+
+def _scope(raw) -> str:
+    if raw in (None, ""):
+        return ""
+    if raw not in modules.SALES_SCOPES:
+        raise ValidationError("محدوده‌ی بخش فروش نامعتبر است.")
+    return raw
 
 
 def _row(u, viewer) -> dict:
@@ -96,6 +107,8 @@ class ModuleBoardView(APIView):
 
 
 class ModuleUserView(APIView):
+    # All of a request or none: a bad key must not leave the ones before it saved.
+    @transaction.atomic
     def put(self, request, user_id: int):
         _check(request)
         if int(user_id) == request.user.pk:
@@ -106,9 +119,7 @@ class ModuleUserView(APIView):
             raise ValidationError("کاربر پیدا نشد.")
         data = request.data if isinstance(request.data, dict) else {}
         if "sales_scope" in data:
-            scope = data["sales_scope"] or ""
-            if scope and scope not in modules.SALES_SCOPES:
-                raise ValidationError("محدوده دسترسی فروش نامعتبر است.")
+            scope = _scope(data["sales_scope"])
             target.sales_scope = "" if (not scope or scope == modules.role_sales_scope(target)) else scope
             target.save(update_fields=["sales_scope"])
         for key, value in data.items():
@@ -131,6 +142,7 @@ class ModuleUserView(APIView):
 
 
 class ModuleRoleView(APIView):
+    @transaction.atomic
     def put(self, request):
         _check(request)
         data = request.data if isinstance(request.data, dict) else {}
@@ -142,9 +154,7 @@ class ModuleRoleView(APIView):
             # Closing «تنظیمات» on your own role locks you out with no way back.
             raise PermissionDenied("دسترسی نقشی را که خودتان در آن هستید نمی‌توانید عوض کنید.")
         if "sales_scope" in data:
-            scope = data["sales_scope"] or ""
-            if scope and scope not in modules.SALES_SCOPES:
-                raise ValidationError("محدوده دسترسی فروش نامعتبر است.")
+            scope = _scope(data["sales_scope"])
             scope_rule = {modules.default_sales_scope(u) for u in members}
             if not scope or scope_rule == {scope}:
                 RoleSalesScope.objects.filter(role=role, department=dept).delete()

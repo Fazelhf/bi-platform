@@ -33,12 +33,15 @@ interface RoleGroup {
 }
 
 const SALES_SCOPES = [
+  { value: "", label: "پیش‌فرض" },
   { value: "own", label: "فقط خودش" },
   { value: "channel", label: "کانال فروش خودش" },
   { value: "all", label: "کل بخش فروش" },
 ] as const;
 const SCOPE_LABEL: Record<string, string> = {
   own: "فقط خودش", channel: "کانال فروش خودش", all: "کل بخش فروش", mixed: "ترکیبی",
+  // Outside sales nobody is limited by this; each section has its own rule.
+  "": "قاعده‌ی خود هر بخش",
 };
 
 const auth = useAuthStore();
@@ -279,7 +282,7 @@ async function resetAll(p: Person) {
             <button v-for="opt in SALES_SCOPES" :key="opt.value"
                     :disabled="saving === 'sales_scope'"
                     class="px-2.5 py-1 rounded-md transition"
-                    :class="(group.sales_scope || group.sales_scope_rule) === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
+                    :class="group.sales_scope === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
                     @click="setRoleSalesScope(group, opt.value)">{{ opt.label }}</button>
           </div>
         </div>
@@ -375,7 +378,7 @@ async function resetAll(p: Person) {
             <button v-for="opt in SALES_SCOPES" :key="opt.value"
                     :disabled="saving === 'sales_scope'"
                     class="px-2.5 py-1 rounded-md transition"
-                    :class="(person.sales_scope || person.sales_scope_default) === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
+                    :class="person.sales_scope === opt.value ? 'bg-panel text-white' : 'text-slate-600 hover:bg-white'"
                     @click="setSalesScope(person, opt.value)">{{ opt.label }}</button>
           </div>
         </div>

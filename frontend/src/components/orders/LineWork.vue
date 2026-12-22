@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { errorText, ordersApi, type Dispatch, type Line } from "@/api/orders";
-import { attempt, newKey, planApi } from "@/api/plan";
+import { attempt, newKey } from "@/api/plan";
 import { PRIVATE_CHANNEL } from "@/composables/useOrderFilter";
 import { isTehranAsk } from "@/composables/useSigning";
 import { prompt, toast } from "@/composables/useUi";
 import { jalaliLabel, todayIso } from "@/utils/jalali";
 import JalaliDateField from "@/components/JalaliDateField.vue";
+import PartsList from "./PartsList.vue";
 import { fa } from "./format";
 
 /**
@@ -59,8 +60,6 @@ async function sendBack(action: "reject" | "revision") {
 const job = computed(() => (props.line.jobs ?? []).find((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status)) ?? null);
 const left = computed(() => (job.value ? Math.max(job.value.qty - job.value.produced, 0) : 0));
 const works = computed(() => props.line.can_make && props.line.stage === "execution" && !!job.value);
-/** «تولید تا …» / «تأمین تا …». */
-const made = computed(() => (props.line.bought ? "تأمین" : "تولید"));
 const replan = ref(false);
 const f = reactive({ stock: 0, date: "", made: 0, madeOn: todayIso() });
 /** Only when the row itself moved on, so a refresh does not wipe what is typed. */
@@ -71,9 +70,11 @@ watch(() => {
   Object.assign(f, { stock: 0, date: job.value?.planned_date ?? "", made: left.value, madeOn: todayIso() });
   replan.value = false;
 }, { immediate: true });
-const asksSupply = computed(() => works.value && (job.value!.status === "queued" || replan.value));
+/** What is on the plan has its day there, and is moved there. */
+const canReplan = computed(() => works.value && !props.line.on_plan);
+const asksSupply = computed(() => works.value && (replan.value || (props.line.on_plan
+  ? props.line.todo.includes("supply") : job.value!.status === "queued")));
 const toMake = computed(() => Math.max(left.value - (Number(f.stock) || 0), 0));
-const late = computed(() => !!job.value?.planned_date && job.value.planned_date < todayIso());
 
 let madeKey = newKey();
 async function recordMade() {
@@ -86,18 +87,6 @@ async function recordMade() {
   }
   busy.value = false;
 }
-/** On برنامه تولید the job stays open until someone says it is over. */
-async function finishJob() {
-  let note = "";
-  if (left.value) {
-    note = (await prompt({ title: `پایان ${made.value} با ${fa(left.value)} رول کمتر`, message: "کسری برای تصمیم به پشتیبانی می‌رود. دلیل:" })) ?? "";
-    if (!note.trim()) return;
-  }
-  busy.value = true;
-  if (await attempt(() => planApi.act(job.value!.id, "finish", { note, confirm: true }), `${made.value} تمام شد`)) emit("changed");
-  busy.value = false;
-}
-
 // -- کسری: make it again, send it from a warehouse, or let it go ---------------
 const decides = computed(() => props.line.can_decide && props.line.shortage > 0);
 const short = reactive({ qty: 0, source: "factory" });
@@ -170,31 +159,33 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
     <template v-if="!line.todo.includes('sign')">
       <!-- factory, or پشتیبانی for a label or a ribbon -->
       <div v-if="job && line.stage === 'execution'" class="part">
-        <p class="part-head">
-          <b class="text-ink">{{ fa(left) }} رول</b> {{ line.bought ? "تأمین با پشتیبانی" : "کارخانه" }}
-          <span v-if="job.status === 'queued'" class="text-amber-700">— {{ works ? (line.bought ? "کی تأمین می‌شود؟" : "چند رول در انبار دارید و بقیه کی تولید می‌شود؟") : line.bought ? "منتظر پاسخ پشتیبانی" : "منتظر پاسخ کارخانه" }}</span>
-          <span v-else :class="late ? 'text-red-600' : 'text-sky-700'">
-            — {{ job.planned_date ? `${made} تا ${jalaliLabel(job.planned_date)}` : `در دست ${made}` }}<template v-if="late"> (گذشته)</template>
-          </span>
-          <span v-if="job.produced" class="text-slate-500">· {{ fa(job.produced) }} از {{ fa(job.qty) }} {{ line.bought ? "رسیده" : "تولید شده" }}</span>
-        </p>
+        <div class="w-full space-y-1 py-1">
+          <p v-if="job.status === 'queued'" class="text-slate-600">
+            <b class="text-ink">{{ fa(left) }} رول</b>
+            <span class="text-amber-700"> — {{ works ? (line.bought ? "از تأمین‌کننده سفارش بگذارید" : line.on_plan ? "اگر در انبار دارید ثبت کنید؛ بقیه را در برنامه تولید بگذارید" : "چند رول در انبار دارید و بقیه کی تولید می‌شود؟") : line.bought ? "پشتیبانی هنوز سفارش نداده" : "منتظر برنامه‌ریزی کارخانه" }}</span>
+          </p>
+          <PartsList v-else :line="line" class="!text-sm !leading-6" />
+        </div>
         <div v-if="asksSupply" class="part-do">
           <label class="lbl w-28">{{ line.bought ? "الان داریم" : "در انبار داریم" }}<input v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp" /></label>
-          <label v-if="toMake" class="lbl w-40">{{ fa(toMake) }} رول {{ made }} تا<JalaliDateField v-model="f.date" /></label>
-          <button class="btn bg-emerald-600 text-white" :disabled="busy || (!!toMake && !f.date)"
-            @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) || 0, date: toMake ? f.date : undefined }), 'ثبت شد')">ثبت</button>
+          <label v-if="toMake && !line.on_plan" class="lbl w-40">{{ fa(toMake) }} رول {{ line.bought ? "می‌رسد تا" : "تولید تا" }}<JalaliDateField v-model="f.date" :placeholder="line.bought ? 'اگر معلوم است' : undefined" /></label>
+          <button v-if="line.on_plan" class="btn bg-slate-100 text-ink" :disabled="busy || !f.stock"
+            @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) }), toMake ? 'موجودی ثبت شد؛ بقیه را در برنامه تولید بگذارید' : 'ثبت شد')">ثبت موجودی</button>
+          <button v-else class="btn bg-emerald-600 text-white" :disabled="busy || (!line.bought && !!toMake && !f.date)"
+            @click="run(() => ordersApi.supply(line.id, { stock: Number(f.stock) || 0, date: (toMake && f.date) || undefined }), 'ثبت شد')">{{ line.bought && toMake ? (replan ? "ثبت موعد" : "سفارش گذاشتم") : "ثبت" }}</button>
           <button v-if="f.stock !== left" class="btn text-sky-700" @click="f.stock = left">{{ line.bought ? "همه را داریم" : "همه در انبار هست" }}</button>
           <button v-if="replan" class="btn text-slate-500" @click="replan = false">انصراف</button>
+          <router-link v-if="line.on_plan && toMake" class="btn bg-emerald-600 text-white" :to="{ name: 'orders-production', query: { job: job.id, plan: 1 } }">گذاشتن {{ fa(toMake) }} رول در برنامه تولید</router-link>
         </div>
         <div v-else-if="works" class="part-do">
-          <template v-if="left">
-          <label class="lbl w-28">{{ line.bought ? "رسید" : "تولید شد" }}<input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp" /></label>
-          <label class="lbl w-40">تاریخ<JalaliDateField v-model="f.madeOn" :clearable="false" /></label>
-          <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made"
-            @click="recordMade">{{ line.bought ? "ثبت رسید" : "ثبت تولید" }}</button>
-          <button class="btn text-sky-700" @click="replan = true">تغییر موعد یا موجودی</button>
+          <template v-if="!line.on_plan && left">
+            <label class="lbl w-28">{{ line.bought ? "تعداد رسیده" : "تولید شده" }}<input v-model.number="f.made" type="number" inputmode="numeric" min="1" :max="left" class="inp" /></label>
+            <label class="lbl w-40">{{ line.bought ? "تاریخ رسیدن" : "تاریخ تولید" }}<JalaliDateField v-model="f.madeOn" :clearable="false" /></label>
+            <button class="btn bg-emerald-600 text-white" :disabled="busy || !f.made" @click="recordMade">{{ !line.bought ? "ثبت تولید" : f.made && Number(f.made) < left ? "این بخش رسید" : "تأمین شد، رسید" }}</button>
           </template>
-          <button v-if="line.can_finish && !line.bought && job.produced" class="btn" :class="left ? 'text-slate-500' : 'bg-emerald-600 text-white'" :disabled="busy" @click="finishJob">پایان تولید این ردیف</button>
+          <!-- Made, moved and finished in one place only. -->
+          <router-link v-if="line.on_plan" class="btn bg-slate-100 text-ink" :to="{ name: 'orders-production', query: { job: job.id } }">ثبت تولید در برنامه تولید</router-link>
+          <button v-if="canReplan" class="btn text-sky-700" @click="replan = true">{{ line.bought ? "تغییر موعد یا موجودی" : "تغییر قول یا موجودی" }}</button>
         </div>
       </div>
 

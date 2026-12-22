@@ -70,7 +70,7 @@ export function steps(l: Line): Step[] {
     key, label,
     state: running || done || (reviewAt >= 0 && i < reviewAt) ? "done" : reviewAt === i ? "current" : "todo",
   });
-  const openJob = (l.jobs ?? []).some((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status));
+  const inWork = !!openJob(l);
   const loads = (l.dispatches ?? []).filter((d) => d.status !== "cancelled");
   const asked = loads.some((d) => d.status === "ready" && d.release !== "ok");
   const cleared = loads.some((d) => d.status === "ready" && d.release === "ok");
@@ -78,12 +78,12 @@ export function steps(l: Line): Step[] {
   const factory = l.allocation.factory + l.allocation.produce > 0;
   const after = (current: boolean, finished: boolean): StepState =>
     done ? "done" : !running ? "todo" : current ? "current" : finished ? "done" : "todo";
-  const settled = running && !openJob && loads.length > 0;
+  const settled = running && !inWork && loads.length > 0;
   const all: Step[] = [
     sig("sales", "مدیر فروش", 0),
     sig("support", "پشتیبانی", 1),
     sig("ceo", "مدیرعامل", 2),
-    { key: "make", label: l.bought ? "تأمین" : "کارخانه", state: (running || done) && !factory ? "skip" : after(openJob, true) },
+    { key: "make", label: l.bought ? "تأمین" : "کارخانه", state: (running || done) && !factory ? "skip" : after(inWork, true) },
     { key: "release", label: "تأیید ارسال", state: after(asked, settled) },
     { key: "ship", label: "ارسال", state: after(cleared, settled && !asked) },
     { key: "deliver", label: "تحویل", state: after(onRoad, false) },
@@ -106,7 +106,7 @@ const TODO: Record<string, string> = {
 /** One short phrase: where the row is, in the words people use. */
 export function statusText(l: Line): string {
   const mine = l.todo.find((t) => t !== "make");
-  if (mine) return TODO[mine];
+  if (mine) return mine === "supply" && (l.bought || l.on_plan) ? (l.bought ? "سفارش گذاشتن با شما" : "منتظر برنامه‌ریزی شما") : TODO[mine];
   if (l.stage === "execution") return faDigits(l.track_label);
   return l.waiting_for.length ? `${l.stage_label}: ${l.waiting_for.join("، ")}` : l.stage_label;
 }
@@ -123,26 +123,37 @@ export function supplyText(l: Line): string {
   ].filter(Boolean).join("، ");
 }
 
-/**
- * The factory's answer, for everyone who sees the row and whatever else the
- * row is waiting for: what it has in stock, and by when the rest is ready.
- */
-export function factoryAnswer(l: Line): { who: string; text: string; tone: string } | null {
-  const job = (l.jobs ?? []).find((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status));
-  if (l.stage !== "execution" || !job) return null;
-  const who = l.bought ? "پشتیبانی" : "کارخانه";
-  if (!l.ready_by) return job.status === "queued" && !l.todo.includes("supply") ? { who, text: "هنوز جواب نداده", tone: "text-amber-700" } : null;
-  const late = l.ready_by < todayIso();
-  const left = fa(Math.max(job.qty - job.produced, 0));
-  const stock = l.allocation.factory ? `${fa(l.allocation.factory)} رول در انبار دارد، ` : "";
-  return {
-    who, text: `${stock}${left} رول تا ${jalaliLabel(l.ready_by)} آماده می‌شود${late ? " (موعدش گذشته)" : ""}`,
-    tone: late ? "text-red-600" : "text-sky-700",
-  };
+const openJob = (l: Line) => (l.jobs ?? []).find((j) => j.process === "slitting" && !["done", "cancelled"].includes(j.status));
+
+/** «۲۹ آذر»; the year only when it is not this one. */
+export function dayLabel(iso: string): string {
+  const [d, m, y] = jalaliLabel(iso).split(" ");
+  return y === jalaliLabel(todayIso()).split(" ")[2] ? `${d} ${m}` : `${d} ${m} ${y}`;
 }
-/** The status phrase says no more than the answer beside it. */
-export const onlyAnswer = (l: Line): boolean =>
-  !l.todo.some((t) => t !== "make") && /^(تولید|تأمین) تا |^منتظر (پاسخ کارخانه|تأمین پشتیبانی)$/.test(l.track_label);
+
+/**
+ * What is still to come, one phrase a part: «۲٬۰۰۰ رول تا ۲۹ آذر» and then
+ * «۸۰۰ رول هنوز برنامه ندارد» — never the whole amount on the last day.
+ */
+export function partTexts(l: Line): { text: string; tone: string }[] {
+  const several = l.parts.length > 1;
+  return l.parts.map((p, i) => {
+    const qty = `${fa(p.qty)} رول`;
+    const day = p.date ? `${p.night ? "شب " : ""}${dayLabel(p.date)}` : "";
+    let text: string;
+    if (l.bought) text = p.date ? `${qty} سفارش داده شده، می‌رسد تا ${day}` : `${qty} سفارش داده شده، زمان رسیدن معلوم نیست`;
+    else if (!p.planned) {
+      const rest = `${qty}${several || l.progress.produced ? " دیگر" : ""}`;
+      text = p.date ? `${rest} هنوز نوبت ندارد، قول تا ${day}` : `${rest} هنوز برنامه ندارد`;
+    }
+    else text = p.date ? `${several ? `پارت ${fa(i + 1)}: ` : ""}${qty} تا ${day}` : `${qty} در برنامه، بدون تاریخ`;
+    return { text, tone: p.late ? "text-red-600" : p.planned && p.date ? "text-slate-700" : "text-amber-700" };
+  });
+}
+
+/** The status phrase says no more than the parts under it. */
+export const onlyParts = (l: Line): boolean =>
+  l.parts.length > 0 && !l.todo.some((t) => t !== "make") && /^(تولید|سفارش داده شد|فقط|در برنامه)/.test(l.track_label);
 
 /** The rest of the paper form's columns, for reading on the row itself. */
 export function facts(l: Line): { k: string; v: string; hot?: boolean }[] {
@@ -164,6 +175,14 @@ export function statusTone(l: { stage: string; todo: string[] }): string {
   } as Record<string, string>)[l.stage] ?? "text-slate-600";
 }
 
+/** The factory's row in a word: a job on the plan is not yet a job being made. */
+const making = (l: Line): string => {
+  const job = openJob(l);
+  if (!job) return faDigits(l.track_label);
+  if (job.produced || job.status === "running") return "در حال تولید";
+  return l.parts.some((p) => !p.planned) ? "بخشی برنامه‌ریزی شده" : "برنامه‌ریزی شده";
+};
+
 export type FactoryStateKey = "ok" | "wait" | "ship" | "active" | "urgent" | "upstream" | "stopped";
 export interface FactoryTone {
   key: FactoryStateKey;
@@ -172,11 +191,17 @@ export interface FactoryTone {
   label: string;
 }
 
-export function isOverdue(l: Line): boolean {
-  if (["done", "rejected", "cancelled"].includes(l.stage)) return false;
-  const today = todayIso();
-  return (!!l.due_date && l.due_date < today) || (!!l.ready_by && l.ready_by < today);
+/**
+ * What is late, and which promise. The day itself is not late, a priority is
+ * not lateness, and rolls that have left are no longer awaited here.
+ */
+export function lateText(l: Line): string {
+  if (["done", "rejected", "cancelled"].includes(l.stage)) return "";
+  if (l.due_date && l.due_date < todayIso() && l.progress.shipped < l.rolls - l.qty_waived) return `موعد تحویل ${dayLabel(l.due_date)} گذشته`;
+  const p = l.parts.find((x) => x.late);
+  return p ? `موعد ${l.bought ? "رسیدن" : "تولید"} ${dayLabel(p.date!)} گذشته` : "";
 }
+export const isOverdue = (l: Line): boolean => !!lateText(l);
 
 export function isFactoryUrgent(l: Line): boolean {
   if (["done", "rejected", "cancelled"].includes(l.stage)) return false;
@@ -222,7 +247,7 @@ export function factoryTone(l: Line): FactoryTone {
         ? "bg-rose-50/85 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
         : "bg-amber-50/90 border-r-4 border-r-amber-500 hover:bg-amber-100/60",
       badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
-      label: late ? "تاخیری · منتظر اعلام شما" : urgent ? `${l.priority_label} · منتظر اعلام شما` : "منتظر اعلام شما",
+      label: late ? `${lateText(l)} · ${statusText(l)}` : urgent ? `${l.priority_label} · ${statusText(l)}` : statusText(l),
     };
   }
   if (l.todo.includes("ship")) {
@@ -235,7 +260,7 @@ export function factoryTone(l: Line): FactoryTone {
   }
   if (l.stage === "execution") {
     const loads = (l.dispatches ?? []).filter((d) => d.status !== "cancelled");
-    if (loads.some((d) => d.status === "shipped") && l.progress.to_produce <= l.progress.produced) {
+    if (loads.some((d) => d.status === "shipped") && l.progress.to_produce <= l.progress.produced && !loads.some((d) => d.status === "ready") && !l.shortage) {
       return {
         key: "ok",
         row: "bg-teal-50/80 border-r-4 border-r-teal-500 hover:bg-teal-100/60",
@@ -256,7 +281,7 @@ export function factoryTone(l: Line): FactoryTone {
         key: "urgent",
         row: "bg-rose-50/75 border-r-4 border-r-rose-500 hover:bg-rose-100/50",
         badge: "bg-rose-600 text-white",
-        label: "تاخیری · در تولید",
+        label: lateText(l),
       };
     }
     return {
@@ -265,7 +290,7 @@ export function factoryTone(l: Line): FactoryTone {
         ? "bg-rose-50/60 border-r-4 border-r-rose-400 hover:bg-rose-100/40"
         : "bg-sky-50/75 border-r-4 border-r-sky-500 hover:bg-sky-100/50",
       badge: "bg-sky-600 text-white",
-      label: l.todo.includes("make") ? "در حال تولید" : "برنامه‌ریزی شده",
+      label: making(l),
     };
   }
   return {
@@ -320,7 +345,7 @@ export function roleTone(l: Line, me?: Me | null): FactoryTone {
         ? "bg-rose-50/85 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
         : "bg-amber-50/90 border-r-4 border-r-amber-500 hover:bg-amber-100/60",
       badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
-      label: late ? `تاخیری · ${TODO[t]}` : urgent ? `${l.priority_label} · ${TODO[t]}` : TODO[t],
+      label: late ? `${lateText(l)} · ${statusText(l)}` : urgent ? `${l.priority_label} · ${statusText(l)}` : statusText(l),
     };
   }
   if (l.stage === "revision") {
@@ -333,7 +358,7 @@ export function roleTone(l: Line, me?: Me | null): FactoryTone {
   }
   if (l.stage === "execution") {
     const loads = (l.dispatches ?? []).filter((d) => d.status !== "cancelled");
-    if (loads.some((d) => d.status === "shipped")) {
+    if (loads.some((d) => d.status === "shipped") && !openJob(l) && !loads.some((d) => d.status === "ready") && !l.shortage) {
       return {
         key: "ok",
         row: "bg-teal-50/80 border-r-4 border-r-teal-500 hover:bg-teal-100/60",
@@ -349,7 +374,7 @@ export function roleTone(l: Line, me?: Me | null): FactoryTone {
           ? "bg-rose-50/80 border-r-4 border-r-rose-500 hover:bg-rose-100/60"
           : "bg-amber-50/85 border-r-4 border-r-amber-400 hover:bg-amber-100/60",
         badge: late || urgent ? "bg-rose-600 text-white" : "bg-amber-500 text-white",
-        label: l.bought ? "منتظر پاسخ پشتیبانی" : "منتظر پاسخ کارخانه",
+        label: l.bought ? "منتظر پاسخ پشتیبانی" : "منتظر برنامه‌ریزی کارخانه",
       };
     }
     if (late) {
@@ -357,7 +382,7 @@ export function roleTone(l: Line, me?: Me | null): FactoryTone {
         key: "urgent",
         row: "bg-rose-50/75 border-r-4 border-r-rose-500 hover:bg-rose-100/50",
         badge: "bg-rose-600 text-white",
-        label: "تاخیری · در اجرا",
+        label: lateText(l),
       };
     }
     return {

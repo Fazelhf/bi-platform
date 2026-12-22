@@ -260,6 +260,11 @@ class OrderLine(TimeStampedModel):
         return self.item != Item.ROLL or any(n in self.product_label for n in _BOUGHT_NAMES)
 
     @property
+    def on_plan(self) -> bool:
+        """Made by the factory, so planned and recorded on برنامه تولید; demo rows stay off it."""
+        return not self.bought and not self.sheet.is_demo
+
+    @property
     def size(self) -> str:
         second = self.height_mm if self.item == Item.LABEL else self.length_m
         return f"{self.width_mm}×{second}" if self.width_mm and second else ""
@@ -563,8 +568,8 @@ class ProductionRun(TimeStampedModel):
 
 
 BOUGHT_STATUS = {
-    ProductionJob.Status.QUEUED: "منتظر تأمین پشتیبانی",
-    ProductionJob.Status.SCHEDULED: "موعد تأمین مشخص شد",
+    ProductionJob.Status.QUEUED: "پشتیبانی هنوز سفارش نداده",
+    ProductionJob.Status.SCHEDULED: "سفارش داده شد",
     ProductionJob.Status.RUNNING: "بخشی رسیده",
     ProductionJob.Status.DONE: "تأمین شد",
 }

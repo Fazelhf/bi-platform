@@ -5,7 +5,8 @@ import JalaliDateField from "@/components/JalaliDateField.vue";
 import { fa } from "./format";
 
 /** One line of small controls; on a phone folded behind its title. */
-defineProps<{ f: OrderFilter; reps: string[]; active: number; title?: string; priv?: boolean; quickActive?: boolean; colored?: boolean }>();
+withDefaults(defineProps<{ f: OrderFilter; reps: string[]; active: number; title?: string; priv?: boolean; quickActive?: boolean; colored?: boolean }>(),
+  { colored: undefined }); // left out = no such box, not «off»
 defineEmits<{ (e: "clear"): void; (e: "update:colored", v: boolean): void }>();
 const open = ref(false);
 const cards = ref(false);
@@ -47,7 +48,7 @@ const cards = ref(false);
         </button>
         <label v-if="colored !== undefined" class="inline-flex items-center gap-1.5 sel cursor-pointer select-none text-slate-600 hover:text-ink">
           <input type="checkbox" class="w-4 h-4 accent-emerald-600 rounded" :checked="colored" @change="$emit('update:colored', ($event.target as HTMLInputElement).checked)" />
-          <span class="whitespace-nowrap">نمایش رنگی وضعیت‌ها</span>
+          <span class="whitespace-nowrap text-ink">نمایش رنگی وضعیت‌ها</span>
         </label>
         <button v-if="active" class="text-slate-500 hover:text-ink px-2 py-1.5 whitespace-nowrap" @click="$emit('clear')">پاک کردن فیلتر</button>
       </div>

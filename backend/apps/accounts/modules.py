@@ -228,6 +228,7 @@ SECTION_MODULE = {
     "sales_b2b": "sales_b2b", "production": "production", "finance": "finance_cash",
     "commercial": "commercial", "commercial_foreign": "foreign", "crm": "crm",
 }
+SALES_MODULES = ("sales_team", "sales_org", "sales_b2b")
 CHANNEL_MODULE = {"team": "sales_team", "organizational": "sales_org", "b2b": "sales_b2b"}
 
 
@@ -339,7 +340,12 @@ def effective(user) -> dict[str, bool]:
 def granted(user) -> list[str]:
     """Keys opened by a setting rather than by the old rule."""
     o = overrides(user)
-    return [k for k, v in o.items() if v and k in BY_KEY and BY_KEY[k].grantable and not default(user, k)]
+    out = [k for k, v in o.items() if v and k in BY_KEY and BY_KEY[k].grantable and not default(user, k)]
+    # «کل بخش فروش» opens the other channels the same way: the menu and the
+    # router know a section outside one's own department only from this list.
+    if _authed(user) and not user.reads_company and sales_scope(user) == "all":
+        out += [k for k in SALES_MODULES if k not in out and user.department != k and has(user, k)]
+    return out
 
 
 def closed_by_path(user, path: str) -> Module | None:
@@ -360,20 +366,29 @@ def can_manage(user) -> bool:
     return _authed(user) and (user.is_superuser or user.role in {"executive", "admin"})
 
 
+# -- محدوده‌ی بخش فروش --------------------------------------------------------
+# How much of فروش, فروش ۲ and سفارش‌ها an account *reads*. Like the module
+# switches it never opens a write: entering figures, the team roster and the
+# signatures keep their own rules.
+
 SALES_SCOPES = ("own", "channel", "all")
 
 
 def default_sales_scope(user) -> str:
-    """Built-in sales visibility when neither the role nor the person has a
-    setting: executives / reads_company / superuser -> 'all', operator -> 'own',
-    everyone else -> 'channel'."""
+    """
+    The built-in scope when neither the role nor the person has a setting.
+
+    Company readers: 'all'. In a sales department: 'own' for a کارشناس,
+    'channel' for everyone above. Anyone else — مالی, پشتیبانی, مدیر سامانه —
+    has none (""): each section they are let into keeps its own rule.
+    """
     if not _authed(user):
         return "own"
-    if user.is_superuser or user.reads_company or user.role == "executive":
+    if user.reads_company:
         return "all"
-    if user.role == "operator":
-        return "own"
-    return "channel"
+    if user.department not in SALES_MODULES or user.role == "admin":
+        return ""
+    return "own" if user.role == "operator" else "channel"
 
 
 def role_sales_scope_setting(role: str, department: str) -> str:
@@ -384,15 +399,22 @@ def role_sales_scope_setting(role: str, department: str) -> str:
 
 
 def role_sales_scope(user) -> str:
+    """What the account gets before its own setting: its role's, else the rule."""
     if not _authed(user):
         return "own"
-    return role_sales_scope_setting(user.role, user.department or "") or default_sales_scope(user)
+    # Kept on the instance: one request asks this for every sales module.
+    got = getattr(user, "_role_sales_scope", None)
+    if got is None:
+        got = role_sales_scope_setting(user.role, user.department or "")
+        user._role_sales_scope = got
+    return got or default_sales_scope(user)
 
 
 def sales_scope(user) -> str:
-    """Effective sales visibility for `user`: 'own' | 'channel' | 'all'."""
+    """Effective reading scope: 'own' | 'channel' | 'all', or "" for no limit
+    set (see `default_sales_scope`)."""
     if not _authed(user):
         return "own"
     if user.is_superuser:
         return "all"
-    return getattr(user, "sales_scope", "") or role_sales_scope(user)
+    return user.sales_scope or role_sales_scope(user)

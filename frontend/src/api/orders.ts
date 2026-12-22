@@ -24,6 +24,8 @@ export interface JobOutput { id: number; date: string; qty: number; shift: strin
 export interface LineBrief {
   /** A label or a ribbon: پشتیبانی buys it in, the factory has no part in it. */
   bought: boolean;
+  /** Planned and recorded on برنامه تولید; not so for what is bought in, or a demo row. */
+  on_plan: boolean;
   id: number; sheet: number; sheet_number: string; is_demo: boolean; row: number; spec: string;
   /** The product name exactly as recorded; the row's size when the name says another. */
   title: string; other_size: string;
@@ -33,10 +35,15 @@ export interface LineBrief {
   per_carton: number | null; cartons: number | null;
 }
 
+/** One part of what is still to come. `planned: false` = no نوبت covers it yet. */
+export interface Part { qty: number; date: string | null; night: boolean; planned: boolean; late: boolean }
+
 export interface Job {
   id: number; number: string; plan_no: string; process: "slitting" | "print"; qty: number; status: string; status_label: string;
   machine: number | null; machine_name: string; planned_date: string | null; sequence: number;
   started_at: string | null; finished_at: string | null; note: string; produced: number;
+  /** It has a نوبت on برنامه تولید. */
+  has_runs: boolean;
   outputs: JobOutput[]; line?: LineBrief;
 }
 
@@ -64,6 +71,8 @@ export interface Line extends LineBrief {
   shortage: number; qty_waived: number;
   /** By when the factory says the rest is ready; null = not said, or nothing left to make. */
   ready_by: string | null;
+  /** What is still to be made, or to arrive: how many by when. */
+  parts: Part[];
   track_label: string; waiting_for: string[]; my_role: string | null;
   /** What the row needs from this user now; empty = not their turn. */
   todo: ("sign" | "revise" | "supply" | "make" | "release" | "ship" | "shortage")[];

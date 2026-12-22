@@ -53,7 +53,7 @@ const WORD: Record<string, string> = { day: "روز", week: "هفته", month: "
 
 <template>
   <div class="space-y-3">
-    <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-end gap-2 text-xs text-slate-500">
+    <div data-tour="pd-range" class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-end gap-2 text-xs text-slate-500">
       <label class="space-y-1 w-40"><span class="block">از</span><JalaliDateField v-model="from" :clearable="false" /></label>
       <label class="space-y-1 w-40"><span class="block">تا</span><JalaliDateField v-model="to" :clearable="false" /></label>
       <div class="flex bg-slate-100 rounded-xl p-1 text-sm" role="group" aria-label="تفکیک">
@@ -66,7 +66,7 @@ const WORD: Record<string, string> = { day: "روز", week: "هفته", month: "
 
     <div v-if="!d" class="grid grid-cols-2 lg:grid-cols-5 gap-3"><Skeleton v-for="i in 9" :key="i" class="h-20 rounded-card" /></div>
     <template v-else>
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div data-tour="pd-tiles" class="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div v-for="t in tiles" :key="t.label" class="bg-surface rounded-card shadow-soft p-3">
           <p class="text-xs text-slate-500">{{ t.label }}</p>
           <p class="text-xl font-bold text-ink mt-1">{{ t.value }}</p>
@@ -93,7 +93,7 @@ const WORD: Record<string, string> = { day: "روز", week: "هفته", month: "
         </div>
       </div>
 
-      <div v-if="d.differences.length" class="card">
+      <div v-if="d.differences.length" data-tour="pd-diff" class="card">
         <h3 class="text-sm font-bold text-ink px-2 pb-1">اختلاف با فرم روزانه‌ی تولید</h3>
         <p class="text-xs text-slate-500 px-2 pb-2">هیچ‌کدام دیگری را عوض نمی‌کند؛ عدد اشتباه را در جای خودش اصلاح کنید.</p>
         <table>

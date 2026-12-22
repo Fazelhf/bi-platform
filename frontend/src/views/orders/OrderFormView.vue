@@ -187,6 +187,11 @@ async function load() {
   try {
     [me.value, opts.value] = await Promise.all([ordersApi.me(), ordersApi.options()]);
     form.channel = me.value.channels[0]?.value ?? "team";
+    // مدیر پشتیبانی files «فروش نمابر مهر»; another channel only if she picks it.
+    if (me.value.is_support && !auth.me?.is_superuser && me.value.channels.some((c) => c.value === PRIVATE_CHANNEL)) {
+      form.channel = PRIVATE_CHANNEL;
+      channelPicked.value = true;
+    }
     if (editId.value) {
       const s = await ordersApi.sheet(editId.value);
       sheetNumber.value = s.number;
@@ -283,26 +288,26 @@ onMounted(load);
         {{ editId ? (sheetNumber ? `اصلاح برگه ${sheetNumber}` : "پیش‌نویس سفارش") : "برگه سفارش جدید" }}
         <span v-if="kind" class="font-normal text-sm text-slate-500">{{ isLabel ? "لیبل و ریبون" : "رول حرارتی" }}</span>
       </h2>
-      <label v-if="me && kind" class="flex items-center gap-2 text-sm text-slate-500">
+      <label v-if="me && kind" data-tour="of-channel" class="flex items-center gap-2 text-sm text-slate-500">
         کانال
         <select v-model="form.channel" class="bg-slate-100 rounded-lg px-2.5 py-1.5 text-base lg:text-sm text-ink outline-none" :disabled="!!sheetNumber && !auth.me?.is_superuser" @change="channelPicked = true">
           <option v-for="c in channels" :key="c.value" :value="c.value">{{ c.label }}</option>
         </select>
       </label>
-      <label v-if="kind && !sheetNumber" class="flex items-center gap-1.5 text-sm cursor-pointer select-none"
+      <label v-if="kind && !sheetNumber" data-tour="of-demo" class="flex items-center gap-1.5 text-sm cursor-pointer select-none"
              :class="form.is_demo ? 'text-violet-700' : 'text-slate-500'"
              title="برای آزمایش: شماره‌ی جدا، بدون اعلان و کارتابل؛ فقط مدیر سامانه حذفش می‌کند">
         <input v-model="form.is_demo" type="checkbox" class="accent-violet-600" /> دمو (آزمایشی)
       </label>
       <span class="flex-1" />
-      <span v-if="kind" class="text-xs text-slate-400">
+      <span v-if="kind" data-tour="of-chain" class="text-xs text-slate-400">
         امضا: <span v-for="(c, i) in chain" :key="i"><span class="text-slate-600">{{ c }}</span><span v-if="i < chain.length - 1"> ← </span></span>
       </span>
     </div>
 
     <div v-if="loading" class="space-y-2"><Skeleton v-for="i in 2" :key="i" class="h-24 rounded-card" /></div>
 
-    <div v-else-if="!kind" class="bg-surface rounded-card shadow-soft px-4 py-5 space-y-3">
+    <div v-else-if="!kind" data-tour="of-kind" class="bg-surface rounded-card shadow-soft px-4 py-5 space-y-3">
       <p v-if="error" class="text-red-600 text-sm">{{ error }}</p>
       <p class="text-sm text-slate-600">چه سفارشی ثبت می‌کنید؟</p>
       <div class="flex flex-wrap gap-2">
@@ -337,7 +342,7 @@ onMounted(load);
             <button type="button" class="text-slate-500 py-1" @click="copyRow(i)">کپی</button>
             <button v-if="isUnsent(r)" type="button" class="text-red-500 py-1" @click="removeRow(i)">حذف</button>
           </div>
-          <div class="grid cols gap-x-2 gap-y-2.5 px-3 py-2 items-start">
+          <div data-tour="of-row" class="grid cols gap-x-2 gap-y-2.5 px-3 py-2 items-start">
             <span class="hidden lg:block text-sm text-slate-400 pt-2">{{ fa(i + 1) }}</span>
 
             <div class="min-w-0 col-span-2 lg:col-span-1">
@@ -404,7 +409,7 @@ onMounted(load);
           </div>
 
           <!-- spec: always open, so nobody misses it -->
-          <div class="mx-3 mb-3 lg:mr-[40px] rounded-xl bg-slate-50 p-3 grid grid-cols-2 md:grid-cols-6 gap-2">
+          <div data-tour="of-spec" class="mx-3 mb-3 lg:mr-[40px] rounded-xl bg-slate-50 p-3 grid grid-cols-2 md:grid-cols-6 gap-2">
             <template v-if="isLabel">
               <label class="lbl">نوع
                 <select :value="r.item" class="fld bg-surface" @change="setItem(r, ($event.target as HTMLSelectElement).value as Item)">
@@ -447,12 +452,12 @@ onMounted(load);
           </div>
         </div>
 
-        <button class="w-full text-right px-4 py-2.5 border-t border-slate-100 text-sm text-sky-700 hover:bg-slate-50" @click="addRow">+ افزودن ردیف</button>
+        <button data-tour="of-add" class="w-full text-right px-4 py-2.5 border-t border-slate-100 text-sm text-sky-700 hover:bg-slate-50" @click="addRow">+ افزودن ردیف</button>
       </div>
 
       <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="sm:hidden fld bg-surface shadow-soft" />
       <!-- footer: above the phone tab bar (bottom-4 is the app's convention) -->
-      <div class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-x-3 gap-y-2 sticky bottom-4">
+      <div data-tour="of-foot" class="bg-surface rounded-card shadow-soft p-3 flex flex-wrap items-center gap-x-3 gap-y-2 sticky bottom-4">
         <input v-model="form.note" placeholder="یادداشت برگه (اختیاری)" class="hidden sm:block fld sm:flex-1 sm:min-w-[200px]" />
         <span class="w-full sm:w-auto text-sm text-slate-500">{{ fa(form.rows.length) }} ردیف · <b class="text-ink">{{ fa(totalRolls) }}</b> رول</span>
         <button class="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 text-sm text-slate-600 bg-slate-100 sm:bg-transparent hover:bg-slate-100 rounded-xl" :disabled="saving" @click="save(false)">{{ sheetNumber ? "ذخیره تغییرات" : "ذخیره پیش‌نویس" }}</button>

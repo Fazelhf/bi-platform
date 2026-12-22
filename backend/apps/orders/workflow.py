@@ -134,9 +134,15 @@ def todo(line: OrderLine, hats: roles.Hats) -> list[str]:
     for j in line.jobs.all():
         if j.process != ProductionJob.Process.SLITTING or j.status not in ProductionJob.OPEN or not hats.supplies(line):
             continue
-        if j.status == ProductionJob.Status.QUEUED:
+        made = sum(o.qty for o in j.outputs.all() if not o.voided_at)
+        if line.on_plan:
+            # Rolls wait here until they have a نوبت on برنامه تولید; a date
+            # promised, or a «شروع», without one is not a plan.
+            if not made and not j.runs.all():
+                out.append("supply")
+        elif j.status == ProductionJob.Status.QUEUED:
             out.append("supply")
-        elif sum(o.qty for o in j.outputs.all() if not o.voided_at) < j.qty:
+        elif made < j.qty:
             out.append("make")
     if hats.support and shortage(line):
         out.append("shortage")
@@ -351,8 +357,12 @@ def ready(line: OrderLine, source: str, qty: int, actor, from_production=False) 
     d = Dispatch.objects.create(line=line, source=source, qty=qty, from_production=from_production,
                                 release=Dispatch.Release.OK if private else Dispatch.Release.WAITING)
     where = Source(source).label + ((" (تأمین‌شده)" if line.bought else " (تولیدشده)") if from_production else "")
-    log(line, A.READY, actor, "", f"{qty} رول از {where}")
-    text = f"برگه {line.sheet.number} ردیف {line.row}: {qty} رول آماده ارسال از {where} ({line.customer_name})."
+    # One part of several: whoever is told of it is told what is still to come.
+    left = sum(max(j.qty - j.produced, 0) for j in line.jobs.filter(
+        process=ProductionJob.Process.SLITTING, status__in=ProductionJob.OPEN))
+    more = f"؛ {left} رول دیگر مانده" if left else ""
+    log(line, A.READY, actor, "", f"{qty} رول از {where}{more}")
+    text = f"برگه {line.sheet.number} ردیف {line.row}: {qty} رول آماده ارسال از {where} ({line.customer_name}){more}."
     if private:  # no مدیر فروش to ask: straight to the warehouse that has it
         shippers = roles.support_users() if source == Source.TEHRAN else roles.factory_users()
         notify([*shippers, line.sheet.created_by], actor, "submitted", text, line.sheet)

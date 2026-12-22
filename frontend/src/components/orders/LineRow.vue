@@ -5,7 +5,7 @@ import type { Signing } from "@/composables/useSigning";
 import { faDigits, jalaliLabel } from "@/utils/jalali";
 import RowAction from "./RowAction.vue";
 import StageSteps from "./StageSteps.vue";
-import { fa, factoryAnswer, itemTitle, onlyAnswer, roleTone, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
+import { fa, itemTitle, onlyParts, partTexts, roleTone, sheetLabel, specRest, statusText, statusTone, supplyText } from "./format";
 
 /**
  * One line of the order table: everything the paper form says, two or three
@@ -18,7 +18,7 @@ defineEmits<{ (e: "open"): void; (e: "changed"): void }>();
 const pickable = computed(() => !!props.sign?.canPick(props.line));
 const picked = computed(() => !!props.sign?.isPicked(props.line));
 const mine = computed(() => props.line.todo.length > 0);
-const answer = computed(() => factoryAnswer(props.line));
+const parts = computed(() => partTexts(props.line));
 const ft = computed(() => (props.colored ? roleTone(props.line, props.me) : null));
 const prodPct = computed(() => {
   const { to_produce, produced } = props.line.progress;
@@ -28,6 +28,7 @@ const prodPct = computed(() => {
 
 <template>
   <div
+    data-tour="ord-row"
     class="flex items-start gap-3 border-t border-slate-100 px-4 py-3 text-sm transition-colors"
     :class="[ft ? ft.row : '', selected ? (ft ? 'ring-2 ring-inset ring-sky-400' : 'bg-sky-50/60') : '']"
   >
@@ -38,7 +39,7 @@ const prodPct = computed(() => {
       <div class="min-w-0">
         <p v-if="withSheet" class="text-xs text-slate-500" :class="line.is_demo ? 'text-violet-700' : ''">{{ sheetLabel(line.sheet_number, line.is_demo) }} · {{ line.channel_label }}</p>
         <p class="text-ink font-medium flex flex-wrap items-center gap-1.5">
-          <span v-if="line.priority !== 'normal'" class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0" :class="line.priority === 'very_urgent' ? 'bg-red-600 text-white' : 'bg-rose-600 text-white'">{{ line.priority_label }}</span>
+          <span v-if="line.priority !== 'normal'" class="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0" :class="line.priority === 'critical' ? 'bg-red-600 text-white' : 'bg-rose-600 text-white'">{{ line.priority_label }}</span>
           <span>{{ itemTitle(line) }}</span>
         </p>
         <p class="sub">{{ specRest(line) }}</p>
@@ -58,10 +59,10 @@ const prodPct = computed(() => {
       </div>
       <div class="min-w-0 col-span-2 lg:col-span-1 space-y-1.5">
         <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <StageSteps :line="line" class="shrink-0" />
+          <StageSteps :line="line" class="shrink-0" data-tour="ord-steps" />
           <span v-if="ft" class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold whitespace-nowrap" :class="ft.badge">{{ ft.label }}</span>
-          <span v-else-if="!mine && !(answer && onlyAnswer(line))" :class="statusTone(line)">{{ statusText(line) }}</span>
-          <span v-else-if="mine && line.stage === 'ceo'" class="text-slate-600 text-xs">{{ supplyText(line) }}</span>
+          <span v-else-if="!mine && !onlyParts(line)" :class="statusTone(line)">{{ statusText(line) }}</span>
+          <span v-if="mine && line.stage === 'ceo'" class="text-slate-600 text-xs">{{ supplyText(line) }}</span>
         </div>
         <div v-if="ft && line.stage === 'execution' && line.progress.to_produce > 0" class="flex items-center gap-2 text-xs text-slate-600">
           <div class="flex-1 h-1.5 rounded-full bg-slate-200/80 overflow-hidden max-w-[140px]">
@@ -69,7 +70,7 @@ const prodPct = computed(() => {
           </div>
           <span class="tabular-nums">{{ fa(line.progress.produced) }} از {{ fa(line.progress.to_produce) }} رول</span>
         </div>
-        <p v-if="answer && answer.text !== 'هنوز جواب نداده'" :class="answer.tone"><span class="text-slate-400">{{ answer.who }}:</span> {{ answer.text }}</p>
+        <p v-for="(t, i) in parts" :key="t.text" data-tour="ord-parts" :class="t.tone"><span v-if="!i" class="text-slate-400">{{ line.bought ? "پشتیبانی" : "کارخانه" }}: </span>{{ t.text }}</p>
         <RowAction v-if="mine" :line="line" :sign="sign" @click.stop @open="$emit('open')" @changed="$emit('changed')" />
       </div>
       <p v-if="line.note" class="col-span-full text-xs text-slate-600"><span class="text-slate-400">توضیح:</span> {{ line.note }}</p>

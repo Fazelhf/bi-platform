@@ -445,15 +445,18 @@ class RollsToSupportTests(PlanTestCase):
 class RowAnswerTests(PlanTestCase):
     """What the factory says on the order row, beside the plan."""
 
-    def test_a_promised_date_is_not_a_run(self):
+    def test_the_row_cannot_go_around_the_plan(self):
         job = self.job()
-        planning.supply(self.line, self.factory, 1000, MON)
+        for stock, when in ((1000, MON), (0, MON), (0, None)):
+            with self.assertRaises(ValidationError):
+                planning.supply(self.line, self.factory, stock, when)
+        planning.supply(self.line, self.factory, 1000)
         job.refresh_from_db()
-        self.assertEqual((job.qty, job.status, job.planned_date, job.runs.count()), (4000, "scheduled", MON, 0))
+        self.assertEqual((job.qty, job.status, job.planned_date, job.runs.count()), (4000, "queued", None, 0))
         self.as_(self.factory)
         self.assertEqual([x["id"] for x in self.client.get("/api/orders/plan/queue/").data["new"]], [job.id])
         planning.delete_run(self.run_(job, SAT), self.factory)
-        self.assertEqual(self.status(job), "scheduled")  # the promise stands
+        self.assertEqual(self.status(job), "queued")
         self.assertEqual(self.ready(), 1000)
 
     def test_all_in_stock_leaves_nothing_to_make(self):

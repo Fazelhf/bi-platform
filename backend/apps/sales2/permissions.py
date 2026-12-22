@@ -76,19 +76,59 @@ class LedgerManage(BasePermission):
         return can_use_sales2(request.user) and request.method in ("GET", "HEAD", "OPTIONS")
 
 
-_DEPT_CHANNEL = {"sales_team": "team", "sales_org": "organizational", "sales_b2b": "b2b"}
+#: No person and no channel of their own: a scope that matches nothing.
+NOBODY = -1
 
 
 def scope_filter(user) -> tuple[str, int | None, str | None]:
-    """Return `(scope, employee_id, channel)` for `user` in فروش ۲."""
+    """
+    `(scope, employee_id, channel)` for `user` in فروش ۲.
+
+    Someone outside the sales departments whose scope nobody has set (مالی,
+    پشتیبانی, مدیر سامانه) reads all of it, as the module's switch promised.
+    """
     from apps.accounts.modules import sales_scope
+    from apps.core.permissions import CHANNEL_DEPARTMENT
     from apps.sales.models import DimEmployee
 
     scope = sales_scope(user)
-    ch = _DEPT_CHANNEL.get(getattr(user, "department", "") or "")
     if scope == "own":
-        emp_id = DimEmployee.objects.filter(user=user).values_list("id", flat=True).first()
-        return scope, (emp_id if emp_id is not None else -1), ch
+        emp = DimEmployee.objects.filter(user=user).values_list("id", flat=True).first()
+        return scope, emp or NOBODY, None
     if scope == "channel":
-        return scope, None, ch
+        ch = next((c for c, d in CHANNEL_DEPARTMENT.items() if d == user.department), None)
+        return scope, None if ch else NOBODY, ch
     return "all", None, None
+
+
+def documents_q(user, prefix: str = ""):
+    """The documents `user` may read, as a Q on `prefix` («invoice__» …)."""
+    from django.db.models import Q
+
+    scope, emp, ch = scope_filter(user)
+    if emp:
+        return Q(**{f"{prefix}salesperson_id": emp})
+    if ch == "team":
+        # آرپا's papers with no channel count as فروش همکار (analytics._docs).
+        return ~Q(**{f"{prefix}channel__in": ("b2b", "organizational")})
+    if ch:
+        return Q(**{f"{prefix}channel": ch})
+    return Q()
+
+
+def receipts_q(user):
+    """
+    The receipts `user` may read: what they recorded, what settled a document
+    they may read, and — nothing settled yet — those of their own customers.
+    """
+    from django.db.models import Q
+
+    from apps.sales2.models import ReceiptAllocation
+
+    scope, emp, ch = scope_filter(user)
+    if scope == "all":
+        return Q()
+    settled = ReceiptAllocation.objects.filter(documents_q(user, "invoice__")).values("receipt")
+    theirs = Q(customer__owner_id=emp) if emp else Q(customer__channel=ch)
+    unsettled = ~Q(pk__in=ReceiptAllocation.objects.values("receipt"))
+    return Q(created_by=user) | Q(pk__in=settled) | (unsettled & theirs)
