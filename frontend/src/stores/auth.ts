@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import api from "@/api/client";
 import { store } from "@/lib/storage";
+import { releaseDevice } from "@/composables/usePush";
 import type { Me, OtpChallenge } from "@/types";
 
 interface AuthState {
@@ -77,6 +78,7 @@ export const useAuthStore = defineStore("auth", {
       store.setJSON("me", data);
     },
     logout() {
+      if (this.access) releaseDevice(this.access);
       this.access = this.refresh = this.me = null;
       store.remove("access");
       store.remove("refresh");

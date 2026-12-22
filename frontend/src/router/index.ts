@@ -544,6 +544,8 @@ const router = createRouter({
         // Everyone's own account security (two-step login) — not the admin panel.
         { path: "security", name: "security", component: () => import("@/views/SecurityView.vue") },
         { path: "profile/:id", name: "profile", component: () => import("@/views/ProfileView.vue") },
+        // A tapped system notification: marks it read and opens its page.
+        { path: "notification/:id(\\d+)", name: "notification", props: true, component: () => import("@/views/NotificationView.vue") },
 
         // --- Site settings (appearance + KPI formulas) — CEO's own controls.
         // User/role/data administration lives in the Admin Panel instead.

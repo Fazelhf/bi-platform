@@ -4,6 +4,7 @@ import { pulse, usePulse } from "@/composables/usePulse";
 import { useRouter } from "vue-router";
 import { notificationsApi } from "@/api/platform";
 import { confirm, toast } from "@/composables/useUi";
+import { usePush } from "@/composables/usePush";
 import { useClickOutside } from "@/composables/useClickOutside";
 import type { AppNotification } from "@/types";
 
@@ -137,6 +138,29 @@ function since(iso: string): string {
 }
 
 usePulse();
+
+// ---- on this device: the phone's or the desktop's own notifications
+const { state: push, busy: pushBusy, enable, disable, test } = usePush();
+const PUSH_NOTE: Partial<Record<typeof push.value, string>> = {
+  install: "برای اعلان روی آیفون: در Safari، Share و سپس «Add to Home Screen»؛ بعد برنامه را از صفحه‌ی اصلی باز کنید.",
+  denied: "اعلان این سایت در مرورگر مسدود است؛ از تنظیمات سایت (کنار نشانی) آن را Allow کنید و صفحه را تازه کنید.",
+  unsupported: "این مرورگر اعلان روی دستگاه را پشتیبانی نمی‌کند.",
+};
+async function togglePush() {
+  try {
+    await (push.value === "on" ? disable() : enable());
+  } catch (e) {
+    toast.error(e instanceof Error && /[آ-ی]/.test(e.message) ? e.message : "اتصال به سرویس اعلان مرورگر برقرار نشد؛ کمی بعد دوباره امتحان کنید.");
+  }
+}
+async function testPush() {
+  try {
+    const r = await test();
+    (r.ok ? toast.success : toast.error)(r.detail);
+  } catch {
+    toast.error("ارسال آزمایشی انجام نشد.");
+  }
+}
 </script>
 
 <template>
@@ -176,6 +200,16 @@ usePulse();
           <button v-if="items.length" class="text-red-500 hover:underline" @click="clearAll">
             پاک‌کردن همه
           </button>
+        </div>
+      </div>
+      <div v-if="push !== 'checking'" class="px-4 py-2 border-b border-slate-100 text-xs text-slate-500">
+        <p v-if="PUSH_NOTE[push]" class="leading-5">{{ PUSH_NOTE[push] }}</p>
+        <div v-else class="flex items-center gap-3">
+          <label class="flex items-center gap-2 flex-1 cursor-pointer">
+            <input type="checkbox" :checked="push === 'on'" :disabled="pushBusy" @click.prevent="togglePush" />
+            نمایش اعلان روی این دستگاه
+          </label>
+          <button v-if="push === 'on'" class="text-brand-600 hover:underline disabled:opacity-50" :disabled="pushBusy" @click="testPush">ارسال آزمایشی</button>
         </div>
       </div>
       <div v-if="!items.length" class="p-6 text-center text-sm text-slate-400">

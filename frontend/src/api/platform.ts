@@ -23,8 +23,8 @@ export const notificationsApi = {
     const { data } = await api.get("/executive/notifications/unread_count/");
     return data.count;
   },
-  async markRead(id: number) {
-    await api.post(`/executive/notifications/${id}/mark_read/`);
+  async markRead(id: number): Promise<AppNotification> {
+    return (await api.post(`/executive/notifications/${id}/mark_read/`)).data;
   },
   async markAllRead() {
     await api.post("/executive/notifications/mark_all_read/");

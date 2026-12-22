@@ -42,7 +42,7 @@ from .calendar_rules import digest_text, occurrences
 from django.db import transaction
 
 from .models_calendar import (
-    Calendar, CalendarSettings, CalendarShare, Event, EventLog, EventResponse, Holiday, WorkWeek,
+    Calendar, CalendarSettings, CalendarShare, Event, EventLog, EventResponse, EventSms, Holiday, WorkWeek,
 )
 from .views import OfficeAccess
 from .workdays import _off, day_info
@@ -256,7 +256,7 @@ class EventSerializer(serializers.ModelSerializer):
     class Meta:
         model = Event
         fields = ("id", "calendar", "calendar_name", "color", "title", "kind", "priority", "start", "end",
-                  "all_day", "repeat", "repeat_until", "respond_by", "reminders", "location", "online_link",
+                  "all_day", "repeat", "repeat_until", "respond_by", "reminders", "sms", "location", "online_link",
                   "description", "attendees", "attendee_names", "guests", "responses", "my_response",
                   "comment_count", "attachments", "action_items", "minutes", "minutes_at", "cancelled_at",
                   "cancel_reason", "series", "original_start", "in_meeting", "created_by", "created_by_name",
@@ -397,7 +397,7 @@ class EventViewSet(viewsets.ModelViewSet):
                 status=EventResponse.Status.PENDING, note="", proposed_start=None, proposed_end=None,
                 responded_at=None)
             _notify(self.request.user, ev.attendees.filter(pk__in=before), ev,
-                    f"زمان «{ev.title}» تغییر کرد — {_when_label(ev)}؛ لطفاً دوباره پاسخ دهید.")
+                    f"زمان «{ev.title}» تغییر کرد — {_when_label(ev)}؛ لطفاً دوباره پاسخ دهید.", sms=True)
 
     def perform_destroy(self, instance):
         self._own(instance)
@@ -421,11 +421,15 @@ def _when_label(ev: Event, at=None) -> str:
     return label if ev.all_day and at is None else f"{label} ساعت {when:%H:%M}"
 
 
-def _notify(actor, people, ev: Event, message: str, target: bool = True) -> None:
+def _notify(actor, people, ev: Event, message: str, target: bool = True, sms: bool = False) -> None:
+    """In the app and on their devices; with `sms`, by SMS as well if the event asks for it."""
+    people = [u for u in people if u.pk != actor.pk]
+    if sms and ev.sms:
+        EventSms.objects.bulk_create([EventSms(event=ev, user=u, text=message[:300]) for u in people])
     Notification.objects.bulk_create([
         Notification(recipient=u, actor=actor, verb="calendar", message=message[:300],
                      target_label="office.Event" if target else "", target_id=str(ev.pk) if target else "")
-        for u in people if u.pk != actor.pk
+        for u in people
     ])
 
 
@@ -433,7 +437,7 @@ def _invite(actor, ev: Event, people) -> None:
     by = ""
     if ev.respond_by:
         by = f" — لطفاً تا {_when_label(ev, ev.respond_by)} پاسخ دهید"
-    _notify(actor, people, ev, f"دعوت {_name(actor)} به {ev.get_kind_display()}: «{ev.title}» — {_when_label(ev)}{by}")
+    _notify(actor, people, ev, f"دعوت {_name(actor)} به {ev.get_kind_display()}: «{ev.title}» — {_when_label(ev)}{by}", sms=True)
 
 
 def _day_start(iso: str) -> datetime:
@@ -637,6 +641,7 @@ class CalendarSettingsView(APIView):
             "can_edit": self._can_edit(user, st),
             "can_name_office": is_admin(user) or is_ceo(user),
             "can_edit_workdays": sets_calendar(user),
+            "me_has_phone": bool(sms.normalize_phone(user.phone)),
             "is_office_manager": any(u.pk == user.pk for u in office),
         }
 

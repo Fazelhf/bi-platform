@@ -282,6 +282,18 @@ class AuditLog(models.Model):
 # --------------------------------------------------------------------------
 # Notifications — the workflow's messenger
 # --------------------------------------------------------------------------
+class NotificationQuerySet(models.QuerySet):
+    """Most notifications are written in bulk, which skips `save`: this is
+    where those reach the recipients' devices (apps.core.push)."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        from apps.core import push
+
+        rows = super().bulk_create(objs, *args, **kwargs)
+        push.enqueue(rows)
+        return rows
+
+
 class Notification(TimeStampedModel):
     """In-app notification. Submit -> notifies approvers; decision -> notifies
     the submitter. The frontend bell polls unread count."""
@@ -299,11 +311,36 @@ class Notification(TimeStampedModel):
     target_id = models.CharField(max_length=40, blank=True)
     is_read = models.BooleanField(default=False)
 
+    objects = NotificationQuerySet.as_manager()
+
     class Meta:
         ordering = ("-created_at",)
 
     def __str__(self) -> str:
         return f"→ {self.recipient}: {self.message[:50]}"
+
+    def save(self, *args, **kwargs):
+        from apps.core import push
+
+        new = self._state.adding
+        super().save(*args, **kwargs)
+        if new:
+            push.enqueue([self])
+
+
+class PushSubscription(TimeStampedModel):
+    """One browser or installed app that shows a person's notifications as
+    the system's own (apps.core.push). Removed on sign-out."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="push_subscriptions"
+    )
+    endpoint = models.CharField(max_length=1000, unique=True)
+    p256dh = models.CharField(max_length=120)
+    auth = models.CharField(max_length=40)
+
+    def __str__(self) -> str:
+        return f"{self.user} · {self.endpoint[:40]}"
 
 
 class SiteSetting(TimeStampedModel):

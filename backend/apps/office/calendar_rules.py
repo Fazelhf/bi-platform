@@ -22,7 +22,7 @@ from django.utils import timezone
 from apps.core import jalali
 from apps.core.models import Notification
 
-from .models_calendar import Calendar, CalendarSettings, Event, ReminderLog
+from .models_calendar import Calendar, CalendarSettings, Event, EventSms, ReminderLog
 from .workdays import _off
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ MAX_OCCURRENCES = 800
 STALE_AFTER = timedelta(hours=2)
 #: An SMS held back by the quiet hours may wait this long for them to end.
 SMS_HOLD = timedelta(hours=12)
+#: A queued SMS (`EventSms`) older than this is dropped: the cron was down.
+QUEUE_STALE = timedelta(hours=24)
 
 
 def sms_allowed(now: datetime, st: CalendarSettings) -> bool:
@@ -173,7 +175,7 @@ def run(now: datetime | None = None) -> dict:
         leads = lead_minutes(ev, rules)
         if not leads:
             continue
-        sms_on = bool(rules.get(ev.priority, {}).get("sms"))
+        sms_on = ev.sms or bool(rules.get(ev.priority, {}).get("sms"))
         for s, _ in occurrences(ev, now - look_back, window_end, off):
             if s < now - timedelta(minutes=1):
                 continue  # Already begun: a reminder now would only be noise.
@@ -198,11 +200,28 @@ def run(now: datetime | None = None) -> dict:
                 # By SMS: only within the allowed hours — one due at 06:30 goes at 08:00.
                 if sms_on and sms_open and now - SMS_HOLD < due and _log_once(f"s:{stamp}"):
                     for u in people if people is not None else recipients(ev, team):
-                        if (u.pk in team_ids or st.sms_attendees) and _send_sms(u, text, ev.title):
+                        if (ev.sms or u.pk in team_ids or st.sms_attendees) and _send_sms(u, text, ev.title):
                             sent["sms"] += 1
 
+    if sms_open:
+        sent["sms"] += send_queued(now)
     sent["digests"] = send_digest(now, st, off)
     return sent
+
+
+def send_queued(now: datetime) -> int:
+    """The invitations and changes waiting to go by SMS (`EventSms`)."""
+    n = 0
+    for q in EventSms.objects.select_related("event", "user"):
+        # Taken before it is sent: two runs that overlap never both send it.
+        if not EventSms.objects.filter(pk=q.pk).delete()[0]:
+            continue
+        ev = q.event
+        over = not ev.repeat and not ev.cancelled_at and ev.end < now
+        if over or q.created_at < now - QUEUE_STALE or not q.user.is_active:
+            continue
+        n += _send_sms(q.user, q.text, ev.title)
+    return n
 
 
 def tomorrow_agenda(user, day: date, off=None) -> list[tuple[datetime, Event]]:

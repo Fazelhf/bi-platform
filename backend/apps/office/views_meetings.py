@@ -230,8 +230,8 @@ class MeetingViewSet(EventViewSet):
         r.save()
         log(ev, request.user, "proposal_accepted", f"{who} — {_when_label(ev)}")
         _notify(request.user, ev.attendees.exclude(pk=r.user_id), ev,
-                f"«{ev.title}» به پیشنهاد {who} به {_when_label(ev)} منتقل شد؛ لطفاً دوباره پاسخ دهید.")
-        _notify(request.user, [r.user], ev, f"پیشنهاد شما پذیرفته شد: «{ev.title}» — {_when_label(ev)}")
+                f"«{ev.title}» به پیشنهاد {who} به {_when_label(ev)} منتقل شد؛ لطفاً دوباره پاسخ دهید.", sms=True)
+        _notify(request.user, [r.user], ev, f"پیشنهاد شما پذیرفته شد: «{ev.title}» — {_when_label(ev)}", sms=True)
         return Response(_fresh(ev, request))
 
     # ---- cancelling ---------------------------------------------------------------
@@ -252,12 +252,12 @@ class MeetingViewSet(EventViewSet):
             ev.exdates = sorted(set((ev.exdates or []) + [at.isoformat()]))
             ev.save(update_fields=["exdates", "updated_at"])
             log(ev, request.user, "occurrence_cancelled", f"{_when_label(ev, at)}{tail}")
-            _notify(request.user, ev.attendees.all(), ev, f"«{ev.title}» ({_when_label(ev, at)}) لغو شد{tail}")
+            _notify(request.user, ev.attendees.all(), ev, f"«{ev.title}» ({_when_label(ev, at)}) لغو شد{tail}", sms=True)
         else:
             ev.cancelled_at, ev.cancel_reason = timezone.now(), reason
             ev.save(update_fields=["cancelled_at", "cancel_reason", "updated_at"])
             log(ev, request.user, "cancelled", reason)
-            _notify(request.user, ev.attendees.all(), ev, f"«{ev.title}» ({_when_label(ev)}) لغو شد{tail}")
+            _notify(request.user, ev.attendees.all(), ev, f"«{ev.title}» ({_when_label(ev)}) لغو شد{tail}", sms=True)
         return Response(_fresh(ev, request))
 
     # ---- one occurrence of a series -------------------------------------------------------
@@ -281,7 +281,7 @@ class MeetingViewSet(EventViewSet):
             calendar=d.get("calendar", master.calendar), title=d.get("title", master.title),
             kind=d.get("kind", master.kind), priority=d.get("priority", master.priority),
             start=d.get("start", original), end=d.get("end", original + length),
-            all_day=d.get("all_day", master.all_day), reminders=d.get("reminders", master.reminders),
+            all_day=d.get("all_day", master.all_day), reminders=d.get("reminders", master.reminders), sms=d.get("sms", master.sms),
             location=d.get("location", master.location), online_link=d.get("online_link", master.online_link),
             description=d.get("description", master.description), guests=d.get("guests", master.guests),
             respond_by=d.get("respond_by", master.respond_by), created_by=master.created_by,
@@ -299,7 +299,7 @@ class MeetingViewSet(EventViewSet):
         log(ev, request.user, "created", f"از تکرارهای «{master.title}» ({_when_label(master, original)})")
         if moved:
             _notify(request.user, ev.attendees.all(), ev,
-                    f"«{ev.title}» ({_when_label(master, original)}) به {_when_label(ev)} تغییر کرد؛ لطفاً پاسخ دهید.")
+                    f"«{ev.title}» ({_when_label(master, original)}) به {_when_label(ev)} تغییر کرد؛ لطفاً پاسخ دهید.", sms=True)
         return Response(_fresh(ev, request), status=status.HTTP_201_CREATED)
 
     # ---- discussion ----------------------------------------------------------------

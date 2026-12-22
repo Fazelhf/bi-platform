@@ -44,7 +44,7 @@ const localParts = (iso: string) => {
 const form = reactive({
   calendar: 0, title: "", kind: "meeting" as EventKind, priority: "normal" as Priority,
   startDate: "", startTime: "09:00", endDate: "", endTime: "10:00", all_day: false,
-  repeat: "" as Repeat, repeat_until: "", respond_by: "", customReminders: false, reminders: [] as number[],
+  repeat: "" as Repeat, repeat_until: "", respond_by: "", customReminders: false, reminders: [] as number[], sms: false,
   attendees: [] as number[], guests: [] as string[], location: "", online_link: "", description: "",
 });
 
@@ -66,7 +66,7 @@ function reset() {
       startDate: s.date, startTime: s.time, endDate: en.date, endTime: en.time, all_day: e.all_day,
       repeat: e.repeat, repeat_until: e.repeat_until ?? "", respond_by: e.respond_by ? localStamp(e.respond_by) : "",
       customReminders: e.reminders !== null,
-      reminders: [...(e.reminders ?? [])], attendees: [...e.attendees], guests: [...(e.guests ?? [])], location: e.location, online_link: e.online_link ?? "",
+      reminders: [...(e.reminders ?? [])], sms: e.sms, attendees: [...e.attendees], guests: [...(e.guests ?? [])], location: e.location, online_link: e.online_link ?? "",
       description: e.description,
     });
     if (props.occurrence) form.repeat = "";
@@ -80,7 +80,7 @@ function reset() {
   Object.assign(form, {
     calendar: own?.id ?? 0, title: "", kind: "meeting", priority: "normal",
     startDate: date, startTime, endDate: date, endTime, all_day: false,
-    repeat: "", repeat_until: "", respond_by: "", customReminders: false, reminders: [], attendees: [], guests: [], location: "", online_link: "", description: "",
+    repeat: "", repeat_until: "", respond_by: "", customReminders: false, reminders: [], sms: false, attendees: [], guests: [], location: "", online_link: "", description: "",
   });
 }
 watch(() => [props.event, props.at], reset, { immediate: true });
@@ -114,6 +114,12 @@ function addGuest() {
   guest.value = "";
 }
 
+/** Ticked for SMS, but with no mobile number on file. */
+const noPhone = computed(() => [
+  ...(!props.event && props.settings?.me_has_phone === false ? ["خودتان"] : []),
+  ...form.attendees.map((id) => peopleById.value.get(id)).filter((p) => p?.has_phone === false).map((p) => p!.name),
+]);
+
 // ---- save --------------------------------------------------------------------
 const saving = ref(false);
 async function save() {
@@ -127,7 +133,7 @@ async function save() {
     const body = {
       calendar: form.calendar, title: form.title.trim(), kind: form.kind, priority: form.priority,
       start, end, all_day: form.all_day, repeat: form.repeat, repeat_until: form.repeat ? form.repeat_until || null : null,
-      reminders: form.customReminders ? form.reminders : null, attendees: form.attendees,
+      reminders: form.customReminders ? form.reminders : null, sms: form.sms, attendees: form.attendees,
       guests: [...form.guests, ...(guest.value.trim() ? [guest.value.trim()] : [])],
       respond_by: form.attendees.length && form.respond_by ? form.respond_by : null,
       location: form.location, online_link: form.online_link.trim(), description: form.description,
@@ -297,6 +303,15 @@ watch(() => [form.attendees.slice(), form.startDate, form.startTime, form.endDat
                   :class="form.reminders.includes(m) ? 'bg-sky-500 text-white border-transparent' : 'border-slate-200 text-slate-600 bg-surface'"
                   @click="toggleLead(m)">{{ leadLabel(m) }}</button>
         </div>
+        <label class="flex items-center gap-2 pt-1 cursor-pointer"><input v-model="form.sms" type="checkbox" /> همراه با پیامک</label>
+        <template v-if="form.sms">
+          <p class="text-xs text-slate-500 leading-5">
+            دعوت، تغییر زمان، لغو و یادآوری این برنامه برای شما و همکاران انتخاب‌شده پیامک هم می‌شود
+            <template v-if="settings">(بین ساعت {{ settings.sms_from }} تا {{ settings.sms_until }})</template>.
+          </p>
+          <p v-if="noPhone.length" class="text-xs text-amber-700">شماره‌ی موبایل ثبت نشده و پیامک نمی‌گیرند: {{ noPhone.join("، ") }}</p>
+          <p v-if="settings && !settings.sms_ready" class="text-xs text-rose-600">{{ settings.sms_status.detail }} تا رفع آن پیامکی ارسال نمی‌شود.</p>
+        </template>
       </div>
 
       <!-- Attendees -->

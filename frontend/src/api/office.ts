@@ -7,6 +7,8 @@ export interface Person {
   job_title_fa: string;
   avatar_color: string;
   avatar_image: string;
+  /** An SMS could reach them (from the people list only). */
+  has_phone?: boolean;
 }
 
 export interface LetterTag {

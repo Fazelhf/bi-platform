@@ -119,6 +119,8 @@ export interface CalendarEvent {
   repeat_until: string | null;
   /** Minutes before the start; null = the priority's default. */
   reminders: number[] | null;
+  /** «همراه با پیامک»: its invitation, changes and reminders go by SMS too. */
+  sms: boolean;
   location: string;
   description: string;
   attendees: number[];
@@ -225,6 +227,8 @@ export interface CalendarSettings {
   can_edit: boolean;
   can_name_office: boolean;
   is_office_manager: boolean;
+  /** The caller has a mobile number on file. */
+  me_has_phone: boolean;
 }
 
 export const calendarApi = {

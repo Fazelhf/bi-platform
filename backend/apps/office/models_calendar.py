@@ -142,6 +142,10 @@ class Event(TimeStampedModel):
     respond_by = models.DateTimeField(null=True, blank=True)
     #: Minutes before the start to remind; null = the priority's default from `CalendarSettings`.
     reminders = models.JSONField(null=True, blank=True)
+    #: «همراه با پیامک»: whoever this event reminds or invites hears by SMS
+    #: too, whatever its priority's rule and `CalendarSettings.sms_attendees` say.
+    #: A database default too: the release before this one goes on adding events meanwhile.
+    sms = models.BooleanField(default=False, db_default=False)
     location = models.CharField(max_length=200, blank=True)
     #: An online meeting's link (Skype, Google Meet, Teams, …).
     online_link = models.URLField(max_length=500, blank=True)
@@ -316,6 +320,21 @@ class CalendarSettings(models.Model):
     @classmethod
     def get(cls) -> "CalendarSettings":
         return cls.objects.get_or_create(pk=1)[0]
+
+
+class EventSms(models.Model):
+    """An SMS an event owes someone — an invitation, a new time, a
+    cancellation. Written with the change itself and sent by the reminder run,
+    so saving never waits on the gateway and the SMS hours are kept."""
+
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    text = models.CharField(max_length=300)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("id",)
+        verbose_name = "پیامک در صف تقویم"
 
 
 class ReminderLog(models.Model):

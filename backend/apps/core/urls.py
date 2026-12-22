@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from apps.core import views
+from apps.core import views, views_push
 
 router = DefaultRouter()
 router.register("formulas", views.FormulaViewSet)
@@ -16,5 +16,7 @@ urlpatterns = [
     path("trend/", views.ExecutiveTrendView.as_view(), name="executive-trend"),
     path("export/", views.DashboardExportView.as_view(), name="dashboard-export"),
     path("export/chart/", views.ChartExportView.as_view(), name="chart-export"),
+    path("push/", views_push.PushView.as_view(), name="push"),
+    path("push/test/", views_push.PushTestView.as_view(), name="push-test"),
     path("", include(router.urls)),
 ]

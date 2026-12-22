@@ -10,6 +10,9 @@ django-filter==25.1
 # --- Auth ---
 djangorestframework-simplejwt==5.5.1
 
+# --- Web Push (apps/core/push.py): encryption and signing ---
+cryptography==46.0.7
+
 # --- API docs ---
 drf-spectacular==0.28.0
 

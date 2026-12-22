@@ -440,13 +440,17 @@ class OfficePeopleView(APIView):
     def get(self, request):
         from django.contrib.auth import get_user_model
 
+        from apps.accounts.sms import normalize_phone
+
         people = (
             get_user_model().objects
             .filter(is_active=True)
             .exclude(pk=request.user.pk)
             .order_by("display_name_fa", "username")
         )
+        # Whether an SMS could reach them — never the number itself.
+        phones = {u.pk: bool(normalize_phone(u.phone)) for u in people}
         return Response({
-            "people": PersonSerializer(people, many=True).data,
+            "people": [{**p, "has_phone": phones[p["id"]]} for p in PersonSerializer(people, many=True).data],
             "tags": LetterTagSerializer(LetterTag.objects.all(), many=True).data,
         })

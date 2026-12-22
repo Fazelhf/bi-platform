@@ -219,7 +219,7 @@ _HASHED_ASSET = re.compile(r"^/assets/.+-[A-Za-z0-9_-]{8,}\.(?:js|css)$")
 # worker cached for even a minute is a deploy that reaches some phones and not
 # others, with no way to tell which. `sw.js` additionally lists the precache
 # manifest: served stale, it would keep reinstalling the previous release.
-_PWA_CONTROL = {"/sw.js", "/registerSW.js", "/site.webmanifest"}
+_PWA_CONTROL = {"/sw.js", "/push-sw.js", "/registerSW.js", "/site.webmanifest"}
 
 
 def _spa_asset_headers(headers, path, url):
@@ -314,6 +314,15 @@ SMS_REMINDER_BODY_ID = env("SMS_REMINDER_BODY_ID", default="")
 SMS_REMINDER_FROM = env("SMS_REMINDER_FROM", default="")
 SMS_BASE_URL = env("SMS_BASE_URL", default="https://rest.payamak-panel.com/api/SendSMS")
 SMS_TIMEOUT = env.int("SMS_TIMEOUT", default=10)
+
+# --- Web Push: notifications on the device itself (apps.core.push) ---
+# Works with nothing set. WEBPUSH_CONTACT is who a push service writes to about
+# our messages (an https: or mailto: address). If the host cannot reach
+# Google / Mozilla / Apple directly, WEBPUSH_PROXY=http://host:port goes
+# through a proxy — for these requests only.
+WEBPUSH_CONTACT = env("WEBPUSH_CONTACT", default="https://ntpbi.ir")
+WEBPUSH_PROXY = env("WEBPUSH_PROXY", default="")
+WEBPUSH_TIMEOUT = env.int("WEBPUSH_TIMEOUT", default=20)
 
 # --- Two-step login (OTP over SMS) ---
 OTP_TTL_SECONDS = env.int("OTP_TTL_SECONDS", default=180)

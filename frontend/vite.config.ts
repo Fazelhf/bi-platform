@@ -83,6 +83,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Showing a push and following a tap on it: public/push-sw.js. Kept
+        // out of the precache — the browser re-reads it with sw.js itself.
+        importScripts: ["push-sw.js"],
+        globIgnores: ["push-sw.js"],
         // echarts alone is half a megabyte; the default 2 MiB ceiling would
         // silently drop it from the precache and the charts page would be the
         // one screen that needs the network.

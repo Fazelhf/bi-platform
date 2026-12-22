@@ -29,6 +29,11 @@ async function beat(badges: boolean) {
   } catch { /* the next beat catches up */ }
 }
 
+/** Something just arrived: count it now. */
+export function beatNow() {
+  if (users > 0) beat(false);
+}
+
 function tick() {
   ticks += 1;
   // In the background only presence matters (online = seen within 2 minutes).

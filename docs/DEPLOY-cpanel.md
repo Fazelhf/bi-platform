@@ -91,6 +91,27 @@ SMS_BODY_ID=کد-الگوی-تأییدشده
 > python manage.py smstest --to 0912...  # یک پیامک واقعی
 > ```
 
+### یادآوری تقویم، پیامک تقویم و اعلان روی دستگاه
+
+**۱. کران (لازم).** یادآوری جلسات و همه‌ی پیامک‌های تقویم — از جمله «همراه با پیامک» — را
+این دستور می‌فرستد. در cPanel → **Cron Jobs**، هر ۵ دقیقه:
+
+```
+*/5 * * * * source /home/ntpbiir/virtualenv/bi-platform/backend/3.12/bin/activate && cd ~/bi-platform/backend && python manage.py calendar_reminders
+```
+
+**۲. خط پیامک.** متن آزاد از خط اختصاصی می‌رود: `SMS_REMINDER_FROM=شماره‌ی-خط` در `.env`.
+
+**۳. اعلان روی گوشی و سیستم (Web Push)** تنظیمی نمی‌خواهد؛ کلیدش از `SECRET_KEY` ساخته می‌شود.
+فقط سرور باید به سرویس اعلان مرورگرها وصل شود. بررسی روی خود سرور:
+
+```bash
+for h in fcm.googleapis.com updates.push.services.mozilla.com web.push.apple.com; do curl -s -o /dev/null -w "$h %{http_code}\n" --max-time 20 https://$h/; done
+```
+
+هر عددی جز `000` یعنی وصل است. `000` یعنی سرور به آن سرویس راه ندارد؛ آن‌وقت
+`WEBPUSH_PROXY=http://host:port` را در `.env` بگذارید (فقط برای همین درخواست‌ها به کار می‌رود).
+
 ## گام ۷ — دیتابیس + استاتیک + داده‌ی اولیه (SSH)
 
 ```bash
