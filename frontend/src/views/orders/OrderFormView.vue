@@ -6,6 +6,8 @@ import {
 } from "@/api/orders";
 import { useAuthStore } from "@/stores/auth";
 import { confirm, toast } from "@/composables/useUi";
+import { useStockCheck } from "@/composables/useStockCheck";
+import StockHint from "@/components/orders/StockHint.vue";
 import SuggestField from "@/components/orders/SuggestField.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
@@ -143,6 +145,15 @@ function onRolls(r: Row, v: string) {
   r.rolls = v === "" ? null : Number(v);
   r.rolls_manual = true;
 }
+
+/** Is this very item in stock? Asked as the row is filled. */
+const { stores: stockStores, answers: stockOf } = useStockCheck(() => (kind.value ? {
+  rows: form.rows.map((r) => (r.locked ? {} : {
+    item: r.item, product_label: r.product_label, width_mm: r.width_mm, length_m: r.length_m, height_mm: r.height_mm,
+    label_rows: r.label_rows, labels_per_roll: r.labels_per_roll, grammage: r.grammage, paper_type: r.paper_type,
+    print_type: r.print_type, print_text: r.print_text,
+  })),
+} : null));
 
 /** Rows still to be sent; with none (مدیر سامانه correcting a sent sheet) there is only «ذخیره». */
 const unsent = computed(() => form.rows.filter((r) => isUnsent(r)).length);
@@ -449,6 +460,7 @@ onMounted(load);
             </label>
             <label class="lbl">تحویل تا<JalaliDateField v-model="r.due_date" /></label>
             <label class="lbl md:col-span-2">توضیحات<input v-model="r.note" class="fld bg-surface" placeholder="بانک صادرات فارس" /></label>
+            <StockHint v-if="!r.locked" class="col-span-full" :answer="stockOf[i]" :stores="stockStores" :rolls="r.rolls" />
           </div>
         </div>
 

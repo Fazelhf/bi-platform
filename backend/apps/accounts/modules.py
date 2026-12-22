@@ -125,6 +125,24 @@ def _plan_manage(u) -> bool:
     return u.is_superuser or is_in(u, factory_users())
 
 
+def _stock(u) -> bool:
+    # Whoever keeps a store, and whoever reads the company.
+    return _authed(u) and (u.is_superuser or u.reads_company or u.role == "executive"
+                           or _stock_tehran(u) or _stock_factory(u) or u.department == "support")
+
+
+def _stock_tehran(u) -> bool:
+    if not _authed(u):
+        return False
+    from apps.orders.roles import is_support
+
+    return is_support(u)
+
+
+def _stock_factory(u) -> bool:
+    return _plan_work(u)
+
+
 def _commercial(u) -> bool:
     return _authed(u) and (u.reads_company or u.is_superuser or u.department == "commercial")
 
@@ -189,6 +207,13 @@ MODULES: list[Module] = [
            hint="شروع و ثبت تولید واقعی (سرپرست و اپراتور). پیش‌فرض: واحد تولید."),
     Module("plan_manage", "برنامه تولید: مدیریت", "تولید", _plan_manage,
            hint="پایان، بازگشایی، لغو، ابطال ثبت، برنامه‌ی بدون سفارش و تنظیمات. پیش‌فرض: مدیر کارخانه."),
+    Module("stock", "انبار", "انبار", _stock, api=("/api/stock/",), api_except=("/api/stock/check/",),
+           hint="دیدن موجودی و گردش هر دو انبار. پیش‌فرض: پشتیبانی، کارخانه و مدیرعامل."),
+    # These two open *writing* (apps.stock.ledger.can).
+    Module("stock_tehran", "ثبت در انبار تهران", "انبار", _stock_tehran,
+           hint="رسید، شمارش، انتقال و خروج. پیش‌فرض: مدیر پشتیبانی."),
+    Module("stock_factory", "ثبت در انبار کارخانه", "انبار", _stock_factory,
+           hint="رسید، شمارش، انتقال و خروج. پیش‌فرض: واحد تولید."),
     Module("hr", "منابع انسانی", "منابع انسانی", _exec, api=("/api/hr/",)),
     Module("commercial", "بازرگانی داخلی", "بازرگانی", _commercial,
            api=("/api/commercial/",), api_except=("/api/commercial/foreign/",)),

@@ -454,6 +454,8 @@ const menuByRole = computed<Item[]>(() => {
   // production dashboard. Two rows at most: the orders, and — for پشتیبانی
   // and the factory only — the production plan.
   foldOrders(items);
+  // انبار: a section of its own, for whoever keeps a store or reads the company.
+  if (auth.hasModule("stock")) items.push({ name: "stock", label: "انبار", icon: "layers" });
   // The system admin works مطالبات with finance; finance has it in its own list.
   if (auth.department !== "finance" && !auth.isExecutive && canWorkLedger(auth)) {
     items.push({ name: "finance-receivables", label: "مطالبات (مالی)", icon: "wallet" });

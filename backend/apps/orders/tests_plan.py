@@ -554,8 +554,9 @@ class MigrationTests(TransactionTestCase):
     def test_old_jobs_become_runs(self):
         ex = MigrationExecutor(connection)
         ex.migrate([("orders", "0008_production_runs")])
-        # Every app's latest state, with orders held at 0008.
-        targets = [n for n in ex.loader.graph.leaf_nodes() if n[0] != "orders"] + [("orders", "0008_production_runs")]
+        # Every app's latest state, with orders held at 0008 — and without انبار,
+        # which is built on a later one.
+        targets = [n for n in ex.loader.graph.leaf_nodes() if n[0] not in ("orders", "stock")] + [("orders", "0008_production_runs")]
         apps = ex.loader.project_state(targets).apps
         Job, Out = apps.get_model("orders", "ProductionJob"), apps.get_model("orders", "JobOutput")
         Line = apps.get_model("orders", "OrderLine")

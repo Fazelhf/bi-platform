@@ -327,9 +327,11 @@ def registry() -> dict[str, Importer]:
     from apps.finance import importers as fin
     from apps.sales import importers as sales
     from apps.sales2 import importers as s2
+    from apps.stock import importers as stock
     from apps.teamyar import importers as teamyar
 
-    return {i.key: i for i in (*sales.IMPORTERS, *s2.IMPORTERS, *fin.IMPORTERS, *teamyar.IMPORTERS)}
+    return {i.key: i for i in (*sales.IMPORTERS, *s2.IMPORTERS, *fin.IMPORTERS, *teamyar.IMPORTERS,
+                             *stock.IMPORTERS)}
 
 
 def _importer(key: str, user) -> Importer:

@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     "apps.dashboards",
     "apps.adminpanel",
     "apps.orders",
+    "apps.stock",
 ]
 
 MIDDLEWARE = [

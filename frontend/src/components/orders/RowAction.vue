@@ -6,6 +6,7 @@ import { isTehranAsk, type Signing } from "@/composables/useSigning";
 import { prompt, toast } from "@/composables/useUi";
 import { todayIso } from "@/utils/jalali";
 import JalaliDateField from "@/components/JalaliDateField.vue";
+import StockHint from "./StockHint.vue";
 import { fa } from "./format";
 
 /**
@@ -57,6 +58,14 @@ watch(() => {
   const j = job.value;
   return [props.line.id, j?.id, j?.status, j?.qty, j?.produced, j?.planned_date].join();
 }, () => Object.assign(f, { stock: 0, date: "", made: left.value, madeOn: todayIso() }), { immediate: true });
+/** انبار کارخانه's own figure, until someone types over it. */
+watch(() => props.sign?.suggest[props.line.id], (n) => {
+  if (n && !f.stock && !props.line.bought && kind.value === "supply") f.stock = Math.min(n, left.value);
+}, { immediate: true });
+const shared = computed(() => {
+  const a = props.sign?.stock.answers[props.line.id], n = props.sign?.suggest[props.line.id];
+  return !!a && n !== undefined && isTehranAsk(props.line) && n < Math.min(a.tehran, props.line.rolls);
+});
 const rest = computed(() => Math.max(left.value - (Number(f.stock) || 0), 0));
 
 let madeKey = newKey();
@@ -143,6 +152,8 @@ async function hold() {
       <button class="btn bg-sky-600 text-white" :disabled="busy" @click="ship">{{ fa(load.qty) }} رول ارسال شد</button>
       <button class="lnk" @click="emit('open')">زمان و راننده</button>
     </template>
+    <StockHint v-if="sign && (kind === 'supply' || (kind === 'sign' && isTehranAsk(line)))" class="w-full"
+      :answer="sign.stock.answers[line.id]" :stores="sign.stock.stores" :rolls="line.rolls" :shared="shared" />
   </div>
 </template>
 

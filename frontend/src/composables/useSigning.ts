@@ -1,4 +1,5 @@
-import { computed, reactive, ref, type Ref } from "vue";
+import { computed, reactive, ref, watch, type Ref } from "vue";
+import { useStockCheck } from "@/composables/useStockCheck";
 import { errorText, ordersApi, type Line } from "@/api/orders";
 import { confirm, toast } from "@/composables/useUi";
 import { fa } from "@/components/orders/format";
@@ -20,6 +21,34 @@ export function useSigning(rows: Ref<Line[]>, reload: () => Promise<unknown>) {
   const answered = (l: Line) => !isTehranAsk(l) || (tehran[l.id] !== null && tehran[l.id] !== undefined && tehran[l.id] !== "");
   const picked = computed(() => able.value.filter((l) => on.value.has(l.id)));
   const unanswered = computed(() => picked.value.filter((l) => !answered(l)));
+
+  // What انبار has of each row asked about: shown beside the question, and
+  // filled in as its answer until the person says otherwise.
+  const asked = computed(() => rows.value.filter((l) => !l.is_demo && (isTehranAsk(l) || l.todo.includes("supply"))));
+  const stock = useStockCheck(() => ({ lines: asked.value.map((l) => l.id) }));
+  const suggest = computed(() => {
+    const out: Record<number, number> = {};
+    const taken: Record<string, number> = {}; // two rows of one item share what there is
+    for (const l of asked.value) {
+      const a = stock.answers.value[l.id];
+      const store = isTehranAsk(l) || l.bought ? "tehran" : "factory";
+      // Something like it: that one is for a person to decide.
+      if (!a?.ready || a.level === "similar" || !stock.stores.value.includes(store)) continue;
+      let need = isTehranAsk(l) ? l.rolls : l.allocation.produce;
+      out[l.id] = 0;
+      for (const s of a.same) {
+        const key = `${store}|${s.title}`;
+        const n = Math.max(Math.min(need, s[store] - (taken[key] ?? 0)), 0);
+        taken[key] = (taken[key] ?? 0) + n;
+        out[l.id] += n;
+        need -= n;
+      }
+    }
+    return out;
+  });
+  watch(suggest, (s) => {
+    for (const l of asked.value) if (isTehranAsk(l) && tehran[l.id] === undefined && s[l.id] !== undefined) tehran[l.id] = s[l.id];
+  });
 
   const canPick = (l: Line) => able.value.some((x) => x.id === l.id);
   const isPicked = (l: Line) => picked.value.some((x) => x.id === l.id);
@@ -56,7 +85,7 @@ export function useSigning(rows: Ref<Line[]>, reload: () => Promise<unknown>) {
     }
   }
 
-  return reactive({ able, picked, unanswered, tehran, busy, canPick, isPicked, answered, set, approve, send });
+  return reactive({ able, picked, unanswered, tehran, busy, canPick, isPicked, answered, set, approve, send, suggest, stock });
 }
 
 export type Signing = ReturnType<typeof useSigning>;

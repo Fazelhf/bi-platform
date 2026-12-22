@@ -537,6 +537,7 @@ const router = createRouter({
         { path: "orders/report", name: "orders-report", component: () => import("@/views/orders/OrdersReportView.vue"), meta: { module: "orders" } },
         { path: "orders/sheets/:id", name: "orders-sheet", component: () => import("@/views/orders/OrderSheetView.vue"), meta: { module: "orders" } },
         { path: "orders/sheets/:id/edit", name: "orders-edit", component: () => import("@/views/orders/OrderFormView.vue"), meta: { module: "orders" } },
+        { path: "stock", name: "stock", component: () => import("@/views/stock/StockView.vue"), meta: { module: "stock" } },
         { path: "orders/production", name: "orders-production", component: () => import("@/views/orders/ProductionPlanView.vue"), meta: { module: "production_plan" } },
 
         // --- Collaboration: chat, notes, team, profiles ---

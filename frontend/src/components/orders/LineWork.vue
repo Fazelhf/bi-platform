@@ -7,7 +7,9 @@ import { isTehranAsk } from "@/composables/useSigning";
 import { prompt, toast } from "@/composables/useUi";
 import { jalaliLabel, todayIso } from "@/utils/jalali";
 import JalaliDateField from "@/components/JalaliDateField.vue";
+import { useStockCheck } from "@/composables/useStockCheck";
 import PartsList from "./PartsList.vue";
+import StockHint from "./StockHint.vue";
 import { fa } from "./format";
 
 /**
@@ -40,6 +42,16 @@ const asksTehran = computed(() => isTehranAsk(props.line));
 const tehran = ref<number | null | "">(null);
 watch(() => props.line.id, () => { tehran.value = null; });
 const tehranGiven = computed(() => tehran.value !== null && tehran.value !== "");
+
+const { stores, answers } = useStockCheck(() => ({
+  lines: !props.line.is_demo && (asksTehran.value || props.line.todo.includes("supply")) ? [props.line.id] : [],
+}));
+const answer = computed(() => answers.value[props.line.id]);
+watch(answer, (a) => {
+  if (a?.ready && a.level !== "similar" && asksTehran.value && !tehranGiven.value && stores.value.includes("tehran")) {
+    tehran.value = Math.min(a.tehran, total.value);
+  }
+});
 
 function approve() {
   return run(() => ordersApi.decide([{
@@ -154,6 +166,7 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
         <button class="btn bg-slate-100 text-orange-700" :disabled="busy" @click="sendBack('revision')">برگشت</button>
         <button class="btn bg-slate-100 text-red-600" :disabled="busy" @click="sendBack('reject')">رد</button>
       </span>
+      <StockHint v-if="asksTehran" class="w-full" :answer="answer" :stores="stores" :rolls="total" />
     </div>
 
     <template v-if="!line.todo.includes('sign')">
@@ -165,6 +178,7 @@ const shown = computed(() => props.line.todo.includes("sign") || (props.line.sta
             <span class="text-amber-700"> — {{ works ? (line.bought ? "از تأمین‌کننده سفارش بگذارید" : line.on_plan ? "اگر در انبار دارید ثبت کنید؛ بقیه را در برنامه تولید بگذارید" : "چند رول در انبار دارید و بقیه کی تولید می‌شود؟") : line.bought ? "پشتیبانی هنوز سفارش نداده" : "منتظر برنامه‌ریزی کارخانه" }}</span>
           </p>
           <PartsList v-else :line="line" class="!text-sm !leading-6" />
+          <StockHint v-if="works && asksSupply" :answer="answer" :stores="stores" :rolls="left" />
         </div>
         <div v-if="asksSupply" class="part-do">
           <label class="lbl w-28">{{ line.bought ? "الان داریم" : "در انبار داریم" }}<input v-model.number="f.stock" type="number" inputmode="numeric" min="0" :max="left" class="inp" /></label>
