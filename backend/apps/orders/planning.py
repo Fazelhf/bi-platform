@@ -409,7 +409,7 @@ def create_print(line, user, qty=None, **data) -> ProductionJob:
     if line.jobs.filter(process=P.PRINT, status__in=ProductionJob.OPEN).exists():
         raise ValidationError("این سفارش برنامه‌ی چاپ باز دارد.")
     job = ProductionJob(line=line, process=P.PRINT, qty=qty or 0)
-    _fill(job, {"print_design": line.print_text, **{k: v for k, v in data.items() if k not in ("title", "customer_name")}})
+    _fill(job, {"print_design": line.design, **{k: v for k, v in data.items() if k not in ("title", "customer_name")}})
     _check_job(job)
     job.number = next_number("MO", demo=line.sheet.is_demo)
     job.save()

@@ -145,6 +145,10 @@ def plain(text: str) -> str:
 _BOUGHT_NAMES = ("لیبل", "ليبل", "ریبون", "ريبون")
 
 
+#: «ساده» — not printed; not the name of a design.
+PLAIN = "ساده"
+
+
 def bought_q(prefix: str = "") -> models.Q:
     """`OrderLine.bought` as a filter, e.g. `bought_q("line__")`."""
     q = models.Q(**{f"{prefix}item__in": [Item.LABEL, Item.RIBBON]})
@@ -283,6 +287,12 @@ class OrderLine(TimeStampedModel):
         if not self.product_label or not self.size:
             return ""
         return "" if set(self.size.split("×")) <= set(re.findall(r"\d+", plain(self.product_label))) else self.size
+
+    @property
+    def design(self) -> str:
+        """What is printed on it. «ساده» typed there says nothing is."""
+        text = self.print_text.strip()
+        return "" if text == PLAIN else text
 
     @property
     def spec(self) -> str:

@@ -5,12 +5,13 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from apps.accounts import modules
 from apps.accounts.models import ModuleAccess
 from apps.core.models import DimPeriod
 from apps.orders import planning, tests_plan, workflow
-from apps.orders.models import OrderLine, PlanOption, ProductionJob, Stage
+from apps.orders.models import OrderLine, PlanOption, ProductionJob, Stage, next_number
 from apps.orders.tests_plan import MON, SAT, SUN
 from apps.production.models import DimMachine, FactProduction
 
@@ -218,6 +219,44 @@ class PlanApiTests(tests_plan.PlanTestCase):
         self.as_(self.factory)
         line = self.client.get("/api/orders/lines/").data[0]
         self.assertEqual(line["progress"]["to_produce"], 1000)
+
+    def test_plain_is_not_a_print_design(self):
+        """«ساده» typed as the print text: nothing to print, so not in چاپ."""
+        job = self.job(1000)
+        OrderLine.objects.filter(pk=self.line.pk).update(print_type="ساده", print_text="ساده")
+        self.as_(self.factory)
+        self.assertEqual(self.client.get(URL + "queue/", {"process": "print"}).data["orders"], [])
+        self.assertEqual(self.call(self.factory, "get", f"jobs/{job.id}/")["print_text"], "")
+        # New rows do not keep it at all.
+        line = OrderLine.objects.get(pk=self.line.pk)
+        workflow.apply_edits(line, {"print_text": " ساده "})
+        self.assertEqual(line.print_text, "")
+
+    def test_factory_rolls_are_renumbered_from_po_to_mo(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        job = self.job(1000)
+        last = int(job.number[-4:])
+        renumber = import_module("apps.orders.migrations.0012_factory_rolls_po_to_mo").renumber
+        ProductionJob.objects.filter(pk=job.pk).update(number="PO-1405-0002")
+        OrderLine.objects.filter(pk=self.line.pk).update(product_label="لیبل 50*25")
+        renumber(apps, None)
+        job.refresh_from_db()
+        self.assertEqual(job.number, "PO-1405-0002")  # bought in: stays
+        OrderLine.objects.filter(pk=self.line.pk).update(product_label="79 - 36 - ساده")
+        ProductionJob.objects.filter(pk=job.pk).update(number=f"PO-{self.year(job)}-0002")
+        renumber(apps, None)
+        job.refresh_from_db()
+        self.assertEqual(job.number, f"MO-{self.year(job)}-{last + 1:04d}")
+        self.assertTrue(next_number("MO").endswith(f"{last + 2:04d}"))  # the series goes on after it
+
+    @staticmethod
+    def year(job):
+        from apps.core import jalali
+
+        return jalali.from_gregorian(timezone.localdate())[0]
 
     def test_delete_only_untouched_jobs(self):
         job = self.job()

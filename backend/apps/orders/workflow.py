@@ -14,7 +14,7 @@ from apps.core import audit
 from apps.core.models import AuditLog, Notification
 from apps.orders import roles
 from apps.orders.models import (
-    CHANNELS, EDITABLE_STAGES, PRIVATE_CHANNEL, PRIVATE_PREFIX, REVIEW_STAGES, SHEET_PREFIX, Dispatch, JobOutput,
+    CHANNELS, PLAIN, EDITABLE_STAGES, PRIVATE_CHANNEL, PRIVATE_PREFIX, REVIEW_STAGES, SHEET_PREFIX, Dispatch, JobOutput,
     LineEvent, OrderLine,
     OrderSheet, ProductionJob, Source, Stage, next_number,
 )
@@ -174,6 +174,8 @@ def apply_edits(line: OrderLine, data: dict) -> dict:
         if after is None and f in {"product_label", "paper_type", "print_type", "print_text",
                                    "carton_type", "customer_name", "marketer_name",
                                    "settlement", "note"}:
+            after = ""
+        if f == "print_text" and (after or "").strip() == PLAIN:
             after = ""
         if _plain(before) != _plain(after):
             changes[f] = [_plain(before), _plain(after)]

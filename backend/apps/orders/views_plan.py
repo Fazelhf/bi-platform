@@ -24,7 +24,7 @@ from apps.core import audit, jalali
 from apps.core.models import JALALI_MONTHS, AuditLog, PeriodKind
 from apps.orders import plan_excel, planning, roles, workflow
 from apps.orders.models import (
-    JobOutput, OrderLine, PlanOption, PlanSetting, ProductionJob, ProductionRun, Stage, bought_q,
+    PLAIN, JobOutput, OrderLine, PlanOption, PlanSetting, ProductionJob, ProductionRun, Stage, bought_q,
 )
 from apps.orders.views import PlanAccess, _d, _get_line, visible_sheets
 from apps.production.models import DimMachine, FactPrintColor, FactProduction, Shift
@@ -154,7 +154,7 @@ def job_brief(j: ProductionJob, led: dict | None = None) -> dict:
         # What the order itself says, until the planner picks from the lists.
         "order_paper": line.paper_type if line else "", "order_carton": line.carton_type if line else "",
         "per_carton": line.per_carton if line else None,
-        "print_text": line.print_text if line else "",
+        "print_text": line.design if line else "",
         "print_design": j.print_design, "color_count": j.color_count, "note": j.note,
         "no_order_reason": j.no_order_reason,
     }
@@ -320,7 +320,7 @@ class QueueView(Base):
         else:
             has = ProductionJob.objects.filter(process=P.PRINT, line__isnull=False).exclude(status=S.CANCELLED)
             making = ProductionJob.objects.filter(process=P.SLITTING, status__in=ProductionJob.OPEN, line__isnull=False)
-            printed = lines.filter(Q(print_type__contains="چاپ") | ~Q(print_text=""), pk__in=making.values("line_id"))
+            printed = lines.filter(Q(print_type__contains="چاپ") | ~Q(print_text__in=["", PLAIN]), pk__in=making.values("line_id"))
             out["orders"] = [self._line(x) for x in printed.exclude(pk__in=has.values("line_id"))]
         return Response(out)
 
@@ -328,7 +328,7 @@ class QueueView(Base):
     def _line(line):
         return {"line": line.id, "sheet": line.sheet_id, "order_number": line.sheet.number, "row": line.row,
                 "title": line.spec, "customer_name": line.customer_name, "order_qty": line.rolls,
-                "print_text": line.print_text, "priority": line.priority,
+                "print_text": line.design, "priority": line.priority,
                 "priority_label": line.get_priority_display(), "due_date": _d(line.due_date)}
 
 
