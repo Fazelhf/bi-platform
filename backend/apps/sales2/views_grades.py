@@ -11,7 +11,7 @@ from apps.core.models import AuditLog
 from apps.crm.models import Customer
 from apps.sales2 import grading, kpis
 from apps.sales2.models import CustomerAccount
-from apps.sales2.permissions import Sales2Access
+from apps.sales2.permissions import Sales2Access, customer_ids
 from apps.sales2.views_pricing import _month
 
 
@@ -25,6 +25,10 @@ class GradesView(APIView):
         accounts = {a.customer_id: a for a in CustomerAccount.objects.filter(
             Q(customer_id__in=list(scores)) | ~Q(grade="")).select_related("grade_set_by")}
         ids = set(scores) | set(accounts)
+        mine = customer_ids(request.user)
+        if mine is not None:
+            ids &= mine
+            scores = {k: v for k, v in scores.items() if k in ids}
         missing = ids - set(scores)
         if missing:
             scores.update(grading.compute(missing))
@@ -97,8 +101,9 @@ def analytics_scope(request):
             pass
         return default
 
-    today = jalali.from_gregorian(timezone.localdate())[:2]
-    to = ym("to", today)
+    # Unasked, the newest month that has a sale: on the first days of a month
+    # the page opened on zeros, which read as «locked» rather than «not yet».
+    to = ym("to", analytics.latest_month() or jalali.from_gregorian(timezone.localdate())[:2])
     frm = ym("from", to)
     if frm > to:
         frm, to = to, frm

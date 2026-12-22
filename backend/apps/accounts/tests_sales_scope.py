@@ -1,10 +1,11 @@
 """
-محدوده‌ی بخش فروش — «فقط خودش»، «کانال فروش خودش»، «کل بخش فروش».
+محدوده‌ی فروش ۱، فروش ۲ و سفارش‌ها — «فقط خودش»، «کانال خودش»، «همه‌ی کانال‌ها».
 
-What has to hold: the setting changes what is *read* — in فروش, فروش ۲ and
-سفارش‌ها, and in the menu that leads there — and never what may be written.
+What has to hold: each section has its own setting and none moves another;
+a setting changes what is *read* and never what may be written; and nobody in
+one sales channel reads another channel's orders.
 """
-from datetime import date
+from datetime import timedelta
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -17,7 +18,7 @@ from apps.orders.models import OrderSheet
 from apps.orders.views import visible_sheets
 from apps.sales.models import DimEmployee
 from apps.sales.views import channel_readable, own_employee
-from apps.sales2.models import Delivery, Receipt, ReceiptAllocation, SalesDocument, SalesDocumentLine
+from apps.sales2.models import Delivery, LedgerAccount, Receipt, ReceiptAllocation, SalesDocument, SalesDocumentLine
 
 
 class ScopeBase(APITestCase):
@@ -64,7 +65,7 @@ class SettingTests(ScopeBase):
     def test_person_wins_over_role_and_empty_goes_back(self):
         self.put_role("operator", "sales_team", sales_scope="channel")
         self.assertEqual(modules.sales_scope(self.fresh(self.rep)), "channel")
-        self.assertEqual(self.put(self.rep, sales_scope="own")["sales_scope"], "own")
+        self.assertEqual(self.put(self.rep, sales_scope="own")["scopes"]["sales_scope"], "own")
         self.assertEqual(modules.sales_scope(self.fresh(self.rep)), "own")
         self.assertEqual(modules.sales_scope(self.fresh(self.peer)), "channel")
         self.put(self.rep, sales_scope="")
@@ -75,7 +76,7 @@ class SettingTests(ScopeBase):
 
     def test_a_scope_set_outside_sales_is_kept(self):
         # Finance has no built-in scope, so «فقط خودش» is a real setting there.
-        self.assertEqual(self.put(self.fin, sales_scope="own")["sales_scope"], "own")
+        self.assertEqual(self.put(self.fin, sales_scope="own")["scopes"]["sales_scope"], "own")
 
     def test_a_refused_request_saves_nothing(self):
         self.put(self.rep, status=400, sales_scope="all", nonsense=True)
@@ -97,7 +98,56 @@ class SettingTests(ScopeBase):
         self.assertEqual(self.me(self.ceo)["modules_granted"], [])
 
 
+class SeparateTests(ScopeBase):
+    def scopes(self, user):
+        u = self.fresh(user)
+        return modules.sales_scope(u), modules.sales2_scope(u), modules.orders_scope(u)
+
+    def test_each_section_moves_alone(self):
+        self.put(self.rep, sales_scope="all")
+        self.assertEqual(self.scopes(self.rep), ("all", "own", "own"))
+        self.put(self.rep, sales2_scope="channel")
+        self.assertEqual(self.scopes(self.rep), ("all", "channel", "own"))
+        self.put(self.rep, sales_scope="", orders_scope="channel")
+        self.assertEqual(self.scopes(self.rep), ("own", "channel", "channel"))
+
+    def test_each_section_moves_alone_for_a_role(self):
+        self.put_role("operator", "sales_team", sales2_scope="all")
+        self.put_role("operator", "sales_team", orders_scope="channel")
+        self.assertEqual(self.scopes(self.rep), ("own", "all", "channel"))
+        self.put_role("operator", "sales_team", sales2_scope="")
+        self.assertEqual(self.scopes(self.rep), ("own", "own", "channel"))
+        self.put_role("operator", "sales_team", orders_scope="")
+        self.assertFalse(RoleSalesScope.objects.exists())
+
+    def test_the_two_sales_switches_are_apart(self):
+        self.put(self.rep, sales2=True)
+        self.assertTrue(modules.has(self.fresh(self.rep), "sales_team"))
+        self.put(self.rep, sales_team=False)
+        u = self.fresh(self.rep)
+        self.assertEqual((modules.has(u, "sales_team"), modules.has(u, "sales2")), (False, True))
+
+    def test_a_seller_cannot_be_given_every_channels_orders(self):
+        self.put(self.rep, status=400, orders_scope="all")
+        self.put_role("manager", "sales_team", status=400, orders_scope="all")
+        # Not even by a value that got into the table some other way.
+        User.objects.filter(pk=self.mgr.pk).update(orders_scope="all")
+        self.assertEqual(modules.orders_scope(self.fresh(self.mgr)), "channel")
+        self.put(self.fin, orders_scope="all")
+        self.assertEqual(modules.orders_scope(self.fresh(self.fin)), "all")
+
+
 class SalesTests(ScopeBase):
+    def test_every_channel_opens_its_board_too(self):
+        # The page opened, and its board came back empty.
+        from apps.dashboards.permissions import can_read_section
+
+        self.assertFalse(can_read_section(self.fresh(self.mgr), "sales_org"))
+        self.put(self.mgr, sales_scope="all")
+        for key in ("sales_team", "sales_org", "sales_b2b"):
+            self.assertTrue(can_read_section(self.fresh(self.mgr), key), key)
+        self.assertFalse(can_read_section(self.fresh(self.mgr), "finance"))
+
     def test_reading_wider_never_writes_wider(self):
         for scope in ("channel", "all"):
             self.put(self.rep, sales_scope=scope)
@@ -132,19 +182,26 @@ class OrdersTests(ScopeBase):
     def test_each_scope(self):
         self.assertEqual(self.seen(self.rep), {"SO-1"})
         self.assertEqual(self.seen(self.mgr), {"SO-1", "SO-2"})
-        self.put(self.rep, sales_scope="channel")
+        self.put(self.rep, orders_scope="channel")
         self.assertEqual(self.seen(self.rep), {"SO-1", "SO-2"})
-        # Never a colleague's draft or «نمابر مهر», even with everything open.
-        self.put(self.rep, sales_scope="all")
-        self.assertEqual(self.seen(self.rep), {"SO-1", "SO-2", "SO-3"})
+        # Another channel's: never, whatever فروش ۱ and ۲ are open to.
+        self.put(self.rep, sales_scope="all", sales2_scope="all")
+        self.put(self.mgr, sales_scope="all", sales2_scope="all")
+        self.assertEqual(self.seen(self.rep), {"SO-1", "SO-2"})
+        self.assertEqual(self.seen(self.mgr), {"SO-1", "SO-2"})
+        self.assertEqual(self.seen(self.b2b), {"SO-3"})
+        # Someone outside sales may read them all — but never «نمابر مهر».
+        self.put(self.fin, orders_scope="all")
+        self.assertEqual(self.seen(self.fin), {"SO-1", "SO-2", "SO-3"})
+        self.assertIn("NM-1", self.seen(self.ceo))
 
     def test_own_still_opens_what_waits_for_ones_signature(self):
-        self.put(self.mgr, sales_scope="own")
+        self.put(self.mgr, orders_scope="own")
         self.assertEqual(self.seen(self.mgr), {"SO-1", "SO-2"})
 
     def test_no_channel_of_ones_own_is_not_every_channel(self):
         self.assertEqual(self.seen(self.fin), set())
-        self.put(self.fin, sales_scope="channel")
+        self.put(self.fin, orders_scope="channel")
         self.assertEqual(self.seen(self.fin), set())
 
 
@@ -201,7 +258,7 @@ class Sales2Tests(ScopeBase):
         loose = User.objects.create_user("loose", password="x", role="operator", department="sales_team")
         ModuleAccess.objects.create(user=loose, module="sales2", allowed=True)
         self.assertEqual(self.numbers(loose, "documents"), set())
-        self.put(self.fin, sales_scope="channel")
+        self.put(self.fin, sales2_scope="channel")
         self.assertEqual(self.numbers(self.fin, "documents"), set())
 
     def test_a_rep_writes_in_their_own_name(self):
@@ -221,3 +278,39 @@ class Sales2Tests(ScopeBase):
         self.assertEqual(SalesDocument.objects.get(pk=r.json()["id"]).channel, "team")
         r = self.client.post("/api/sales2/documents/", {**body, "channel": "b2b"}, format="json")
         self.assertEqual(r.status_code, 403)
+
+    def test_customers_and_what_they_owe_follow_the_scope(self):
+        now = timezone.now()
+        bank = Customer.objects.create(code="c2", name_fa="بانک", first_contact_at=now, channel="organizational")
+        b2b = Customer.objects.create(code="c3", name_fa="شرکت", first_contact_at=now, channel="b2b")
+        SalesDocument.objects.create(kind="invoice", status="issued", number="I5", customer=bank, customer_name="بانک",
+                                     channel="organizational", doc_date=timezone.localdate(), total_rial=5)
+        SalesDocument.objects.create(kind="invoice", status="issued", number="I6", customer=b2b, customer_name="شرکت",
+                                     salesperson=self.emp[self.b2b], channel="b2b", doc_date=timezone.localdate(), total_rial=6)
+        mine = [LedgerAccount.objects.create(customer=c, book="main") for c in (self.customer, bank)]
+
+        def get(user, url, status=200):
+            self.as_(user)
+            r = self.client.get(f"/api/sales2/{url}")
+            self.assertEqual(r.status_code, status, (user.username, url))
+            return r.json() if status == 200 else None
+
+        for user, names in ((self.mgr, {"الف"}), (self.b2b, {"الف", "شرکت"}), (self.fin, {"الف", "بانک", "شرکت"})):
+            self.assertEqual({c["name_fa"] for c in get(user, "customers/")}, names)
+            self.assertLessEqual({r["name"] for r in get(user, "receivables/")["rows"]}, names)
+        get(self.mgr, f"customers/{bank.pk}/", 404)
+        # A new document may still be for any customer.
+        self.assertEqual([c["name_fa"] for c in get(self.mgr, "customers/?q=بانک&light=1")], ["بانک"])
+        self.assertEqual(get(self.mgr, "customers/?q=بانک"), [])
+        get(self.mgr, f"receivables/sources/?customer={self.customer.pk}")
+        for url in (f"receivables/sources/?customer={bank.pk}", "receivables/sources/", "ledger/receivables/export/",
+                    "ledger/changes/", f"ledger/accounts/{mine[1].pk}/", f"ledger/customers/{bank.pk}/export/"):
+            get(self.mgr, url, 403)
+        get(self.mgr, f"ledger/accounts/{mine[0].pk}/")
+        get(self.fin, "ledger/changes/")
+
+    def test_the_dashboard_opens_on_the_last_month_with_a_sale(self):
+        SalesDocument.objects.filter(kind="invoice").update(doc_date=timezone.localdate() - timedelta(days=70))
+        self.as_(self.mgr)
+        d = self.client.get("/api/sales2/analytics/").json()
+        self.assertEqual(d["kpis"]["net_rial"], 111)

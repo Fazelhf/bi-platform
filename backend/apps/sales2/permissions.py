@@ -87,11 +87,11 @@ def scope_filter(user) -> tuple[str, int | None, str | None]:
     Someone outside the sales departments whose scope nobody has set (مالی,
     پشتیبانی, مدیر سامانه) reads all of it, as the module's switch promised.
     """
-    from apps.accounts.modules import sales_scope
+    from apps.accounts.modules import sales2_scope
     from apps.core.permissions import CHANNEL_DEPARTMENT
     from apps.sales.models import DimEmployee
 
-    scope = sales_scope(user)
+    scope = sales2_scope(user)
     if scope == "own":
         emp = DimEmployee.objects.filter(user=user).values_list("id", flat=True).first()
         return scope, emp or NOBODY, None
@@ -132,3 +132,27 @@ def receipts_q(user):
     theirs = Q(customer__owner_id=emp) if emp else Q(customer__channel=ch)
     unsettled = ~Q(pk__in=ReceiptAllocation.objects.values("receipt"))
     return Q(created_by=user) | Q(pk__in=settled) | (unsettled & theirs)
+
+
+def customers_q(user):
+    """The customers `user` may read: their own book (or their channel's), and
+    whoever holds a document they may read."""
+    from django.db.models import Q
+
+    from apps.sales2.models import SalesDocument
+
+    scope, emp, ch = scope_filter(user)
+    if scope == "all":
+        return Q()
+    theirs = Q(owner_id=emp) if emp else Q(channel=ch)
+    return theirs | Q(pk__in=SalesDocument.objects.filter(documents_q(user)).values("customer"))
+
+
+def customer_ids(user) -> set[int] | None:
+    """`customers_q` as ids, for reports built in Python. None = everyone.
+    Whoever works the ledger reads all of it."""
+    from apps.crm.models import Customer
+
+    if can_manage_ledger(user) or scope_filter(user)[0] == "all":
+        return None
+    return set(Customer.objects.filter(customers_q(user)).values_list("id", flat=True))

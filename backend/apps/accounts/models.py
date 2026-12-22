@@ -105,9 +105,18 @@ class User(AbstractUser):
         CHANNEL = "channel", "کانال فروش خودش"
         ALL = "all", "کل بخش فروش"
 
-    # Empty means follow the role's setting / built-in rule.
+    # One per section (apps.accounts.modules, SCOPE_FIELDS). Empty means follow
+    # the role's setting / built-in rule.
     sales_scope = models.CharField(
-        "محدوده‌ی بخش فروش", max_length=16, blank=True, default="",
+        "محدوده‌ی فروش ۱", max_length=16, blank=True, default="",
+        choices=SalesScope.choices,
+    )
+    sales2_scope = models.CharField(
+        "محدوده‌ی فروش ۲", max_length=16, blank=True, default="",
+        choices=SalesScope.choices,
+    )
+    orders_scope = models.CharField(
+        "محدوده‌ی سفارش‌ها", max_length=16, blank=True, default="",
         choices=SalesScope.choices,
     )
 
@@ -222,11 +231,14 @@ class RoleModuleAccess(models.Model):
 
 
 class RoleSalesScope(models.Model):
-    """Sales visibility scope ('own' | 'channel' | 'all') for a role × department."""
+    """Reading scopes ('own' | 'channel' | 'all', "" = the rule) of a role ×
+    department — one for each of فروش ۱, فروش ۲ and سفارش‌ها."""
 
     role = models.CharField(max_length=20)
     department = models.CharField(max_length=20, blank=True)
-    scope = models.CharField(max_length=16, choices=User.SalesScope.choices)
+    sales_scope = models.CharField(max_length=16, blank=True, default="", choices=User.SalesScope.choices)
+    sales2_scope = models.CharField(max_length=16, blank=True, default="", choices=User.SalesScope.choices)
+    orders_scope = models.CharField(max_length=16, blank=True, default="", choices=User.SalesScope.choices)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
                                    null=True, blank=True, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
@@ -236,7 +248,7 @@ class RoleSalesScope(models.Model):
                                                name="uniq_role_dept_sales_scope")]
 
     def __str__(self) -> str:
-        return f"{self.role}/{self.department} - {self.scope}"
+        return f"{self.role}/{self.department} - {self.sales_scope}/{self.sales2_scope}/{self.orders_scope}"
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)

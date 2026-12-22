@@ -64,7 +64,7 @@ class Base(APIView):
 def visible_sheets(user, demo: bool | None = False):
     """`demo`: False = real sheets only (the default everywhere), True = the
     demo ones only, None = both (opening one sheet by its id)."""
-    from apps.accounts.modules import sales_scope
+    from apps.accounts.modules import orders_scope
 
     qs = OrderSheet.objects.all()
     if demo is not None:
@@ -74,7 +74,7 @@ def visible_sheets(user, demo: bool | None = False):
     qs = qs.filter(~Q(number="") | Q(created_by=user))
     if roles.sees_everything(user):
         return qs
-    scope = sales_scope(user)
+    scope = orders_scope(user)
     if scope == "all":
         return qs
     # Whatever the scope: what they filed, and what waits for their signature

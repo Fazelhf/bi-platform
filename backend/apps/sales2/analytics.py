@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Case, Count, DecimalField, ExpressionWrapper, F, Min, Sum, When
+from django.db.models import Case, Count, DecimalField, ExpressionWrapper, F, Max, Min, Sum, When
 
 from apps.core import jalali
 from apps.sales2 import services
@@ -564,6 +564,13 @@ def _back(y: int, m: int, n: int) -> tuple[int, int]:
     for _ in range(n):
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
     return y, m
+
+
+def latest_month() -> tuple[int, int] | None:
+    """The newest month begun that has a counted invoice, for anyone."""
+    last = _counted().filter(kind=Kind.INVOICE, status=Status.ISSUED, doc_date__lte=date.today()) \
+        .aggregate(d=Max("doc_date"))["d"]
+    return jalali.from_gregorian(last)[:2] if last else None
 
 
 def available_months() -> list[dict]:

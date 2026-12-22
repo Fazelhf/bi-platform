@@ -35,7 +35,7 @@ from apps.core.models import AuditLog
 from apps.crm.models import Customer
 from apps.sales2 import ledger, ledger_history as history
 from apps.sales2.models import LedgerAccount, LedgerAdjustment, LedgerBook, LedgerChange
-from apps.sales2.permissions import LedgerManage, can_manage_ledger
+from apps.sales2.permissions import LedgerManage, can_manage_ledger, customer_ids
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 BOOKS = (LedgerBook.MAIN, LedgerBook.SECOND)
@@ -46,6 +46,18 @@ def _book(raw, allow_all=False) -> str:
     if raw in BOOKS or (allow_all and raw == "all"):
         return raw
     raise ValidationError({"book": "دفتر نامعتبر است."})
+
+
+def _whole_company(request) -> None:
+    """Files and logs that name every party: not for one channel's reader."""
+    if customer_ids(request.user) is not None:
+        raise PermissionDenied("این بخش مطالبات همه‌ی کانال‌هاست و برای شما فقط کانال خودتان باز است.")
+
+
+def _reach(request, customer_id) -> None:
+    ids = customer_ids(request.user)
+    if ids is not None and customer_id not in ids:
+        raise PermissionDenied("این طرف حساب در کانال شما نیست.")
 
 
 def _as_of(request) -> date:
@@ -119,7 +131,11 @@ class LedgerReceivablesView(APIView):
         data = ledger.report(book, as_of, _months(request), ignored=show_ignored)
         rows = data["rows"]
         ignored_qs = ledger.accounts(book, ignored=True)
-        ignored = {"count": ignored_qs.count(),
+        ids = customer_ids(request.user)
+        if ids is not None:
+            rows = [r for r in rows if r["customer"] in ids]
+            ignored_qs = [a for a in ignored_qs if a.customer_id in ids]
+        ignored = {"count": len(ignored_qs),
                    "balance": _s(sum((ledger.aside_of(a) for a in ignored_qs), Decimal(0)))}
         finance_as_of = max(filter(None, (r["manual_as_of"] for r in rows)), default=None)
         q = request.query_params.get("q", "").strip()
@@ -158,6 +174,7 @@ class LedgerReceivablesExportView(APIView):
     permission_classes = [LedgerManage]
 
     def get(self, request):
+        _whole_company(request)
         book = _book(request.query_params.get("book"), allow_all=True)
         as_of = _as_of(request)
         content = ledger.collections_workbook(book, as_of, _months(request))
@@ -427,6 +444,7 @@ class LedgerAccountView(APIView):
 
     def get(self, request, pk):
         acc = get_object_or_404(LedgerAccount.objects.select_related("customer"), pk=pk)
+        _reach(request, acc.customer_id)
         as_of = _as_of(request)
         return Response(_analysis_json(ledger.analyse(acc, as_of), as_of))
 
@@ -533,6 +551,7 @@ class LedgerAdjustmentsView(APIView):
 
     def get(self, request, pk):
         acc = get_object_or_404(LedgerAccount, pk=pk)
+        _reach(request, acc.customer_id)
         return Response([_adjustment_json(x) for x in acc.adjustments.select_related("created_by", "updated_by")])
 
     def post(self, request, pk):
@@ -579,6 +598,7 @@ class LedgerCustomerExportView(APIView):
 
     def get(self, request, pk):
         customer = get_object_or_404(Customer, pk=pk)
+        _reach(request, customer.pk)
         as_of = _as_of(request)
         resp = HttpResponse(ledger.customer_workbook(customer, as_of), content_type=XLSX)
         resp["Content-Disposition"] = f'attachment; filename="statement-{pk}-{ledger.jdate(as_of).replace("/", "")}.xlsx"'
@@ -593,6 +613,7 @@ class LedgerChangesView(APIView):
     def get(self, request):
         from datetime import timedelta
 
+        _whole_company(request)
         history.prune()
         now = timezone.now()
         rows = LedgerChange.objects.filter(created_at__gte=now - timedelta(days=30)) \

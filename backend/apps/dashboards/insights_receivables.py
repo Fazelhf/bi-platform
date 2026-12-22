@@ -28,9 +28,10 @@ STALE_DAYS = 7
 
 
 def can_read(user) -> bool:
-    from apps.sales2.permissions import can_manage_ledger, can_use_sales2
+    """The figures here are the company's: not for a reader of one channel."""
+    from apps.sales2.permissions import can_manage_ledger, can_use_sales2, scope_filter
 
-    return can_manage_ledger(user) or can_use_sales2(user)
+    return can_manage_ledger(user) or (can_use_sales2(user) and scope_filter(user)[0] == "all")
 
 
 def has_ledger() -> bool:

@@ -83,6 +83,8 @@ def can_read_section(user, section: Section | str, request=None) -> bool:
 
 
 def _reads_section(user, section: Section, request=None) -> bool:
+    from apps.accounts.modules import SALES_MODULES, sales_scope
+
     if not (user and user.is_authenticated):
         return False
     if user.is_superuser or _is_executive(user):
@@ -94,6 +96,8 @@ def _reads_section(user, section: Section, request=None) -> bool:
     # A department's board is for that department; a section that names no
     # department (production) is readable by everyone, as its dashboard is.
     if section.department:
+        if section.department in SALES_MODULES and sales_scope(user) == "all":
+            return True
         return user.department == section.department
     return True
 

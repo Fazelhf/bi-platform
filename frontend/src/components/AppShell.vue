@@ -207,9 +207,14 @@ const primary = computed<Item[]>(() => {
     }
   });
   walk(items);
-  const extra = (auth.me?.modules_granted ?? [])
-    .filter((k) => MODULE_ENTRY[k] && !present.has(k))
-    .map((k) => MODULE_ENTRY[k]);
+  const granted = (auth.me?.modules_granted ?? [])
+    .filter((k) => MODULE_ENTRY[k] && !present.has(k));
+  // The sales channels opened beside one's own are sales, not «other».
+  const sales = granted.filter((k) => k.startsWith("sales_") && k !== "sales_receipts");
+  if (sales.length) {
+    items.push({ name: "group-sales-granted", label: "فروش کانال‌ها", icon: "chart", children: sales.map((k) => MODULE_ENTRY[k]) });
+  }
+  const extra = granted.filter((k) => !sales.includes(k)).map((k) => MODULE_ENTRY[k]);
   if (extra.length) {
     items.push({ name: "group-granted", label: "بخش‌های دیگر", icon: "grid", children: extra });
   }

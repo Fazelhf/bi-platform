@@ -5,7 +5,8 @@ GET  /api/auth/modules/            the catalog, every account and every role
 PUT  /api/auth/modules/<user_id>/  {"module": true | false | null}
 PUT  /api/auth/modules/role/       {"role": …, "department": …, "settings": {"module": true | false | null}}
 
-Both take "sales_scope": "own" | "channel" | "all" | "" (follow the rule) too.
+Both take "sales_scope" (فروش ۱), "sales2_scope" and "orders_scope" too, each
+"own" | "channel" | "all" | "" (follow the rule) and independent of the others.
 
 A role is an access level within a department («کارشناس · فروش همکار»):
 its switch reaches everyone in it who has no setting of their own.
@@ -34,11 +35,13 @@ def _check(request):
         raise PermissionDenied("تعیین دسترسی‌ها فقط با مدیرعامل و مدیر سامانه است.")
 
 
-def _scope(raw) -> str:
+def _scope(raw, field: str, department: str) -> str:
     if raw in (None, ""):
         return ""
     if raw not in modules.SALES_SCOPES:
-        raise ValidationError("محدوده‌ی بخش فروش نامعتبر است.")
+        raise ValidationError("محدوده‌ی دسترسی نامعتبر است.")
+    if raw not in modules.scope_choices(field, department):
+        raise ValidationError("سفارش‌های هر کانال فروش فقط برای همان کانال است.")
     return raw
 
 
@@ -54,8 +57,8 @@ def _row(u, viewer) -> dict:
         # «طبق نقش»: the role's setting where there is one, else the rule.
         "defaults": {m.key: modules.role_default(u, m.key) for m in modules.MODULES},
         "overrides": {k: v for k, v in over.items() if k in modules.BY_KEY},
-        "sales_scope": u.sales_scope,
-        "sales_scope_default": modules.role_sales_scope(u),
+        "scopes": {f: getattr(u, f) for f in modules.SCOPE_FIELDS},
+        "scope_defaults": {f: modules.role_scope(u, f) for f in modules.SCOPE_FIELDS},
         # Signatures are مدیر سامانه's alone; the CEO's board does not carry them.
         **({"signature_image": u.signature_image, "signature_active": u.signature_active}
            if viewer.is_superuser else {}),
@@ -75,14 +78,14 @@ def _roles(users) -> list[dict]:
         for m in modules.MODULES:
             vals = {bool(m.default(u)) for u in members}
             rule[m.key] = vals.pop() if len(vals) == 1 else "mixed"
-        scope_vals = {modules.default_sales_scope(u) for u in members}
+        rules = {f: {modules.default_scope(u, f) for u in members} for f in modules.SCOPE_FIELDS}
         out.append({
             "role": role, "department": dept,
             "members": [u.display_name_fa or u.get_username() for u in members],
             "rule": rule,
             "settings": {k: v for k, v in modules.role_settings(role, dept).items() if k in modules.BY_KEY},
-            "sales_scope": modules.role_sales_scope_setting(role, dept),
-            "sales_scope_rule": scope_vals.pop() if len(scope_vals) == 1 else "mixed",
+            "scopes": modules.role_scope_settings(role, dept),
+            "scope_defaults": {f: v.pop() if len(v) == 1 else "mixed" for f, v in rules.items()},
         })
     return out
 
@@ -118,12 +121,12 @@ class ModuleUserView(APIView):
         except User.DoesNotExist:
             raise ValidationError("کاربر پیدا نشد.")
         data = request.data if isinstance(request.data, dict) else {}
-        if "sales_scope" in data:
-            scope = _scope(data["sales_scope"])
-            target.sales_scope = "" if (not scope or scope == modules.role_sales_scope(target)) else scope
-            target.save(update_fields=["sales_scope"])
+        for field in (f for f in modules.SCOPE_FIELDS if f in data):
+            scope = _scope(data[field], field, target.department or "")
+            setattr(target, field, "" if (not scope or scope == modules.role_scope(target, field)) else scope)
+            target.save(update_fields=[field])
         for key, value in data.items():
-            if key == "sales_scope":
+            if key in modules.SCOPE_FIELDS:
                 continue
             m = modules.BY_KEY.get(key)
             if m is None:
@@ -153,15 +156,18 @@ class ModuleRoleView(APIView):
         if any(u.pk == request.user.pk for u in members):
             # Closing «تنظیمات» on your own role locks you out with no way back.
             raise PermissionDenied("دسترسی نقشی را که خودتان در آن هستید نمی‌توانید عوض کنید.")
-        if "sales_scope" in data:
-            scope = _scope(data["sales_scope"])
-            scope_rule = {modules.default_sales_scope(u) for u in members}
-            if not scope or scope_rule == {scope}:
-                RoleSalesScope.objects.filter(role=role, department=dept).delete()
-            else:
-                RoleSalesScope.objects.update_or_create(
-                    role=role, department=dept,
-                    defaults={"scope": scope, "updated_by": request.user})
+        changed = {}
+        for field in (f for f in modules.SCOPE_FIELDS if f in data):
+            scope = _scope(data[field], field, dept)
+            changed[field] = "" if {modules.default_scope(u, field) for u in members} == {scope} else scope
+        if changed:
+            row, _ = RoleSalesScope.objects.update_or_create(
+                role=role, department=dept, defaults={**changed, "updated_by": request.user})
+            if not any(getattr(row, f) for f in modules.SCOPE_FIELDS):
+                row.delete()
+            # Below, a module's rule is asked with the new scope in place.
+            for u in members:
+                u.__dict__.pop("_role_scopes", None)
         for key, value in (data.get("settings") or {}).items():
             m = modules.BY_KEY.get(key)
             if m is None:

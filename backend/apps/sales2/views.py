@@ -36,6 +36,8 @@ from apps.sales2.models import (
 from apps.sales2.permissions import (
     NOBODY,
     Sales2Access,
+    customer_ids,
+    customers_q,
     documents_q,
     is_system_admin,
     receipts_q,
@@ -216,6 +218,10 @@ class CustomerViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         qs = super().get_queryset()
         q = self.request.query_params.get("q", "").strip()
+        # The picker of a new document finds any customer by name; everything
+        # else — the list, a file, its figures — is one's own channel's.
+        if not (self.action == "list" and q and self.request.query_params.get("light") == "1"):
+            qs = qs.filter(customers_q(self.request.user))
         if q:
             qs = qs.filter(
                 Q(name_fa__icontains=q) | Q(code__icontains=q) | Q(national_id__icontains=q)
@@ -740,6 +746,9 @@ class ReceivablesView(APIView):
 
     def get(self, request):
         rows = services.receivables()
+        ids = customer_ids(request.user)
+        if ids is not None:
+            rows = [r for r in rows if r["customer"] in ids]
         q = request.query_params.get("q", "").strip()
         if q:
             rows = [r for r in rows if q in r["name"]]
@@ -774,9 +783,14 @@ class ReceivablesSourcesView(APIView):
 
     def get(self, request):
         cid = request.query_params.get("customer")
+        ids = customer_ids(request.user)
+        if ids is not None and not cid:
+            raise PermissionDenied("منشأ کل مطالبات شرکت فقط برای کسی است که همه‌ی کانال‌ها را می‌بیند.")
         if cid:
             if not str(cid).isdigit():
                 raise ValidationError("مشتری نامعتبر است.")
+            if ids is not None and int(cid) not in ids:
+                raise PermissionDenied("این مشتری در کانال شما نیست.")
             return Response(_jsonable(services.customer_receivable_sources(int(cid))))
         return Response(_jsonable(services.receivables_sources()))
 

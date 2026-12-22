@@ -165,17 +165,17 @@ def _roster(u) -> bool:
 MODULES: list[Module] = [
     Module("overview", "نمای کلی", "گزارش‌ها", _reads),
     Module("insights", "تحلیل هوشمند", "گزارش‌ها", _insights),
-    Module("sales_team", "فروش همکار", "فروش", _channel("sales_team")),
-    Module("sales_org", "فروش بانکی", "فروش", _channel("sales_org")),
-    Module("sales_b2b", "فروش B2B", "فروش", _channel("sales_b2b")),
-    Module("targets", "تارگت", "فروش", _exec, grantable=False,
+    Module("sales_team", "فروش همکار", "فروش ۱", _channel("sales_team")),
+    Module("sales_org", "فروش بانکی", "فروش ۱", _channel("sales_org")),
+    Module("sales_b2b", "فروش B2B", "فروش ۱", _channel("sales_b2b")),
+    Module("targets", "تارگت", "فروش ۱", _exec, grantable=False,
            hint="تعیین تارگت کار مدیرعامل است؛ فقط می‌شود بست."),
-    Module("roster", "تیم فروش", "فروش", _roster, grantable=False,
+    Module("roster", "تیم فروش", "فروش ۱", _roster, grantable=False,
            hint="لیست کارشناسان بخش خود مدیر؛ فقط می‌شود بست."),
     Module("production", "تولید", "تولید", _production, api=("/api/production/",)),
     Module("production_entry", "ورود اطلاعات تولید", "تولید", _production_entry, api=("/api/production/input/",),
            hint="فرم روزانه‌ی تولید. مدیر پشتیبانی به‌طور پیش‌فرض ندارد."),
-    Module("orders", "سفارش‌ها", "تولید", _orders, api=("/api/orders/",),
+    Module("orders", "سفارش‌ها", "سفارش‌ها", _orders, api=("/api/orders/",),
            # The plan's own endpoints, and the two the plan page reads too.
            api_except=("/api/orders/plan/", "/api/orders/me/", "/api/orders/options/"),
            hint="فرم سفارش، امضاها و ارسال."),
@@ -201,19 +201,19 @@ MODULES: list[Module] = [
     Module("inbox", "کارتابل تایید", "کار روزانه", _approver, grantable=False,
            hint="تأیید فقط برای مدیر همان بخش معنا دارد؛ فقط می‌شود بست."),
     Module("office", "اتوماسیون اداری", "کار روزانه", _authed, api=("/api/office/",)),
-    Module("crm", "CRM", "فروش", _crm, api=("/api/crm/",)),
+    Module("crm", "CRM", "CRM", _crm, api=("/api/crm/",)),
     # Still being built and open to the system administrator only — until
     # the CEO opens one of them for someone here.
-    Module("sales2", "فروش ۲", "بخش‌های محرمانه (آزمایشی)", _admin_panel, api=("/api/sales2/",),
+    Module("sales2", "فروش ۲", "فروش ۲", _admin_panel, api=("/api/sales2/",),
            api_except=("/api/sales2/commission/", "/api/sales2/finance/")),
-    Module("commission", "پورسانت", "بخش‌های محرمانه (آزمایشی)", _admin_panel, api=("/api/sales2/commission/",)),
-    Module("sales_receipts", "تأیید دریافت‌های فروش", "بخش‌های محرمانه (آزمایشی)",
+    Module("commission", "پورسانت", "فروش ۲", _admin_panel, api=("/api/sales2/commission/",)),
+    Module("sales_receipts", "تأیید دریافت‌های فروش", "فروش ۲",
            lambda u: _admin_panel(u) or (_authed(u) and u.department == "finance"),
            api=("/api/sales2/finance/",)),
     # Under test: a salesperson's آرپا customers and the day-by-day check of
     # the sheet against the invoices, in the sales chart's drill-down. Off for
     # everyone but the system administrator until the CEO opens it for someone.
-    Module("arpa_check", "تطبیق فروش کارشناس با آرپا", "بخش‌های محرمانه (آزمایشی)",
+    Module("arpa_check", "تطبیق فروش کارشناس با آرپا", "فروش ۱",
            lambda u: _authed(u) and (u.is_superuser or u.role == "admin"),
            api=("/api/sales/arpa-check/",),
            hint="آزمایشی: با زدن روی میله‌ی هر کارشناس، مشتری‌ها و مغایرت روزانه با آرپا را نشان می‌دهد."),
@@ -366,15 +366,26 @@ def can_manage(user) -> bool:
     return _authed(user) and (user.is_superuser or user.role in {"executive", "admin"})
 
 
-# -- محدوده‌ی بخش فروش --------------------------------------------------------
-# How much of فروش, فروش ۲ and سفارش‌ها an account *reads*. Like the module
-# switches it never opens a write: entering figures, the team roster and the
-# signatures keep their own rules.
+# -- محدوده‌ی هر بخش ----------------------------------------------------------
+# How much an account *reads* in فروش ۱, in فروش ۲ and in سفارش‌ها — three
+# settings, none of them touching the others. Like the module switches they
+# never open a write: entering figures, the team roster and the signatures
+# keep their own rules.
 
 SALES_SCOPES = ("own", "channel", "all")
+#: The User field (and RoleSalesScope's) each section's scope is kept in.
+SCOPE_FIELDS = ("sales_scope", "sales2_scope", "orders_scope")
 
 
-def default_sales_scope(user) -> str:
+def scope_choices(field: str, department: str) -> tuple[str, ...]:
+    """What may be set. A seller's orders stay inside their channel: nobody in
+    one sales channel reads another's, so «همه» is not theirs to be given."""
+    if field == "orders_scope" and department in SALES_MODULES:
+        return ("own", "channel")
+    return SALES_SCOPES
+
+
+def default_scope(user, field: str = "sales_scope") -> str:
     """
     The built-in scope when neither the role nor the person has a setting.
 
@@ -391,30 +402,47 @@ def default_sales_scope(user) -> str:
     return "own" if user.role == "operator" else "channel"
 
 
-def role_sales_scope_setting(role: str, department: str) -> str:
+def role_scope_settings(role: str, department: str) -> dict[str, str]:
+    """{field: scope} set for this role in this department, "" for none."""
     from apps.accounts.models import RoleSalesScope
 
-    return (RoleSalesScope.objects.filter(role=role, department=department)
-            .values_list("scope", flat=True).first() or "")
+    row = RoleSalesScope.objects.filter(role=role, department=department).values(*SCOPE_FIELDS).first()
+    return row or dict.fromkeys(SCOPE_FIELDS, "")
 
 
-def role_sales_scope(user) -> str:
+def role_scope(user, field: str = "sales_scope") -> str:
     """What the account gets before its own setting: its role's, else the rule."""
     if not _authed(user):
         return "own"
     # Kept on the instance: one request asks this for every sales module.
-    got = getattr(user, "_role_sales_scope", None)
+    got = getattr(user, "_role_scopes", None)
     if got is None:
-        got = role_sales_scope_setting(user.role, user.department or "")
-        user._role_sales_scope = got
-    return got or default_sales_scope(user)
+        got = role_scope_settings(user.role, user.department or "")
+        user._role_scopes = got
+    return got[field] or default_scope(user, field)
 
 
-def sales_scope(user) -> str:
-    """Effective reading scope: 'own' | 'channel' | 'all', or "" for no limit
-    set (see `default_sales_scope`)."""
+def _scope_of(user, field: str) -> str:
     if not _authed(user):
         return "own"
     if user.is_superuser:
         return "all"
-    return user.sales_scope or role_sales_scope(user)
+    return getattr(user, field) or role_scope(user, field)
+
+
+def sales_scope(user) -> str:
+    """فروش ۱: 'own' | 'channel' | 'all', or "" for no limit set (see `default_scope`)."""
+    return _scope_of(user, "sales_scope")
+
+
+def sales2_scope(user) -> str:
+    """فروش ۲, on its own switch."""
+    return _scope_of(user, "sales2_scope")
+
+
+def orders_scope(user) -> str:
+    """سفارش‌ها. Whatever is stored, a seller never reads past their channel."""
+    got = _scope_of(user, "orders_scope")
+    if got == "all" and not user.reads_company and user.department in SALES_MODULES:
+        return "channel"
+    return got
