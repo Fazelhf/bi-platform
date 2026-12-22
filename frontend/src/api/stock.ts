@@ -24,6 +24,8 @@ export interface StockItem extends Spec {
 }
 export type Rights = Record<Store, boolean>;
 export interface Home {
+  /** The module's own switch; off, everything below is empty. */
+  on: boolean; can_switch: boolean;
   rights: Rights; items: StockItem[]; attention: number;
   stores: { code: Store; label: string; counted: boolean; live_at: string | null }[];
 }
@@ -70,6 +72,7 @@ export const stockApi = {
   async offers(dispatch: number): Promise<Offer[]> { return (await api.get(`/stock/loads/${dispatch}/`)).data; },
   async assign(dispatch: number, lots: { lot: number; qty: number }[]) { await api.post(`/stock/loads/${dispatch}/assign/`, { lots }); },
   async settle(dispatch: number, note: string) { await api.post(`/stock/loads/${dispatch}/settle/`, { note }); },
+  async turn(on: boolean) { await api.post("/stock/switch/", { on }); },
   async start(store: Store) { await api.post(`/stock/stores/${store}/live/`); },
   async check(body: { rows: unknown[] } | { lines: number[] }): Promise<Check> { return (await api.post("/stock/check/", body)).data; },
 };

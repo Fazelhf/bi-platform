@@ -38,6 +38,26 @@ class CanAsk(IsAuthenticated):
 
 class Base(APIView):
     permission_classes = [CanSee]
+    #: Answers while the module is off too.
+    while_off = False
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not self.while_off and not ledger.is_on():
+            raise PermissionDenied("انبار خاموش است.")
+
+
+class SwitchView(Base):
+    """POST {on}"""
+
+    while_off = True
+
+    def post(self, request):
+        on = request.data.get("on")
+        if not isinstance(on, bool):
+            raise ValidationError("روشن یا خاموش را انتخاب کنید.")
+        ledger.switch(request.user, on)
+        return Response({"on": on})
 
 
 def _int(data, field, label="تعداد"):
@@ -147,7 +167,13 @@ MOVES = StockMove.objects.select_related("lot__item", "by", "line__sheet")
 class HomeView(Base):
     """Everything on the shelf: a few hundred lots, searched in the page."""
 
+    while_off = True
+
     def get(self, request):
+        on, switches = ledger.is_on(), ledger.can_switch(request.user)
+        if not on:
+            return Response({"on": False, "can_switch": switches, "rights": dict.fromkeys(STORES, False),
+                             "stores": [], "items": [], "attention": 0})
         by_item = defaultdict(list)
         for x in ledger.lots():
             if x.on_hand or x.held:
@@ -156,6 +182,7 @@ class HomeView(Base):
         stores = {s.code: s for s in StockStore.objects.select_related("live_by")}
         counted = set(StockMove.objects.order_by().values_list("lot__store", flat=True).distinct())
         return Response({
+            "on": True, "can_switch": switches,
             "rights": _rights(request.user),
             "stores": [{"code": s, "label": Source(s).label, "counted": s in counted,
                         "live_at": stores[s].live_at if s in stores else None} for s in STORES],

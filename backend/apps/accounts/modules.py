@@ -359,7 +359,12 @@ def any_allows(user, keys, fallback: bool) -> bool:
 
 
 def effective(user) -> dict[str, bool]:
-    return {m.key: has(user, m.key) for m in MODULES}
+    from apps.stock.ledger import is_on
+
+    out = {m.key: has(user, m.key) for m in MODULES}
+    # While انبار is off, only whoever can turn it on finds it in the menu.
+    out["stock"] = out["stock"] and (can_manage(user) or is_on())
+    return out
 
 
 def granted(user) -> list[str]:

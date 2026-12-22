@@ -4,6 +4,7 @@ from . import views as v
 
 urlpatterns = [
     path("", v.HomeView.as_view()),
+    path("switch/", v.SwitchView.as_view()),
     path("options/", v.OptionsView.as_view()),
     path("check/", v.CheckView.as_view()),
     path("receive/", v.ReceiveView.as_view()),

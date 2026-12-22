@@ -145,7 +145,7 @@ def sync_output(output_id: int) -> None:
     if line is not None and line.sheet.is_demo:
         return
     code = Source.TEHRAN if line is not None and line.bought else Source.FACTORY
-    store = StockStore.objects.filter(code=code, live_at__isnull=False).first()
+    store = StockStore.objects.filter(code=code).first() if code in ledger.live() else None
     # Made before the first count: already counted.
     if store is None or out.created_at < store.live_at:
         return
@@ -172,6 +172,23 @@ def sync_output(output_id: int) -> None:
                 output=out, line=line)
     if due > 0:
         refill(code)
+
+
+def catch_up() -> tuple[int, int]:
+    """Make the books agree with every order and output since the stores began."""
+    from apps.stock.signals import _quietly
+
+    live = ledger.live()
+    if not live:
+        return 0, 0
+    since = StockStore.objects.filter(code__in=live).order_by("live_at").values_list("live_at", flat=True).first()
+    outs = list(JobOutput.objects.filter(created_at__gte=since).order_by("id").values_list("pk", flat=True))
+    lines = list(OrderLine.objects.exclude(stage=Stage.DRAFT).order_by("id").values_list("pk", flat=True))
+    for pk in outs:
+        _quietly(sync_output, pk)
+    for pk in lines:
+        _quietly(sync_line, pk)
+    return len(outs), len(lines)
 
 
 # -- by the storekeeper's hand ------------------------------------------------

@@ -16,7 +16,7 @@ from apps.orders import planning, tests as orders, workflow
 from apps.orders.models import Dispatch, JobOutput, OrderLine, OrderSheet, ProductionJob, Stage
 from apps.stock import ledger, spec as sp
 from apps.stock.importers import CountImporter
-from apps.stock.models import StockHold, StockItem, StockLoad, StockLot, StockMove, StockStore
+from apps.stock.models import StockHold, StockItem, StockLoad, StockLot, StockMove, StockStore, StockSwitch
 
 S = sp.Spec
 K = StockMove.Kind
@@ -92,6 +92,7 @@ class StockCase(APITestCase):
 
     def setUp(self):
         self.base.setUp(self)
+        StockSwitch.objects.create(pk=1, on=True)
 
     def post(self, path, body=None, who=None, code=200):
         if who:
@@ -123,6 +124,42 @@ class StockCase(APITestCase):
         if d.release != "ok":
             self.act(d, "release", self.mgr, ok=True)
         self.act(d, "ship", who or self.support, date="2026-12-20", **({"qty": qty} if qty else {}))
+
+
+class SwitchTests(StockCase):
+    def test_it_is_off_until_turned_on(self):
+        StockSwitch.objects.all().delete()
+        self.as_(self.support)
+        home = self.client.get("/api/stock/").data
+        self.assertEqual((home["on"], home["can_switch"], home["items"]), (False, False, []))
+        for url in ("moves/", "options/", "attention/"):
+            self.assertEqual(self.client.get(f"/api/stock/{url}").status_code, 403)
+        self.post("receive/", {**self.ROLL, "store": "tehran", "loose": 5}, code=403)
+        self.assertNotIn("stock-count", [i["key"] for i in self.client.get("/api/imports/").data])
+        self.assertIs(self.client.get("/api/auth/me/").data["modules"]["stock"], False)
+        self.post("switch/", {"on": True}, code=403)
+        self.as_(self.ceo)
+        self.assertIs(self.client.get("/api/auth/me/").data["modules"]["stock"], True)
+        self.assertIs(self.client.get("/api/stock/").data["can_switch"], True)
+        self.post("switch/", {"on": True})
+        self.as_(self.support)
+        self.assertIs(self.client.get("/api/auth/me/").data["modules"]["stock"], True)
+        self.put(5)
+
+    def test_off_nothing_moves_and_on_again_catches_up(self):
+        self.open()
+        self.post("switch/", {"on": False}, self.ceo)
+        line = self.signed(tehran=100)
+        self.assertEqual(self.sums(), (5000, 0))
+        rows = self.client.post("/api/stock/check/", {"lines": [line]}, format="json").data
+        self.assertEqual((rows["stores"], rows["rows"][line]["tehran"]), ([], 0))
+        self.ship(Dispatch.objects.get(line=line, source="tehran"))
+        self.assertEqual((self.sums(), StockLoad.objects.exists()), ((5000, 0), False))
+        self.post("switch/", {"on": True}, self.ceo)
+        self.assertEqual(self.sums(), (4900, 0))
+        self.post("switch/", {"on": False})
+        self.post("switch/", {"on": True})
+        self.assertEqual(self.sums(), (4900, 0))
 
 
 class LedgerTests(StockCase):

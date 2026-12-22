@@ -39,7 +39,7 @@ class CountImporter(Importer):
               ["تهران", "لیبل", 57, None, 40, 1, 750, None, "حرارتی", None, None, None, None, 60, 12, 25, "حکیم"]]
 
     def allowed(self, user) -> bool:
-        return any(ledger.can(user, s) for s in Source.values)
+        return ledger.is_on() and any(ledger.can(user, s) for s in Source.values)
 
     def context(self, params, user):
         return {"params": params, "user": user}

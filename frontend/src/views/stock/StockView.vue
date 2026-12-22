@@ -3,8 +3,10 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { errorText } from "@/api/orders";
 import { STORES, stockApi, storeLabel, type Attention, type Home, type Kind, type Move, type StockItem, type StockOptions, type Store } from "@/api/stock";
 import { confirm, toast } from "@/composables/useUi";
+import { useAuthStore } from "@/stores/auth";
 import { faDigits } from "@/utils/jalali";
 import { fa } from "@/components/orders/format";
+import AccessSwitch from "@/components/admin/AccessSwitch.vue";
 import ExcelImport from "@/components/ExcelImport.vue";
 import JalaliDateField from "@/components/JalaliDateField.vue";
 import Skeleton from "@/components/Skeleton.vue";
@@ -33,14 +35,40 @@ const pending = computed(() => (home.value?.stores ?? []).filter((s) => !s.live_
 async function load() {
   try {
     home.value = await stockApi.home();
+    if (!home.value.on) return;
     if (tab.value === "attention") attention.value = await stockApi.attention();
     if (tab.value === "moves") await loadMoves();
   } catch (e) { toast.error(errorText(e)); }
 }
-async function loadOptions() { options.value = await stockApi.options().catch(() => null); }
-onMounted(() => { load(); loadOptions(); });
+async function loadOptions() { if (home.value?.on) options.value = await stockApi.options().catch(() => null); }
+onMounted(async () => { await load(); await loadOptions(); });
 watch(tab, load);
 async function changed() { await Promise.all([load(), loadOptions(), drawer.value?.load()]); }
+
+/** The whole module, on or off: off, no order, production or load touches it. */
+const auth = useAuthStore();
+const turning = ref(false);
+async function turn(on: boolean) {
+  if (!(await confirm(on ? {
+    title: "روشن کردن انبار",
+    message: "انبار برای پشتیبانی و کارخانه باز می‌شود. موجودی هر انبار بعد از شمارش اولیه و «شروع انبار» به سفارش‌ها وصل می‌شود.",
+    okText: "روشن شود",
+  } : {
+    title: "خاموش کردن انبار",
+    message: "انبار از منوی همه برداشته می‌شود و دیگر به سفارش، تولید و ارسال کاری ندارد. موجودی ثبت‌شده پاک نمی‌شود و با روشن کردن دوباره برمی‌گردد.",
+    okText: "خاموش شود",
+  }))) return;
+  turning.value = true;
+  try {
+    await stockApi.turn(on);
+    toast.success(on ? "انبار روشن شد" : "انبار خاموش شد");
+    opened.value = receiving.value = null;
+    tab.value = "stock";
+    await Promise.all([load(), auth.fetchMe()]);
+    await loadOptions();
+  } catch (e) { toast.error(errorText(e)); }
+  finally { turning.value = false; }
+}
 
 async function start(store: Store) {
   if (!(await confirm({
@@ -112,13 +140,23 @@ const TABS = computed(() => [
 </script>
 
 <template>
-  <div class="space-y-3 max-w-6xl">
+  <div v-if="home && !home.on" class="max-w-6xl">
+    <div class="bg-surface rounded-card shadow-soft px-5 py-10 text-center text-sm">
+      <h2 class="font-bold text-ink text-base">انبار خاموش است</h2>
+      <p class="text-slate-500 leading-7 mt-1">روی سفارش، تولید و ارسال هیچ اثری ندارد{{ home.can_switch ? " و همکاران آن را در منو نمی‌بینند." : "." }}</p>
+      <button v-if="home.can_switch" class="bg-panel text-white rounded-xl px-5 py-2.5 mt-4 disabled:opacity-50" :disabled="turning" @click="turn(true)">
+        {{ turning ? "در حال روشن شدن…" : "روشن کردن انبار" }}</button>
+    </div>
+  </div>
+  <div v-else class="space-y-3 max-w-6xl">
     <div class="flex flex-wrap items-center gap-2 text-sm">
       <div class="seg" role="group" aria-label="بخش‌های انبار">
         <button v-for="t in TABS" :key="t.key" :aria-pressed="tab === t.key" @click="tab = t.key">{{ t.label }}
           <span v-if="t.n" class="inline-block min-w-5 rounded-full bg-red-500 text-white text-xs px-1.5 mr-1">{{ fa(t.n) }}</span></button>
       </div>
       <span class="flex-1" />
+      <span v-if="home?.can_switch" class="flex items-center gap-2 text-slate-500">انبار روشن است
+        <AccessSwitch :on="true" label="انبار" :disabled="turning" @toggle="turn(false)" /></span>
       <template v-if="canWrite">
         <ExcelImport import-key="stock-count" label="شمارش از اکسل" @done="changed" />
         <button class="bg-panel text-white rounded-xl px-4 py-2" @click="receiving = { item: null, store: f.store || undefined }">ورود کالا</button>

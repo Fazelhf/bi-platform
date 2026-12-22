@@ -16,6 +16,9 @@ what the orders hold (`StockHold`). Orders, production and loads write here by
 themselves (`sync.py`); by hand there is only the first count, a receipt, a
 return, a transfer, a count and a withdrawal.
 
+The whole module has one switch (`StockSwitch`), off until someone turns it
+on. While it is off nothing here reads or writes, and no page outside shows it.
+
 A store keeps books only from its «شروع» (`StockStore.live_at`), once its
 first count is in. Before that nothing an order does touches it.
 """
@@ -27,6 +30,18 @@ from django.db.models import Q
 
 from apps.core.models import TimeStampedModel
 from apps.orders.models import Dispatch, Item, JobOutput, OrderLine, Source
+
+
+class StockSwitch(models.Model):
+    """One row, pk 1. No row is off."""
+
+    on = models.BooleanField(default=False)
+    by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                           on_delete=models.SET_NULL, related_name="+")
+    at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return "کلید انبار"
 
 
 class StockStore(models.Model):

@@ -48,6 +48,9 @@ class ImportBase(APITestCase):
 
 class TemplateTests(ImportBase):
     def test_every_template_downloads_with_a_guide(self):
+        from apps.stock.models import StockSwitch
+
+        StockSwitch.objects.create(pk=1, on=True)  # its template is closed while انبار is off
         for key in registry():
             r = self.client.get(f"{URL}/{key}/template/")
             self.assertEqual(r.status_code, 200, key)

@@ -11,7 +11,7 @@ from apps.core import audit
 from apps.core.models import AuditLog
 from apps.orders.models import Source
 from apps.stock import spec as sp
-from apps.stock.models import StockHold, StockItem, StockLot, StockMove, StockStore
+from apps.stock.models import StockHold, StockItem, StockLot, StockMove, StockStore, StockSwitch
 
 K = StockMove.Kind
 MODULE = {Source.TEHRAN: "stock_tehran", Source.FACTORY: "stock_factory"}
@@ -23,7 +23,38 @@ def can(user, store: str) -> bool:
     return store in Source.values and has(user, MODULE[store])
 
 
+def is_on() -> bool:
+    """The module's own switch. Off, انبار touches nothing and nothing shows it."""
+    return StockSwitch.objects.filter(pk=1, on=True).exists()
+
+
+def can_switch(user) -> bool:
+    """Whoever sets who sees what: مدیرعامل and مدیر سامانه."""
+    from apps.accounts.modules import can_manage, has
+
+    return can_manage(user) and has(user, "stock")
+
+
+@transaction.atomic
+def switch(user, on: bool) -> None:
+    """Off keeps every figure as it is; on again, what the orders did meanwhile is caught up."""
+    from apps.stock.sync import catch_up
+
+    if not can_switch(user):
+        raise PermissionDenied("روشن و خاموش کردن انبار با مدیرعامل و مدیر سامانه است.")
+    s, _ = StockSwitch.objects.select_for_update().get_or_create(pk=1)
+    if s.on == on:
+        return
+    s.on, s.by = on, user
+    s.save()
+    audit.log(user, s, AuditLog.Action.UPDATE, {"on": on})
+    if on:
+        catch_up()
+
+
 def guard(user, store: str) -> None:
+    if not is_on():
+        raise PermissionDenied("انبار خاموش است.")
     if store not in Source.values:
         raise ValidationError("انبار را انتخاب کنید.")
     if not can(user, store):
@@ -31,7 +62,9 @@ def guard(user, store: str) -> None:
 
 
 def live() -> set[str]:
-    """The stores that keep books already."""
+    """The stores that keep books now: none while the module is off."""
+    if not is_on():
+        return set()
     return set(StockStore.objects.filter(live_at__isnull=False).values_list("code", flat=True))
 
 
