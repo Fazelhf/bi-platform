@@ -1,0 +1,1 @@
+import{j as s,s as i}from"./vue-D8voWCJ2.js";function o(a){const e=window.matchMedia(a),n=s(e.matches),t=()=>n.value=e.matches;return e.addEventListener("change",t),i(()=>e.removeEventListener("change",t)),n}function u(){return o("(min-width: 768px)")}function c(){return o("(max-width: 639px)")}export{c as a,u};

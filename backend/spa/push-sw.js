@@ -10,8 +10,8 @@ self.addEventListener("push", (event) => {
     /* shown with the defaults below — a push must always show something */
   }
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(n.title || "اعلان جدید", {
+    self.registration
+      .showNotification(n.title || "اعلان جدید", {
         body: n.body || "",
         icon: "android-chrome-192x192.png",
         badge: "notification-badge.png",
@@ -21,10 +21,11 @@ self.addEventListener("push", (event) => {
         tag: n.id ? `n-${n.id}` : "test",
         renotify: true,
         data: { id: n.id || null },
-      }),
-      // An open window counts it on its bell now, not at the next beat.
-      windows().then((all) => all.forEach((w) => w.postMessage({ type: "notification" }))),
-    ]),
+      })
+      // An open window counts it on its bell now, not at the next beat; and the
+      // test button learns that it was really shown (usePush.ts › arrival).
+      .then(windows)
+      .then((all) => all.forEach((w) => w.postMessage({ type: "notification", id: n.id || null }))),
   );
 });
 
