@@ -1,51 +1,64 @@
 <script setup lang="ts">
 /**
- * System notifications, app-wide: keeps this device's subscription fresh,
- * follows a tapped notification to its page, and — once, until answered —
- * offers to switch them on. The lasting switch is in the bell.
+ * System notifications, app-wide: keeps this device registered, follows a
+ * tapped notification to its page, and asks for the browser's permission.
+ * It invites, never orders: someone who feels pushed presses Block, which is
+ * far harder to undo than «بعداً». Put away, it returns when the app is next
+ * opened.
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/stores/auth";
-import { usePush } from "@/composables/usePush";
+import { usePush, watchPermission } from "@/composables/usePush";
+import PushGuide from "@/components/PushGuide.vue";
 import { beatNow } from "@/composables/usePulse";
-import { store } from "@/lib/storage";
-import { toast } from "@/composables/useUi";
 
 const auth = useAuthStore();
 const router = useRouter();
-const { state, busy, check, enable } = usePush();
+const route = useRoute();
+const { state, check } = usePush();
 
 const signedIn = computed(() => auth.isAuthenticated && !!auth.me);
 watch(signedIn, (yes) => { if (yes) check(); }, { immediate: true });
 
-// «بعداً» is an answer for two weeks, not for this page only.
-const LATER_KEY = "push:later";
-const LATER_MS = 14 * 24 * 3600 * 1000;
-const later = ref(Date.now() - Number(store.get(LATER_KEY) ?? 0) < LATER_MS);
-const offer = computed(() => signedIn.value && !later.value
-  && (state.value === "install" || (state.value === "off" && Notification.permission === "default")));
+const later = ref(false);
+// Only once inside: never over a sign-in page, not even while it is leaving.
+const offer = computed(() => signedIn.value && !!route.meta.requiresAuth && !later.value
+  && (state.value === "ask" || state.value === "denied" || state.value === "install"));
 
-function dismiss() {
-  store.set(LATER_KEY, String(Date.now()));
-  later.value = true;
-}
-async function accept() {
-  try {
-    await enable();
-    if (state.value === "on") toast.success("اعلان‌ها روی این دستگاه فعال شد.");
-  } catch (e) {
-    toast.error(e instanceof Error && /[آ-ی]/.test(e.message) ? e.message : "اتصال به سرویس اعلان مرورگر برقرار نشد؛ کمی بعد دوباره امتحان کنید.");
-  }
-  dismiss();
+// Allowed but not registered (no connection just then): again on coming back,
+// and by itself after half a minute, then ever less often.
+let wait = 30_000;
+let timer = 0;
+watch(state, (now) => {
+  window.clearTimeout(timer);
+  if (now === "on") wait = 30_000;
+  if (now !== "failed") return;
+  timer = window.setTimeout(retry, wait);
+  wait = Math.min(wait * 2, 600_000);
+});
+function retry() {
+  if (signedIn.value && state.value === "failed" && !document.hidden) check();
 }
 
 function onMessage(e: MessageEvent) {
   if (e.data?.type === "open-notification") router.push({ name: "notification", params: { id: e.data.id } });
   if (e.data?.type === "notification" && signedIn.value) beatNow();
 }
-onMounted(() => navigator.serviceWorker?.addEventListener("message", onMessage));
-onBeforeUnmount(() => navigator.serviceWorker?.removeEventListener("message", onMessage));
+let unwatch = () => {};
+onMounted(async () => {
+  navigator.serviceWorker?.addEventListener("message", onMessage);
+  document.addEventListener("visibilitychange", retry);
+  window.addEventListener("online", retry);
+  unwatch = await watchPermission(() => { if (signedIn.value) check(); });
+});
+onBeforeUnmount(() => {
+  window.clearTimeout(timer);
+  navigator.serviceWorker?.removeEventListener("message", onMessage);
+  document.removeEventListener("visibilitychange", retry);
+  window.removeEventListener("online", retry);
+  unwatch();
+});
 </script>
 
 <template>
@@ -57,19 +70,9 @@ onBeforeUnmount(() => navigator.serviceWorker?.removeEventListener("message", on
     dir="rtl"
   >
     <div class="pointer-events-auto w-full max-w-md bg-surface rounded-2xl shadow-pop border border-slate-200 p-4 space-y-3" role="dialog" aria-label="فعال‌کردن اعلان‌ها">
-      <div>
-        <p class="text-sm font-semibold text-ink">اعلان‌ها روی همین دستگاه بیاید؟</p>
-        <p v-if="state === 'install'" class="text-xs text-slate-500 leading-6 mt-1">
-          روی آیفون و آیپد، اول برنامه را نصب کنید: در Safari دکمه‌ی اشتراک‌گذاری (Share) و سپس «Add to Home Screen». بعد برنامه را از صفحه‌ی اصلی گوشی باز کنید و اعلان را فعال کنید.
-        </p>
-        <p v-else class="text-xs text-slate-500 leading-6 mt-1">
-          نامه، کار، جلسه و سفارش جدید، حتی وقتی برنامه بسته است، مثل پیام‌های دیگر روی گوشی یا سیستم نمایش داده می‌شود.
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
-        <button v-if="state === 'off'" class="bg-panel text-white rounded-xl px-4 py-2 text-sm disabled:opacity-50" :disabled="busy" @click="accept">{{ busy ? "در حال فعال‌سازی…" : "فعال کن" }}</button>
-        <button class="text-sm text-slate-500 px-3 py-2" @click="dismiss">{{ state === "install" ? "متوجه شدم" : "بعداً" }}</button>
-      </div>
+      <p class="text-sm font-semibold text-ink">از خبرهای مهم جا نمانید</p>
+      <PushGuide class="text-xs text-slate-500" />
+      <button class="text-sm text-slate-500 py-1" @click="later = true">{{ state === "ask" ? "بعداً" : "متوجه شدم" }}</button>
     </div>
   </div>
 </template>

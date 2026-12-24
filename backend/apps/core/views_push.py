@@ -14,7 +14,7 @@ MAX_DEVICES = 20
 
 
 class PushView(APIView):
-    """GET the key to subscribe with; POST this device; DELETE it (sign-out, or switched off)."""
+    """GET the key to subscribe with; POST this device; DELETE it (sign-out)."""
 
     permission_classes = [IsAuthenticated]
 
@@ -52,14 +52,16 @@ class PushTestView(APIView):
         sub = PushSubscription.objects.filter(
             user=request.user, endpoint=str(request.data.get("endpoint") or "")).first()
         if not sub:
-            return Response({"ok": False, "detail": "این دستگاه ثبت نشده است؛ اعلان را خاموش و دوباره روشن کنید."})
+            return Response({"ok": False, "detail": "این دستگاه ثبت نشده است؛ صفحه را تازه کنید و دوباره بزنید."})
         try:
             push.send(sub.endpoint, sub.p256dh, sub.auth, {
                 "id": None, "title": "اعلان آزمایشی", "body": "اعلان‌ها روی این دستگاه فعال است."})
         except push.PushError as exc:
             if exc.gone:
                 sub.delete()
-                return Response({"ok": False, "detail": "ثبت این دستگاه منقضی شده؛ اعلان را خاموش و دوباره روشن کنید."})
+                # `expired`: the app subscribes anew and tries once more by itself.
+                return Response({"ok": False, "expired": True,
+                                 "detail": "ثبت این دستگاه منقضی شده؛ صفحه را تازه کنید و دوباره بزنید."})
             if not exc.status:
                 return Response({"ok": False, "detail": "سرور به سرویس اعلان مرورگر وصل نشد. به مدیر سامانه خبر دهید."})
             return Response({"ok": False, "detail": f"سرویس اعلان مرورگر پیام را نپذیرفت (کد {exc.status})."})

@@ -138,3 +138,11 @@ class DeviceTests(APITestCase):
             with mock.patch.object(push, "send", side_effect=effect):
                 r = self.client.post(self.URL + "test/", {"endpoint": FCM}, format="json")
             self.assertEqual(r.data["ok"], ok)
+
+    def test_an_expired_device_is_told_to_subscribe_again(self):
+        self.client.force_authenticate(self.ali)
+        self.client.post(self.URL, self.body, format="json")
+        with mock.patch.object(push, "send", side_effect=push.PushError(410)):
+            r = self.client.post(self.URL + "test/", {"endpoint": FCM}, format="json")
+        self.assertEqual((r.data["ok"], r.data["expired"]), (False, True))
+        self.assertFalse(PushSubscription.objects.exists())

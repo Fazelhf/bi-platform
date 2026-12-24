@@ -4,7 +4,8 @@ import { pulse, usePulse } from "@/composables/usePulse";
 import { useRouter } from "vue-router";
 import { notificationsApi } from "@/api/platform";
 import { confirm, toast } from "@/composables/useUi";
-import { usePush } from "@/composables/usePush";
+import { mobile, usePush, windows } from "@/composables/usePush";
+import PushGuide from "@/components/PushGuide.vue";
 import { useClickOutside } from "@/composables/useClickOutside";
 import type { AppNotification } from "@/types";
 
@@ -140,25 +141,20 @@ function since(iso: string): string {
 usePulse();
 
 // ---- on this device: the phone's or the desktop's own notifications
-const { state: push, busy: pushBusy, enable, disable, test } = usePush();
-const PUSH_NOTE: Partial<Record<typeof push.value, string>> = {
-  install: "برای اعلان روی آیفون: در Safari، Share و سپس «Add to Home Screen»؛ بعد برنامه را از صفحه‌ی اصلی باز کنید.",
-  denied: "اعلان این سایت در مرورگر مسدود است؛ از تنظیمات سایت (کنار نشانی) آن را Allow کنید و صفحه را تازه کنید.",
-  unsupported: "این مرورگر اعلان روی دستگاه را پشتیبانی نمی‌کند.",
-};
-async function togglePush() {
-  try {
-    await (push.value === "on" ? disable() : enable());
-  } catch (e) {
-    toast.error(e instanceof Error && /[آ-ی]/.test(e.message) ? e.message : "اتصال به سرویس اعلان مرورگر برقرار نشد؛ کمی بعد دوباره امتحان کنید.");
-  }
-}
+const { state: push, busy: pushBusy, test } = usePush();
+const pushResult = ref<{ ok: boolean; detail: string } | null>(null);
+// Past the browser, only the system itself can hide one — and it tells nobody.
+const HIDDEN_BY_SYSTEM = windows
+  ? "اگر گوشه‌ی صفحه چیزی ندیدید، ویندوز آن را پنهان کرده: کلید Win+N را بزنید و زنگوله‌ی «مزاحم نشوید» (Do not disturb) را خاموش کنید."
+  : mobile
+    ? "اگر ندیدید، حالت «مزاحم نشوید» گوشی را خاموش کنید و در تنظیمات گوشی، اعلان‌های این برنامه (یا Chrome) را روشن کنید."
+    : "اگر ندیدید، حالت «مزاحم نشوید» (Focus) سیستم را خاموش کنید و در تنظیمات سیستم، اعلان‌های Chrome را روشن کنید.";
 async function testPush() {
+  pushResult.value = null;
   try {
-    const r = await test();
-    (r.ok ? toast.success : toast.error)(r.detail);
+    pushResult.value = await test();
   } catch {
-    toast.error("ارسال آزمایشی انجام نشد.");
+    pushResult.value = { ok: false, detail: "ارسال آزمایشی انجام نشد؛ اینترنت را بررسی کنید و دوباره بزنید." };
   }
 }
 </script>
@@ -203,13 +199,14 @@ async function testPush() {
         </div>
       </div>
       <div v-if="push !== 'checking'" class="px-4 py-2 border-b border-slate-100 text-xs text-slate-500">
-        <p v-if="PUSH_NOTE[push]" class="leading-5">{{ PUSH_NOTE[push] }}</p>
-        <div v-else class="flex items-center gap-3">
-          <label class="flex items-center gap-2 flex-1 cursor-pointer">
-            <input type="checkbox" :checked="push === 'on'" :disabled="pushBusy" @click.prevent="togglePush" />
-            نمایش اعلان روی این دستگاه
-          </label>
-          <button v-if="push === 'on'" class="text-brand-600 hover:underline disabled:opacity-50" :disabled="pushBusy" @click="testPush">ارسال آزمایشی</button>
+        <div v-if="push === 'on'" class="flex items-center gap-3">
+          <span class="flex-1">اعلان‌ها روی این دستگاه فعال است.</span>
+          <button class="text-brand-600 hover:underline disabled:opacity-50" :disabled="pushBusy" @click="testPush">{{ pushBusy ? "در حال بررسی…" : "ارسال آزمایشی" }}</button>
+        </div>
+        <PushGuide v-else />
+        <div v-if="push === 'on' && pushResult" class="mt-2 leading-6" role="status">
+          <p :class="pushResult.ok ? 'text-emerald-600' : 'text-red-500'">{{ pushResult.detail }}</p>
+          <p v-if="pushResult.ok">{{ HIDDEN_BY_SYSTEM }}</p>
         </div>
       </div>
       <div v-if="!items.length" class="p-6 text-center text-sm text-slate-400">
